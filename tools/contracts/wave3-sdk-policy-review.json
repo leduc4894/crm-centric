@@ -1,0 +1,21 @@
+{
+  "baseSha": "dd5dca5720ee6ddea0dc005ccad2be6b93b151a6",
+  "evidence": {
+    "base": {
+      "contracts": "69484d3ceb2acb0818a5a7692dfbfce53fb5a32c25855c4f1375d9875f0dd18a",
+      "sdk": "8a645351915e56faa80c3c3a2b5e920e5e683e34c777631b061c6f430d128583",
+      "toolchain": "ed8064dbcc87caaba87e8965f63441f95ad02ea4afa8681f154315eef8efa115"
+    },
+    "candidate": {
+      "contracts": "5b8b9bf5ce14ee474e8f457af154f6188fcdf72f4a9835026b11ee31806e0369",
+      "sdk": "2f1d5a7f3f2e9516edb0c89e3bed4fe17a03fab4d2a78fbea92bfee7121c8403",
+      "toolchain": "5a23eb2ed6712f14aecd5e7efc8a8e8ba912115165f99d0b9d28e4efe6bf17dd"
+    },
+    "evaluator": "5a23eb2ed6712f14aecd5e7efc8a8e8ba912115165f99d0b9d28e4efe6bf17dd"
+  },
+  "expiresAt": 1802304000,
+  "independentVerification": false,
+  "scope": "sdk-input-bytes",
+  "status": "assistant-reviewed",
+  "version": 1
+}

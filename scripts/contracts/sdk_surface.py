@@ -2,11 +2,15 @@
 import json
 import hashlib
 import os
+import re
+import stat
 from pathlib import Path
 import shutil
 import subprocess
 
 from scripts.contracts.runtime_packages import runtime_packages
+
+SDK_REVIEW_RECORD = 'tools/contracts/wave3-sdk-policy-review.json'
 
 
 def run(command, cwd, timeout=300):
@@ -84,6 +88,122 @@ def surface_digest(value):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def sdk_snapshot_hashes(root, allow_build=False):
+    """Hash exact generated source, input contracts and toolchain; no review authority."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('invalid snapshot root')
+    required = ('.npmrc', '.node-version', 'global.json', 'package.json', 'package-lock.json',
+                'scripts/contracts/generate.py', 'tools/contracts/toolchain.json', 'docs/contracts/crm-api.openapi.yaml')
+    def checked(path):
+        current = root
+        for part in path.relative_to(root).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('snapshot symlink')
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError('snapshot file invalid')
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        for name in required:
+            checked(root / name)
+        def walk(directory, ignore_build=False):
+            start = root / directory
+            if start.is_symlink() or not start.is_dir():
+                raise ValueError('snapshot directory missing')
+            entries = {}
+            for folder, dirs, files in os.walk(start, followlinks=False):
+                parent = Path(folder)
+                for name in dirs:
+                    if (parent / name).is_symlink():
+                        raise ValueError('snapshot symlink')
+                if directory in ('scripts/contracts', 'tools/contracts'):
+                    dirs[:] = [name for name in dirs if name != '__pycache__']
+                    files = [name for name in files if not name.endswith('.pyc')]
+                if ignore_build:
+                    relative = parent.relative_to(root).parts
+                    build = [name for name in dirs if (
+                        len(relative) == 3 and relative[:2] == ('sdks', 'typescript') and name == 'dist'
+                        or len(relative) == 3 and relative[:2] == ('sdks', 'dotnet') and name in ('bin', 'obj'))]
+                    if build and not allow_build:
+                        raise ValueError('unexpected build output in generated snapshot')
+                    dirs[:] = [name for name in dirs if name not in build]
+                for name in files:
+                    path = parent / name
+                    relative_name = path.relative_to(root).as_posix()
+                    if relative_name == SDK_REVIEW_RECORD:
+                        if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
+                            raise ValueError('review record invalid')
+                        continue
+                    entries[relative_name] = checked(path)
+            if not entries:
+                raise ValueError('empty snapshot directory')
+            return entries
+        toolchain = {name: checked(root / name) for name in required[:5]}
+        toolchain.update(walk('scripts/contracts'))
+        toolchain.update(walk('tools/contracts'))
+        return {'contracts': surface_digest(walk('docs/contracts')),
+                'sdk': surface_digest(walk('sdks', ignore_build=True)),
+                'toolchain': surface_digest(toolchain)}
+    except (OSError, RuntimeError) as exc:
+        raise ValueError('snapshot unavailable') from exc
+
+
+def reviewed_sdk_bytes_match(expected, actual):
+    keys = {'contracts', 'sdk', 'toolchain'}
+    return (isinstance(expected, dict) and isinstance(actual, dict) and set(expected) == keys and set(actual) == keys
+            and all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) for value in expected.values())
+            and expected == actual)
+
+
+def reviewed_sdk_evidence_match(expected, report):
+    if not isinstance(expected, dict) or set(expected) != {'base', 'candidate', 'evaluator'} or not isinstance(report, dict):
+        return False
+    snapshots = report.get('sdkSnapshotHashes')
+    evaluator = expected.get('evaluator')
+    return (isinstance(snapshots, dict) and set(snapshots) == {'base', 'candidate'}
+            and reviewed_sdk_bytes_match(expected['base'], snapshots['base'])
+            and reviewed_sdk_bytes_match(expected['candidate'], snapshots['candidate'])
+            and isinstance(evaluator, str) and re.fullmatch(r'[0-9a-f]{64}', evaluator) is not None
+            and evaluator == report.get('sdkEvaluatorToolchainHash'))
+
+
+def reviewed_sdk_record_match(root, base_sha, report, trusted_record_sha, now=None):
+    """Only a separately trusted record hash can authorize these reviewed bytes."""
+    import time
+    try:
+        if not isinstance(trusted_record_sha, str) or re.fullmatch(r'[0-9a-f]{64}', trusted_record_sha) is None:
+            return False
+        path = Path(root)
+        if path.is_symlink():
+            return False
+        for part in Path(SDK_REVIEW_RECORD).parts:
+            path = path / part
+            if path.is_symlink():
+                return False
+        data = path.read_bytes()
+        if len(data) > 65536 or hashlib.sha256(data).hexdigest() != trusted_record_sha:
+            return False
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError('duplicate key')
+                result[key] = value
+            return result
+        record = json.loads(data, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        if (not isinstance(record, dict) or set(record) != {'version', 'status', 'independentVerification', 'baseSha', 'expiresAt', 'scope', 'evidence'}
+                or type(record['version']) is not int or record['version'] != 1
+                or record['status'] != 'assistant-reviewed' or record['independentVerification'] is not False
+                or record['scope'] != 'sdk-input-bytes' or record['baseSha'] != base_sha
+                or not isinstance(base_sha, str) or re.fullmatch(r'[0-9a-f]{40}', base_sha) is None
+                or type(record['expiresAt']) is not int or (time.time() if now is None else now) >= record['expiresAt']):
+            return False
+        return reviewed_sdk_evidence_match(record['evidence'], report)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+
+
 def scan_typescript(scanner, base, candidate, cwd, capture=None):
     """Return True when the candidate surface stays compatible with the base surface."""
     try:
@@ -119,6 +239,13 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
         shutil.copyfile(package, destination / package.name)
         run(['python3', str(snapshot / 'scripts/contracts/generate.py')], snapshot)
         run(['npm', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], snapshot)
+    try:
+        snapshot_hashes = {'base': sdk_snapshot_hashes(base_root), 'candidate': sdk_snapshot_hashes(candidate_root)}
+        evaluator_hashes = sdk_snapshot_hashes(current_source)['toolchain']
+    except ValueError:
+        raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+    report['sdkSnapshotHashes'] = snapshot_hashes
+    report['sdkEvaluatorToolchainHash'] = evaluator_hashes
     report['sdkToolchain'] = {}
     for label, snapshot in (('base', base_root), ('current', candidate_root)):
         provenance = json.loads((snapshot / 'sdks/typescript/crm/provenance.json').read_text())
@@ -229,6 +356,13 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
             dotnet_consumer = False
         else:
             raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+    try:
+        if (not reviewed_sdk_bytes_match(snapshot_hashes['base'], sdk_snapshot_hashes(base_root, allow_build=True))
+                or not reviewed_sdk_bytes_match(snapshot_hashes['candidate'], sdk_snapshot_hashes(candidate_root, allow_build=True))
+                or evaluator_hashes != sdk_snapshot_hashes(current_source)['toolchain']):
+            raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
+    except ValueError:
+        raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
     report['sdkChecks'] = {'typescriptSurface': typescript_surface,
                            'typescriptHistoricalConsumer': typescript_consumer,
                            'dotnetSurface': dotnet_surface,
