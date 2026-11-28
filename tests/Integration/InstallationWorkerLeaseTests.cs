@@ -919,6 +919,45 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Schema_candidate_read_requires_exact_consent_actor_and_lease()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L);
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='awaiting_egress_consent',revision=2 WHERE tenant_id=$1 AND id=$2", tenant,id);
+        await Exec(owner, "UPDATE platform.installation_work SET state='leased',claim_token=1,lease_until=clock_timestamp()+interval '60 seconds' WHERE tenant_id=$1 AND id=$2", tenant,work);
+        await Exec(owner, "INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://schema.example'],ARRAY['https://schema.example'],1,convert_to('fixture','UTF8'),encode(sha256(convert_to('fixture','UTF8')),'hex'),'fixture-key','https://module.example/manifest.json.sig.json')", tenant,id);
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.get_installation_schema_candidate(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        async Task<object?> Read(Guid selected, long token) => await Exec(admin, "SELECT manifest_url FROM platform.get_installation_schema_candidate($1,$2,$3)", selected,work,token);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas',revision=3 WHERE tenant_id=$1 AND id=$2", tenant,id);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "INSERT INTO platform.installation_egress_consents(tenant_id,installation_id,manifest_hash,consent_revision,approved_origins,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,repeat('a',64),2,ARRAY['https://schema.example'],'issuer','subject',$3)", tenant,id,Guid.NewGuid());
+        Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
+        Assert.Null(await Read(other,1)); Assert.Null(await Read(tenant,2));
+        await Exec(owner, "UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://wrong.example'] WHERE tenant_id=$1", tenant);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://schema.example'] WHERE tenant_id=$1", tenant);
+        await Exec(owner, "UPDATE platform.installations SET revision=4 WHERE tenant_id=$1", tenant);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.installations SET revision=3 WHERE tenant_id=$1", tenant);
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET schema_origins=ARRAY[]::text[] WHERE tenant_id=$1", tenant);
+        Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await using var app = new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(app, "SELECT * FROM platform.get_installation_schema_candidate($1,$2,$3)", tenant,work,1L));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.get_installation_schema_candidate(uuid,uuid,bigint) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+    }
+
+    [Fact]
     public async Task Consent_storage_requires_exact_revision_hash_origins_and_active_admin()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
