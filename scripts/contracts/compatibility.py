@@ -653,7 +653,15 @@ def security_projection(doc):
                 continue
             effective = operation.get('security', doc.get('security', []))
             used = {name for requirement in effective for name in requirement}
-            result[(path, method)] = (normalize_security(effective), normalize_security(operation.get('x-required-scopes')), normalize_security({name: schemes.get(name) for name in used}))
+            tenant_parameters = []
+            for parameter in path_item.get('parameters', []) + operation.get('parameters', []):
+                parameter = resolve_internal(doc, parameter)
+                if (isinstance(parameter, dict) and parameter.get('in') == 'header' and
+                        str(parameter.get('name', '')).lower() == 'x-tenant-id'):
+                    tenant_parameters.append(parameter)
+            result[(path, method)] = (normalize_security(effective), normalize_security(operation.get('x-required-scopes')),
+                                      normalize_security({name: schemes.get(name) for name in used}),
+                                      normalize_security(tenant_parameters))
     return result
 
 def security_changed(base, current, family):
@@ -662,50 +670,9 @@ def security_changed(base, current, family):
         return True
     if any(old[key] != new[key] for key in old.keys() & new.keys() if isinstance(key, tuple)):
         return True
-
-    # Only reuse an already exercised bearer profile and exact scopes for the
-    # same HTTP method. A nonempty OR branch is required for every alternative; an empty
-    # branch means anonymous access in OpenAPI, even beside a secure branch.
-    profiles = set()
-    for key, projection in old.items():
-        if not isinstance(key, tuple):
-            continue
-        effective, scopes, schemes = projection
-        if (not isinstance(scopes, list) or not scopes or
-                any(not isinstance(scope, str) or not re.fullmatch(r'[a-z][a-zA-Z0-9.-]{0,127}', scope) for scope in scopes) or
-                len(set(scopes)) != len(scopes)):
-            continue
-        if isinstance(effective, list):
-            for requirement in effective:
-                if not isinstance(requirement, dict) or not requirement:
-                    continue
-                bearer = any(isinstance(schemes.get(name), dict) and
-                             schemes[name].get('type') == 'http' and
-                             str(schemes[name].get('scheme', '')).lower() == 'bearer'
-                             for name in requirement)
-                if bearer and all(isinstance(value, list) and all(isinstance(x, str) for x in value)
-                                  for value in requirement.values()):
-                    profiles.add((key[1], json.dumps(requirement, sort_keys=True), tuple(sorted(scopes))))
-
-    for key in new.keys() - old.keys():
-        if not isinstance(key, tuple):
-            continue
-        effective, scopes, schemes = new[key]
-        if family != 'crm-api.openapi.yaml':
-            # No generic proof that a newly public operation is safe.
-            return True
-        if (not isinstance(scopes, list) or not scopes or
-                any(not isinstance(scope, str) or not re.fullmatch(r'[a-z][a-zA-Z0-9.-]{0,127}', scope)
-                    for scope in scopes) or len(set(scopes)) != len(scopes)):
-            return True
-        if not isinstance(effective, list) or not effective:
-            return True
-        for requirement in effective:
-            if (not isinstance(requirement, dict) or not requirement or
-                    (key[1], json.dumps(requirement, sort_keys=True), tuple(sorted(scopes))) not in profiles or
-                    any(name not in schemes or schemes[name] is None for name in requirement)):
-                return True
-    return False
+    # An operation on a new resource cannot inherit authorization safety merely
+    # by reusing a method, scope or OR branch from another operation.
+    return any(isinstance(key, tuple) for key in new.keys() - old.keys())
 
 
 def reviewed_security_change(base, path, old, new, repo, mvp_review, now=None):

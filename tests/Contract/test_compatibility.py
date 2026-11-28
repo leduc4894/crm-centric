@@ -160,11 +160,11 @@ class CompatibilityTests(unittest.TestCase):
         self.save(value)
         self.assert_reason('SECURITY_REVIEW_REQUIRED')
 
-    def test_new_business_operation_with_security_metadata_is_additive(self):
+    def test_new_business_operation_with_security_metadata_still_requires_review(self):
         value = copy.deepcopy(self.base)
         value['paths']['/new'] = {'get': {'operationId': 'newThing', 'x-required-scopes':['things.read'], 'responses': {'200': {'description': 'ok'}}}}
         (self.repo / 'docs/contracts/crm-api.openapi.yaml').write_text(yaml.safe_dump(value, sort_keys=False))
-        self.assert_reason('CONTRACT_COMPATIBLE')
+        self.assert_reason('SECURITY_REVIEW_REQUIRED')
 
     def test_missing_tool_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
