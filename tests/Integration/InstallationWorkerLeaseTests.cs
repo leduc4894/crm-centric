@@ -57,6 +57,26 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Bounded_worker_scan_advances_wraps_and_claims_work_once()
+    {
+        await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var worker = new NpgsqlConnection(connectionString); await worker.OpenAsync();
+        var claims = new List<(Guid Tenant, Guid Work, long Token)>();
+        Task Handle(Guid selected, Guid item, long claim, CancellationToken ct) { claims.Add((selected, item, claim)); return Task.CompletedTask; }
+        var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 1, Handle, default);
+        Assert.NotNull(cursor);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        Assert.NotNull(cursor);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        Assert.Null(cursor);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        Assert.NotNull(cursor);
+        var claim = Assert.Single(claims);
+        Assert.Equal(tenant, claim.Tenant); Assert.Equal(work, claim.Work); Assert.True(claim.Token > 0);
+    }
+    [Fact]
     public async Task Capability_client_discards_secret_after_unknown_consume_and_never_reuses_object()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
