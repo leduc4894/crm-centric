@@ -941,8 +941,18 @@ print(r.stdout.strip())
         Assert.Null(await Read(tenant,1));
         await Exec(owner, "UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://schema.example'] WHERE tenant_id=$1", tenant);
         await Exec(owner, "UPDATE platform.installations SET revision=4 WHERE tenant_id=$1", tenant);
-        Assert.Null(await Read(tenant,1));
+        Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
         await Exec(owner, "UPDATE platform.installations SET revision=3 WHERE tenant_id=$1", tenant);
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET manifest_hash=repeat('b',64) WHERE tenant_id=$1", tenant);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET manifest_hash=repeat('a',64) WHERE tenant_id=$1", tenant);
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','approver','active','fixture')");
+        await Exec(owner, "INSERT INTO platform.memberships(tenant_id,id,issuer,subject,role,status,version) VALUES($1,$2,'issuer','approver','admin','active',1)", tenant,Guid.NewGuid());
+        await Exec(owner, "UPDATE platform.installation_egress_consents SET actor_subject='approver' WHERE tenant_id=$1", tenant);
+        Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND subject='approver'", tenant);
+        Assert.Null(await Read(tenant,1));
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND subject='approver'", tenant);
         await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
         Assert.Null(await Read(tenant,1));
         await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
@@ -955,6 +965,21 @@ print(r.stdout.strip())
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
         await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.get_installation_schema_candidate(uuid,uuid,bigint) TO {PostgresFixture.Quote(db.ApplicationRole)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+        var downgrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128240000_InstallationSchemaCandidate"));
+        Assert.Contains("forward fix", downgrade.MessageText);
+    }
+
+    [Fact]
+    public async Task Consent_identity_upgrade_backfills_matching_existing_consent()
+    {
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128240000_InstallationSchemaCandidate");
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas',revision=3 WHERE tenant_id=$1", tenant);
+        await Exec(owner, "INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY['https://schema.example'],ARRAY['https://schema.example'],1)", tenant,id);
+        await Exec(owner, "INSERT INTO platform.installation_egress_consents(tenant_id,installation_id,manifest_hash,consent_revision,approved_origins,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,repeat('a',64),2,ARRAY['https://schema.example'],'issuer','subject',$3)", tenant,id,Guid.NewGuid());
+        await migrator.MigrateAsync();
+        Assert.Equal(2L, await Exec(owner, "SELECT active_consent_revision FROM platform.installations WHERE tenant_id=$1", tenant));
     }
 
     [Fact]
