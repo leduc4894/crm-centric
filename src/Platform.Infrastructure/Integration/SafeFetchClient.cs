@@ -53,7 +53,7 @@ internal sealed class SafeFetchClient
         return FetchValidatedAsync(uri, policy, SchemaLimit, ct);
     }
 
-    internal Task<FetchResult> FetchBootstrapAsync(FetchPolicy policy, int maxBytes, BootstrapPermitAttempt permit,
+    internal Task<FetchResult> FetchBootstrapAsync(int maxBytes, BootstrapPermitAttempt permit,
         BootstrapPermitConnector connector, NpgsqlConnection connection, CancellationToken ct)
     {
         var raw = permit.Destination;
@@ -66,12 +66,13 @@ internal sealed class SafeFetchClient
         if (!ManifestUrlIdentity.TryCanonicalize(manifest, out var canonical) || canonical != manifest)
             throw new ManifestFetchException(FetchFailure.InvalidTarget);
         var uri = new Uri(raw, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
+        var policy = new FetchPolicy(uri);
         policy.Validate(uri);
         return FetchValidatedAsync(uri,policy,maxBytes,ct,(endpoint,token) =>
         {
             if (!string.Equals(endpoint.Host,uri.IdnHost,StringComparison.OrdinalIgnoreCase) || endpoint.Port != uri.Port)
                 throw new ManifestFetchException(FetchFailure.InvalidTarget);
-            return new ValueTask<Stream>(connector.ConnectAsync(uri,policy,permit,connection,token));
+            return new ValueTask<Stream>(connector.ConnectAsync(uri,permit,connection,token));
         });
     }
 
