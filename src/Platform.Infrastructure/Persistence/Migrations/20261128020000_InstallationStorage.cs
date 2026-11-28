@@ -52,6 +52,12 @@ public sealed class InstallationStorage : Migration
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        -- A stale repeatable-read snapshot could miss a committed installation.
+        DO $body$ BEGIN
+            IF current_setting('transaction_isolation') <> 'read committed' THEN
+                RAISE EXCEPTION 'installation downgrade requires read committed isolation';
+            END IF;
+        END $body$;
         LOCK TABLE platform.installations, platform.installation_work IN ACCESS EXCLUSIVE MODE;
         DO $body$ DECLARE tenant_row record; BEGIN
             FOR tenant_row IN SELECT id FROM platform.tenants LOOP
