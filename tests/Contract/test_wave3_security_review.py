@@ -3,6 +3,7 @@ import copy
 import shutil
 import subprocess
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -16,19 +17,34 @@ OPENAPI = 'docs/contracts/crm-api.openapi.yaml'
 
 
 class Wave3SecurityReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.review_tmp = tempfile.TemporaryDirectory()
+        cls.reviewed_repo = Path(cls.review_tmp.name) / 'reviewed'
+        subprocess.run(['git', 'clone', '--shared', '--no-checkout', str(ROOT), str(cls.reviewed_repo)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(['git', '-C', str(cls.reviewed_repo), 'checkout', '--detach', 'HEAD'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(cls.reviewed_repo / 'docs/contracts')
+        with tarfile.open(ROOT / 'tests/Contract/fixtures/wave3_review/reviewed-contract.tar.gz') as archive:
+            archive.extractall(cls.reviewed_repo, filter='data')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.review_tmp.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         for dirname in ('docs/contracts',):
-            shutil.copytree(ROOT / dirname, self.repo / dirname)
+            shutil.copytree(self.reviewed_repo / dirname, self.repo / dirname)
         for filename in ('docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md',
                          'docs/architecture/09-ADR-019-ACCESS-TOKEN-PROFILE.md',
+                         'docs/architecture/07-P0-ACCESS-AND-STATE.md',
                          'tests/Contract/test_wave3_security_contract.py',
                          'tests/Contract/tools/installation_gate_profile_consumer.py'):
             dest = self.repo / filename
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / filename, dest)
+            shutil.copyfile(self.reviewed_repo / filename, dest)
         self.old = yaml.safe_load(subprocess.check_output(['git', 'show', f'{BASE}:{OPENAPI}'], cwd=ROOT))
         self.new = yaml.safe_load((self.repo / OPENAPI).read_bytes())
 
@@ -94,7 +110,7 @@ class Wave3SecurityReviewTests(unittest.TestCase):
                      'tests/Contract/tools/installation_gate_profile_consumer.py'):
             target = snapshot / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, target)
+            shutil.copyfile(self.reviewed_repo / name, target)
         check = compatibility.wave3_snapshot_matches
         self.assertTrue(check(snapshot))
         path = snapshot / OPENAPI
@@ -134,7 +150,7 @@ class Wave3SecurityReviewTests(unittest.TestCase):
                 path.write_bytes(path.read_bytes() + b' ')
             return result
         with patch.object(compatibility.shutil, 'copytree', side_effect=swapped):
-            result = compatibility.run(BASE, ROOT, {}, True)
+            result = compatibility.run(BASE, self.reviewed_repo, {}, True)
         self.assertEqual(result['reason'], 'SECURITY_REVIEW_REQUIRED')
 
     def test_drift_during_oasdiff_is_rejected_before_verdict(self):
@@ -148,7 +164,7 @@ class Wave3SecurityReviewTests(unittest.TestCase):
             return original(command, *args, **kwargs)
         with patch.object(compatibility.subprocess, 'run', side_effect=drift):
             with self.assertRaises(compatibility.GateError) as error:
-                compatibility.run(BASE, ROOT, {}, True)
+                compatibility.run(BASE, self.reviewed_repo, {}, True)
         self.assertEqual(str(error.exception), 'SECURITY_REVIEW_REQUIRED')
 
     def test_exact_review_remains_unavailable_without_protected_snapshot(self):

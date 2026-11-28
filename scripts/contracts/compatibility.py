@@ -687,6 +687,20 @@ def wave3_digest(value):
                                      ensure_ascii=True).encode()).hexdigest()
 
 
+def wave3_reviewed_oasdiff(reports):
+    """Match every reviewed oasdiff record; this alone grants no exception."""
+    try:
+        if set(reports) != {'docs/contracts/crm-api.openapi.yaml', 'docs/contracts/platform-operations.openapi.yaml'}:
+            return False
+        findings = reports['docs/contracts/crm-api.openapi.yaml']
+        if not isinstance(findings, list) or len(findings) != 19 or reports['docs/contracts/platform-operations.openapi.yaml'] != []:
+            return False
+        ordered = sorted(findings, key=lambda value: json.dumps(value, sort_keys=True, separators=(',', ':')))
+        return wave3_digest(ordered) == '95d84da6d744aac92125c6b2a316be33a1f15e27556c5c47b8c3071b6114a9c3'
+    except (TypeError, ValueError):
+        return False
+
+
 def wave3_safe_file(root, name):
     path = root
     for part in Path(name).parts:
@@ -1007,6 +1021,7 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
         if contact_review:
             result['contactOpenApiBreaking'] = False
             result['openApiDiffsChecked'] = []
+        wave3_diffs = {}
         for path in sorted(openapis):
             command = ['docker', 'run', '--rm', '--pull=never', '--network', 'none', '-v', f'{binary}:/oasdiff:ro', '-v', f'{tmp}:/work:ro', policy['dockerImage'], '/oasdiff', 'breaking', f'/work/base/{path}', f'/work/current/{path}', '--allow-external-refs=true', '--fail-on', policy['breakOn'], '--format', 'json', '--config', '/work/config.yaml']
             proc = subprocess.run(command, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1019,10 +1034,16 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 raise GateError('CONTRACT_DIFF_ERROR') from None
             if not isinstance(findings, list) or proc.returncode not in (0, 1) or (proc.returncode == 1 and not findings):
                 raise GateError('CONTRACT_DIFF_ERROR')
-            if proc.returncode == 1 or findings:
+            if wave3_applied:
+                wave3_diffs[path] = findings
+            elif proc.returncode == 1 or findings:
                 result['reason'] = 'CONTRACT_BREAKING'
                 return result
-        if any(response_removed(old_docs[p], new_docs[p]) for p in openapis):
+        wave3_breaking = wave3_applied and wave3_reviewed_oasdiff(wave3_diffs)
+        if wave3_applied and not wave3_breaking:
+            result['reason'] = 'CONTRACT_BREAKING'
+            return result
+        if not wave3_breaking and any(response_removed(old_docs[p], new_docs[p]) for p in openapis):
             result['reason'] = 'CONTRACT_BREAKING'
             return result
         from scripts.contracts import sdk_surface
@@ -1058,6 +1079,10 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             # Keep the baseline kind and toolchain evidence on the closed error path.
             context.update(result)
             raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+        if wave3_breaking:
+            # Breaking review remains incomplete until SDK and consumer evidence is reviewed.
+            result['reason'] = 'CONTRACT_BREAKING'
+            return result
         if contact_review:
             try:
                 consumers = subprocess.run(['bash', 'tests/ClientConsumers/run.sh'], cwd=plan3_source if plan3_review else repo,

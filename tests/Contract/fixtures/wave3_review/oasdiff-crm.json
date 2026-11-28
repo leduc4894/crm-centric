@@ -1,0 +1,304 @@
+[
+  {
+    "fingerprint": "bd420ac38d3f",
+    "id": "response-property-one-of-added",
+    "level": 3,
+    "operation": "GET",
+    "operationId": "listInstallations",
+    "path": "/api/v1/integrations/installations",
+    "revisionSource": {
+      "column": 9,
+      "endColumn": 57,
+      "endLine": 3175,
+      "file": "/work/current/docs/contracts/crm-api.openapi.yaml",
+      "line": 3175
+    },
+    "section": "paths",
+    "text": "added `#/components/schemas/InstallationPending, #/components/schemas/InstallationVerified` to the `items/items` response property `oneOf` list for the response status `200`"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 24,
+      "endLine": 3006,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2997
+    },
+    "fingerprint": "f4bff70931ca",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "GET",
+    "operationId": "listInstallations",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `items/items/state` from the response with the `200` status"
+  },
+  {
+    "fingerprint": "ad455828ac0b",
+    "id": "new-required-request-parameter",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "revisionSource": {
+      "column": 5,
+      "endColumn": 82,
+      "endLine": 2570,
+      "file": "/work/current/docs/contracts/crm-api.openapi.yaml",
+      "line": 2562
+    },
+    "section": "paths",
+    "text": "added the new required `header` request parameter `idempotency-key`"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 49,
+      "endLine": 3016,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 3012
+    },
+    "fingerprint": "f37448bd4a10",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `grantedScopes` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 23,
+      "endLine": 2989,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2987
+    },
+    "fingerprint": "3623a53f4564",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `id` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 28,
+      "endLine": 3021,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 3017
+    },
+    "fingerprint": "8a15a91a7b66",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `lastHealthAt` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 34,
+      "endLine": 2996,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2994
+    },
+    "fingerprint": "9169e5585298",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `manifestHash` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 23,
+      "endLine": 2991,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2990
+    },
+    "fingerprint": "293c5775432f",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `moduleId` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 49,
+      "endLine": 3011,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 3007
+    },
+    "fingerprint": "4a1849586627",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `requestedScopes` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 24,
+      "endLine": 3006,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2997
+    },
+    "fingerprint": "42ac2f649d77",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `state` from the response with the `202` status"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 23,
+      "endLine": 2993,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2992
+    },
+    "fingerprint": "dd4817d13e2a",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "installModule",
+    "path": "/api/v1/integrations/installations",
+    "section": "paths",
+    "text": "removed the required property `version` from the response with the `202` status"
+  },
+  {
+    "fingerprint": "5e10bb928c14",
+    "id": "response-body-wrapped-in-one-of",
+    "level": 3,
+    "operation": "GET",
+    "operationId": "getInstallation",
+    "path": "/api/v1/integrations/installations/{id}",
+    "section": "paths",
+    "text": "the response body was restructured into a oneOf, so a field that was previously guaranteed may no longer be present"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 24,
+      "endLine": 3006,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2997
+    },
+    "fingerprint": "2e5a85164785",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "GET",
+    "operationId": "getInstallation",
+    "path": "/api/v1/integrations/installations/{id}",
+    "section": "paths",
+    "text": "removed the required property `state` from the response with the `200` status"
+  },
+  {
+    "fingerprint": "5876a6834b67",
+    "id": "response-body-wrapped-in-one-of",
+    "level": 3,
+    "operation": "PATCH",
+    "operationId": "changeInstallationState",
+    "path": "/api/v1/integrations/installations/{id}",
+    "section": "paths",
+    "text": "the response body was restructured into a oneOf, so a field that was previously guaranteed may no longer be present"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 24,
+      "endLine": 3006,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2997
+    },
+    "fingerprint": "b7099500326f",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "PATCH",
+    "operationId": "changeInstallationState",
+    "path": "/api/v1/integrations/installations/{id}",
+    "section": "paths",
+    "text": "removed the required property `state` from the response with the `200` status"
+  },
+  {
+    "fingerprint": "ef837ef7776c",
+    "id": "new-required-request-property",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "approveInstallation",
+    "path": "/api/v1/integrations/installations/{id}/approvals",
+    "revisionSource": {
+      "column": 9,
+      "endColumn": 96,
+      "endLine": 3384,
+      "file": "/work/current/docs/contracts/crm-api.openapi.yaml",
+      "line": 3377
+    },
+    "section": "paths",
+    "text": "added the new required request property `approvedOrigins`"
+  },
+  {
+    "fingerprint": "7755350cfb2f",
+    "id": "new-required-request-property",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "approveInstallation",
+    "path": "/api/v1/integrations/installations/{id}/approvals",
+    "revisionSource": {
+      "column": 9,
+      "endColumn": 38,
+      "endLine": 3370,
+      "file": "/work/current/docs/contracts/crm-api.openapi.yaml",
+      "line": 3365
+    },
+    "section": "paths",
+    "text": "added the new required request property `schemaHashes`"
+  },
+  {
+    "fingerprint": "f4f084491e3a",
+    "id": "response-body-wrapped-in-one-of",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "approveInstallation",
+    "path": "/api/v1/integrations/installations/{id}/approvals",
+    "section": "paths",
+    "text": "the response body was restructured into a oneOf, so a field that was previously guaranteed may no longer be present"
+  },
+  {
+    "baseSource": {
+      "column": 9,
+      "endColumn": 24,
+      "endLine": 3006,
+      "file": "/work/base/docs/contracts/crm-api.openapi.yaml",
+      "line": 2997
+    },
+    "fingerprint": "911e76ca57c1",
+    "id": "response-required-property-removed",
+    "level": 3,
+    "operation": "POST",
+    "operationId": "approveInstallation",
+    "path": "/api/v1/integrations/installations/{id}/approvals",
+    "section": "paths",
+    "text": "removed the required property `state` from the response with the `200` status"
+  }
+]
