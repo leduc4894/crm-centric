@@ -41,6 +41,23 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Discovery_is_bounded_cursor_paged_and_hides_tenant_details_from_worker()
+    {
+        await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.list_installation_work_tenants(uuid,integer) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var first = (Guid)(await Exec(admin, "SELECT tenant_id FROM platform.list_installation_work_tenants(NULL,1)"))!;
+        var second = (Guid)(await Exec(admin, "SELECT tenant_id FROM platform.list_installation_work_tenants($1,1)", first))!;
+        Assert.NotEqual(first, second);
+        Assert.Equal(new[] { tenant, other }.Order(), new[] { first, second }.Order());
+        Assert.Null(await Exec(admin, "SELECT tenant_id FROM platform.list_installation_work_tenants($1,1)", second));
+        var invalid = await Assert.ThrowsAsync<PostgresException>(() => Exec(admin, "SELECT * FROM platform.list_installation_work_tenants(NULL,101)"));
+        Assert.Contains("batch", invalid.MessageText);
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(admin, "SELECT name FROM platform.tenants"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+    }
+
+    [Fact]
     public async Task Failure_migration_downgrade_rejects_stale_snapshot_and_preserves_terminal_data()
     {
         await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.fail_installation_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
@@ -150,6 +167,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
         await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole, Password=workerPassword }.ConnectionString);
         await worker.OpenAsync();
+        Assert.Equal(true, await Exec(worker, "SELECT has_function_privilege(current_user,'platform.list_installation_work_tenants(uuid,integer)','EXECUTE')"));
         Assert.Equal(true, await Exec(worker, "SELECT has_function_privilege(current_user,'platform.fail_installation_work(uuid,uuid,bigint,text)','EXECUTE') AND has_function_privilege(current_user,'platform.expire_installation_work(uuid)','EXECUTE')"));
         Assert.NotNull(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
         var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(worker, "SELECT * FROM platform.installation_work"));

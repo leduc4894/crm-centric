@@ -9,7 +9,7 @@ public static class DatabaseRoleGrants
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, cancellationToken);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
-        await using var command = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint), platform.fail_installation_work(uuid,uuid,bigint,text), platform.expire_installation_work(uuid) TO {role}", connection, transaction);
+        await using var command = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint), platform.fail_installation_work(uuid,uuid,bigint,text), platform.expire_installation_work(uuid), platform.list_installation_work_tenants(uuid,integer) TO {role}", connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
         await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -36,12 +36,12 @@ public static class DatabaseRoleGrants
                         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                 AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname IN ('platform','crm','audit','outbox')
-                      AND p.oid NOT IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)'))
+                      AND p.oid NOT IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)'),to_regprocedure('platform.list_installation_work_tenants(uuid,integer)'))
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                AND (SELECT count(*)=4 AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND (SELECT count(*)=5 AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
                     AND (NOT @require_grants OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                  FROM pg_proc p WHERE p.oid IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)')))
+                  FROM pg_proc p WHERE p.oid IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)'),to_regprocedure('platform.list_installation_work_tenants(uuid,integer)')))
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);
@@ -131,12 +131,12 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
-                      AND p.proname IN ('claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work') AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
