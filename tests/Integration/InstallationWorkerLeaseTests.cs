@@ -151,6 +151,34 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             Assert.True(after > before);
         }
     }
+    [Fact]
+    public async Task Worker_heartbeat_preserves_commit_unknown_when_lease_loss_cancels_operation()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var source = NpgsqlDataSource.Create(connectionString); await using var worker = await source.OpenConnectionAsync();
+        var token = (long)(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        var correlation = Guid.NewGuid();
+        async Task Work(CancellationToken ct) { try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN", correlation, new IOException("uncertain")); } }
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationLeaseHeartbeat.RunAsync(source, tenant, work, token, correlation, TimeSpan.FromMilliseconds(50), Work, default));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason); Assert.Equal(correlation, error.CorrelationId);
+    }
+    [Fact]
+    public async Task Worker_heartbeat_times_out_blocked_database_and_cancels_operation()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var source = NpgsqlDataSource.Create(connectionString); await using var worker = await source.OpenConnectionAsync();
+        var token = (long)(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        await using var locked = await owner.BeginTransactionAsync();
+        await Exec(owner, "SELECT id FROM platform.installations WHERE tenant_id=$1 FOR UPDATE", tenant);
+        var cancelled = false;
+        async Task Work(CancellationToken ct) { try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { cancelled = true; throw; } }
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationLeaseHeartbeat.RunAsync(source, tenant, work, token, Guid.NewGuid(), TimeSpan.FromMilliseconds(50), Work, default, TimeSpan.FromMilliseconds(150)).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("INSTALL_LEASE_UNAVAILABLE", error.Reason); Assert.True(cancelled);
+        await locked.RollbackAsync();
+    }
     [Theory]
     [InlineData(false, "INSTALL_FAILURE_NOT_RECORDED")]
     [InlineData(true, "INSTALL_FAILURE_STORE_UNAVAILABLE")]
