@@ -57,6 +57,55 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Capability_client_discards_secret_after_unknown_consume_and_never_reuses_object()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        var opened=0;
+        await using var client = new BootstrapCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); },
+            async (tx,ct) => { await tx.CommitAsync(ct); throw new IOException("simulated lost commit response"); });
+        var attempt = await client.IssueAsync(tenant,work,token,"manifest","https://module.example/manifest.json",Guid.NewGuid(),default);
+        Assert.NotNull(attempt);
+        Assert.DoesNotContain("nonce",attempt.ToString(),StringComparison.OrdinalIgnoreCase);
+        var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync(attempt,default));
+        Assert.Equal("INSTALL_PERMIT_COMMIT_UNKNOWN",unknown.Message);
+        Assert.Equal(0,opened);
+        Assert.True(attempt.SecretDiscarded);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync(attempt,default));
+        Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NOT NULL AND octet_length(nonce_hash)=32 FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,attempt.PermitId));
+    }
+
+    [Fact]
+    public async Task Bootstrap_capability_persists_only_nonce_hash_and_rejects_missing_or_wrong_secret()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, "SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var secret=RandomNumberGenerator.GetBytes(32); var digest=SHA256.HashData(secret); var correlation=Guid.NewGuid();
+        var id=(Guid)(await Exec(admin,"SELECT platform.issue_installation_bootstrap_capability($1,$2,$3,'manifest','https://module.example/manifest.json',$4,$5)",tenant,work,token,correlation,digest))!;
+        Assert.Equal(digest,(byte[])(await Exec(owner,"SELECT nonce_hash FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,id))!);
+        await using (var restarted = new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await restarted.OpenAsync();
+            await Exec(restarted,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+            await Exec(restarted,$"SET ROLE {PostgresFixture.Quote(workerRole)}");
+            Assert.Null(await Exec(restarted,"SELECT remaining_micros FROM platform.consume_installation_bootstrap_capability($1,$2,$3,$4,'manifest','https://module.example/manifest.json',$5,$6)",tenant,id,work,token,correlation,new byte[32]));
+        }
+        Assert.Equal(DBNull.Value,await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.NotNull(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_bootstrap_capability($1,$2,$3,$4,'manifest','https://module.example/manifest.json',$5,$6)",tenant,id,work,token,correlation,secret));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    [Fact]
     public async Task Bootstrap_connector_uses_issued_private_network_profile_not_caller_or_new_policy()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
