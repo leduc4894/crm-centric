@@ -38,6 +38,29 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Readiness_rejects_claim_function_overloads_granted_to_worker_or_public()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await Exec(owner, "CREATE FUNCTION platform.claim_installation_work(text) RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT 1'");
+        await Exec(owner, "REVOKE ALL ON FUNCTION platform.claim_installation_work(text) FROM PUBLIC");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(text) TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.claim_installation_work(text) FROM {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "GRANT EXECUTE ON FUNCTION platform.claim_installation_work(text) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+    }
+
+    [Fact]
+    public async Task Worker_role_rejects_any_inbound_set_membership()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var otherLogin = "other_" + Guid.NewGuid().ToString("N");
+        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(otherLogin)} LOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin, $"GRANT {PostgresFixture.Quote(workerRole)} TO {PostgresFixture.Quote(otherLogin)} WITH INHERIT FALSE, SET TRUE");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+    }
+
+    [Fact]
     public async Task Worker_provisioning_grants_only_lease_functions_and_readiness_rejects_drift()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);

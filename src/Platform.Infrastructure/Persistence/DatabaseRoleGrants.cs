@@ -25,6 +25,7 @@ public static class DatabaseRoleGrants
               SELECT FROM pg_roles r WHERE r.rolname=@worker AND r.rolname<>current_user AND r.rolname<>@app
                 AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
                 AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid)
+                AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid=r.oid)
                 AND NOT pg_has_role(@app,r.oid,'MEMBER') AND NOT pg_has_role(r.oid,@app,'MEMBER')
                 AND has_database_privilege(r.oid,current_database(),'CONNECT') AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
                 AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('public','platform','crm','audit','outbox')
@@ -34,7 +35,8 @@ public static class DatabaseRoleGrants
                       AND (pg_has_role(r.oid,c.relowner,'MEMBER') OR has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                 AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname IN ('platform','crm','audit','outbox') AND p.proname NOT IN ('claim_installation_work','heartbeat_installation_work')
+                    WHERE n.nspname IN ('platform','crm','audit','outbox')
+                      AND p.oid NOT IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'))
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
                 AND (SELECT count(*)=2 AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
