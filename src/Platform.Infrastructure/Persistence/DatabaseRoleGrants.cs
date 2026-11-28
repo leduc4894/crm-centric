@@ -110,6 +110,11 @@ public static class DatabaseRoleGrants
                 SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_manifest_snapshots')
                   AND c.relrowsecurity AND c.relforcerowsecurity))
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid)') IS NULL) OR
+              (to_regprocedure('platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid)') IS NOT NULL AND EXISTS (
+                SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_egress_consents')
+                  AND c.relrowsecurity AND c.relforcerowsecurity))
+            ) AND (
               NOT @require_contact_schema OR to_regprocedure('platform.get_installation_manifest_summary(uuid,uuid)') IS NOT NULL
             ) AND (
               to_regclass('platform.installations') IS NULL OR
@@ -143,7 +148,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
-                      AND p.proname IN ('lock_installation_actor','store_installation_signed_manifest','store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants') AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('store_installation_egress_consent','lock_installation_actor','store_installation_signed_manifest','store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
@@ -158,7 +163,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

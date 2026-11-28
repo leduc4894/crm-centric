@@ -46,6 +46,83 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Readiness_rejects_egress_consent_privilege_and_rls_drift()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid) FROM {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Exec(owner, "ALTER TABLE platform.installation_egress_consents NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Consent_concurrency_has_one_winner_and_trust_change_blocks_old_snapshot()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L);
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='awaiting_egress_consent',revision=2 WHERE tenant_id=$1 AND id=$2", tenant,id);
+        await Exec(owner, "INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://schema.example'],ARRAY['https://schema.example'],1,convert_to('fixture','UTF8'),encode(sha256(convert_to('fixture','UTF8')),'hex'),'fixture-key','https://module.example/manifest.json.sig.json')", tenant,id);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid) TO {PostgresFixture.Quote(workerRole)}");
+        async Task<string> Consent()
+        {
+            await using var connection = new NpgsqlConnection(db.AdminConnectionString); await connection.OpenAsync();
+            await Exec(connection, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+            return (string)(await Exec(connection, "SELECT platform.store_installation_egress_consent($1,$2,'issuer','subject',2::bigint,$3,$4,$5)", tenant,id,new string('a',64),new[] { "https://schema.example" },Guid.NewGuid()))!;
+        }
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "changed"u8.ToArray(), Guid.NewGuid(), 1L);
+        Assert.Equal("trust_changed", await Consent());
+        Assert.Equal(0L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET trust_revision=2 WHERE tenant_id=$1 AND installation_id=$2", tenant,id);
+        var outcomes = await Task.WhenAll(Consent(), Consent());
+        Assert.Equal(new[] { "accepted", "stale" }, outcomes.Order(StringComparer.Ordinal));
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.egress_consent'", tenant));
+    }
+
+    [Fact]
+    public async Task Consent_storage_requires_exact_revision_hash_origins_and_active_admin()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "test-only-not-trust-evidence"u8.ToArray(), Guid.NewGuid(), 0L);
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='awaiting_egress_consent',revision=2 WHERE tenant_id=$1 AND id=$2", tenant, id);
+        await Exec(owner, "INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://schema.example'],ARRAY['https://schema.example'],1,convert_to('fixture','UTF8'),encode(sha256(convert_to('fixture','UTF8')),'hex'),'fixture-key','https://module.example/manifest.json.sig.json')", tenant, id);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.store_installation_egress_consent(uuid,uuid,text,text,bigint,text,text[],uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        async Task<object?> Consent(string subject, long revision, string hash, string[] origins) => await Exec(admin,
+            "SELECT platform.store_installation_egress_consent($1,$2,'issuer',$3,$4,$5,$6,$7)", tenant,id,subject,revision,hash,origins,Guid.NewGuid());
+        Assert.Equal("forbidden", await Consent("other",2,new string('a',64),["https://schema.example"]));
+        Assert.Equal("stale", await Consent("subject",1,new string('a',64),["https://schema.example"]));
+        Assert.Equal("conflict", await Consent("subject",2,new string('b',64),["https://schema.example"]));
+        Assert.Equal("conflict", await Consent("subject",2,new string('a',64),["https://schema.example","https://evil.example"]));
+        await Exec(owner, "CREATE FUNCTION audit.test_egress_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.egress_consent' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Exec(owner, "CREATE TRIGGER test_egress_audit_failure BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_egress_audit_failure()");
+        await Assert.ThrowsAsync<PostgresException>(() => Consent("subject",2,new string('a',64),["https://schema.example"]));
+        Assert.Equal(0L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
+        Assert.Equal("awaiting_egress_consent", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        await Exec(owner, "DROP TRIGGER test_egress_audit_failure ON audit.entries");
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var snapshotTx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await Exec(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_egress_consents"));
+        Assert.Equal("accepted", await Consent("subject",2,new string('a',64),["https://schema.example"]));
+        Assert.Equal("stale", await Consent("subject",2,new string('a',64),["https://schema.example"]));
+        Assert.Equal("fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2", tenant,id));
+        Assert.Equal(3L, await Exec(owner, "SELECT revision FROM platform.installations WHERE tenant_id=$1 AND id=$2", tenant,id));
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.egress_consent'", tenant));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128120000_InstallationEgressConsent", "20261128110000_InstallationManifestSummary", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var down = new NpgsqlCommand(sql, snapshot, snapshotTx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => down.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await snapshotTx.RollbackAsync();
+        var populated = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128110000_InstallationManifestSummary"));
+        Assert.Contains("forward fix", populated.MessageText);
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
     public async Task Signed_adapter_verifies_current_trust_url_sidecar_and_rolls_back_atomically()
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
