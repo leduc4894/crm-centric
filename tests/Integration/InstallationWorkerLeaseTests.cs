@@ -9,6 +9,8 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NSec.Cryptography;
+using System.Buffers.Text;
+using System.Text.Json.Nodes;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -45,6 +47,87 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Consent_adapter_reverifies_current_signature_and_allows_benign_trust_revision()
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher/manifest.json");
+        var document = JsonNode.Parse(await File.ReadAllBytesAsync(fixture))!;
+        document["actions"]![0]!["inputSchema"]!["uri"] = "https://schemas.example.net/input.json";
+        var body = Encoding.UTF8.GetBytes(document.ToJsonString());
+        using var signingKey = Key.Create(SignatureAlgorithm.Ed25519);
+        var rawKey = signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var signature = SignatureAlgorithm.Ed25519.Sign(signingKey, body);
+        var sidecarBytes = JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519", keyId="key-1", signature=Base64Url.EncodeToString(signature) });
+        byte[] Snapshot(string status, bool unrelated = false)
+        {
+            var entries = new List<object> { new { moduleId="com.example.demo", keyId="key-1", publicKey=Convert.ToBase64String(rawKey), status, allowedOrigins=new[] { "https://demo.example.net" } } };
+            if (unrelated) entries.Add(new { moduleId="com.example.other", keyId="other-key", publicKey=Convert.ToBase64String(rawKey), status="active", allowedOrigins=new[] { "https://other.example.net" } });
+            return JsonSerializer.SerializeToUtf8Bytes(new { publishers=entries, namespaces=new[] { new { moduleId="com.example.demo", prefix="demo." } } });
+        }
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "UPDATE platform.installations SET manifest_url='https://demo.example.net/manifest.json' WHERE tenant_id=$1", tenant);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("active"), Guid.NewGuid(), 0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var manifest = new FetchResult([.. body], new Uri("https://demo.example.net/manifest.json"));
+        var sidecar = new FetchResult([.. sidecarBytes], new Uri("https://demo.example.net/manifest.json.sig.json"));
+        await using (var tx = await admin.BeginTransactionAsync()) { Assert.True(await InstallationSignedManifestStore.StoreAsync(admin,tx,tenant,work,token,manifest,sidecar,default)); await tx.CommitAsync(); }
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant,work))!;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(body));
+        var origins = new[] { "https://schemas.example.net" };
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("revoked"), Guid.NewGuid(), 1L);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","subject",2,hash,origins,Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("active", unrelated:true), Guid.NewGuid(), 2L);
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','admin2','active','fixture')");
+        await Exec(owner, "INSERT INTO platform.memberships(tenant_id,id,issuer,subject,role,status,version) VALUES($1,$2,'issuer','admin2','admin','active',1)", tenant, Guid.NewGuid());
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("forbidden", await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","admin2",2,hash,origins,Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        var originalScopes = (string[])(await Exec(owner, "SELECT requested_scopes FROM platform.installation_manifest_snapshots WHERE tenant_id=$1 AND installation_id=$2", tenant,id))!;
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET requested_scopes=ARRAY['tampered.scope'] WHERE tenant_id=$1 AND installation_id=$2", tenant,id);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","admin2",2,hash,origins,Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET requested_scopes=$3 WHERE tenant_id=$1 AND installation_id=$2", tenant,id,originalScopes);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("conflict", await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","admin2",2,hash,["https://other.example"],Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("stale", await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","subject",1,hash,origins,Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("accepted", await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","subject",2,hash,origins,Guid.NewGuid(),default));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal(0L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("accepted", await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,id,"issuer","subject",2,hash,origins,Guid.NewGuid(),default));
+            var revoke = Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("revoked"), Guid.NewGuid(), 3L);
+            Assert.NotSame(revoke, await Task.WhenAny(revoke, Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal(4L, await revoke.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
+        Assert.Equal(1L, await Exec(owner, "SELECT trust_revision FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+        Assert.Equal("fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
     [Fact]
     public async Task Readiness_rejects_egress_consent_privilege_and_rls_drift()
     {
