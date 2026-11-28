@@ -41,6 +41,70 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Trust_downgrade_rejects_stale_snapshot_and_preserves_history()
+    {
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var tx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_trust_history"));
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128080000_InstallationTrustHead", "20261128070000_InstallationWorkerDiscovery", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql, snapshot, tx);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", error.MessageText);
+        await tx.RollbackAsync();
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_trust_history"));
+    }
+
+    [Fact]
+    public async Task Trust_head_update_serializes_with_transactional_guard_and_starts_unavailable()
+    {
+        var operatorRole = "operator_" + Guid.NewGuid().ToString("N");
+        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(operatorRole)} NOLOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(operatorRole)}; GRANT EXECUTE ON FUNCTION platform.replace_installation_trust(bytea,uuid,bigint) TO {PostgresFixture.Quote(operatorRole)}; GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Null(await Exec(admin, "SELECT revision FROM platform.lock_installation_trust()"));
+        await using var publisher = new NpgsqlConnection(db.AdminConnectionString); await publisher.OpenAsync();
+        await Exec(publisher, $"SET ROLE {PostgresFixture.Quote(operatorRole)}");
+        Assert.Equal(1L, await Exec(publisher, "SELECT platform.replace_installation_trust($1,$2,$3)", "first"u8.ToArray(), Guid.NewGuid(), 0L));
+        await using var guard = await admin.BeginTransactionAsync();
+        Assert.Equal(1L, await Exec(admin, "SELECT revision FROM platform.lock_installation_trust()"));
+        var replacement = Exec(publisher, "SELECT platform.replace_installation_trust($1,$2,$3)", "second"u8.ToArray(), Guid.NewGuid(), 1L);
+        Assert.NotSame(replacement, await Task.WhenAny(replacement, Task.Delay(250)));
+        await guard.CommitAsync();
+        Assert.Equal(2L, await replacement.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.Equal(2L, await Exec(admin, "SELECT revision FROM platform.lock_installation_trust()"));
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => Exec(publisher, "SELECT platform.replace_installation_trust($1,$2,$3)", "third"u8.ToArray(), Guid.NewGuid(), 1L));
+        Assert.Contains("revision conflict", stale.MessageText);
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(publisher, "UPDATE platform.installation_trust_head SET revision=0"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_trust_history"));
+        await Exec(owner, "CREATE FUNCTION platform.test_trust_history_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
+        await Exec(owner, "CREATE TRIGGER test_trust_history_failure BEFORE INSERT ON platform.installation_trust_history FOR EACH ROW EXECUTE FUNCTION platform.test_trust_history_failure()");
+        await Assert.ThrowsAsync<PostgresException>(() => Exec(publisher, "SELECT platform.replace_installation_trust($1,$2,$3)", "third"u8.ToArray(), Guid.NewGuid(), 2L));
+        Assert.Equal(2L, await Exec(admin, "SELECT revision FROM platform.lock_installation_trust()"));
+        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_trust_history"));
+        var downgrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128070000_InstallationWorkerDiscovery"));
+        Assert.Contains("forward fix", downgrade.MessageText);
+        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_trust_history"));
+    }
+
+    [Fact]
+    public async Task Application_readiness_rejects_trust_head_execution_grant()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Application_readiness_rejects_trust_head_direct_privileges()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT UPDATE(snapshot) ON platform.installation_trust_head TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Discovery_is_bounded_cursor_paged_and_hides_tenant_details_from_worker()
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
