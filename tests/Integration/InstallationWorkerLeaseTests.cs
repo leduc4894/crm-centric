@@ -770,6 +770,53 @@ print(r.stdout.strip())
         Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1", tenant));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bootstrap_worker_fetches_two_permitted_artifacts_then_rechecks_current_trust(bool revokeBeforeStore)
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
+        var body = await File.ReadAllBytesAsync(Path.Combine(fixture, "manifest.json"));
+        var signature = await File.ReadAllBytesAsync(Path.Combine(fixture, "manifest.json.sig.json"));
+        var key = PublicKey.Import(SignatureAlgorithm.Ed25519, await File.ReadAllBytesAsync(Path.Combine(fixture, "public.pem")), KeyBlobFormat.PkixPublicKeyText).Export(KeyBlobFormat.RawPublicKey);
+        var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address).First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var tlsKey = RSA.Create(2048);
+        var request = new CertificateRequest("CN=demo.example.net", tlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder(); names.AddDnsName("demo.example.net"); request.CertificateExtensions.Add(names.Build());
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address, 0, listen => listen.UseHttps(certificate)));
+        await using var server = builder.Build();
+        var targets = new List<string>(); Func<Task>? revoke = null;
+        server.Run(async http => { var target = http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget!; targets.Add(target); if (target.EndsWith(".sig.json", StringComparison.Ordinal) && revoke is not null) await revoke(); await http.Response.Body.WriteAsync(target.EndsWith(".sig.json", StringComparison.Ordinal) ? signature : body); });
+        await server.StartAsync();
+        var origin = new UriBuilder(server.Urls.Single()) { Host = "demo.example.net", Path = "" }.Uri.GetLeftPart(UriPartial.Authority);
+        var source = origin + "/manifest.json";
+        var trust = JsonSerializer.SerializeToUtf8Bytes(new { publishers = new[] { new { moduleId = "com.example.demo", keyId = "fixture-publisher-1", publicKey = Convert.ToBase64String(key), status = "active", allowedOrigins = new[] { "https://demo.example.net", origin } } }, namespaces = new[] { new { moduleId = "com.example.demo", prefix = "demo." } } });
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1", tenant, source);
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", trust, Guid.NewGuid(), 0L);
+        if (revokeBeforeStore)
+            revoke = async () => { var revoked = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(trust).Replace("\"active\"", "\"revoked\"", StringComparison.Ordinal)); await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", revoked, Guid.NewGuid(), 1L); };
+        var ranges = new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse);
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { origin }, ranges.Any(n => n.Contains(address)) ? new[] { address + "/32" } : Array.Empty<string>(), Guid.NewGuid(), 0L);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var capability = new BootstrapCapabilityClient(connectionString, (_, _) => Task.FromResult(new[] { address }));
+        var fetch = new SafeFetchClient((_, _) => Task.FromResult(new[] { address }), certificate);
+        if (revokeBeforeStore)
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
+        else
+            Assert.True(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
+        Assert.Equal(new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
+        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND consumed_at IS NOT NULL", tenant));
+        Assert.Equal(revokeBeforeStore ? 0L : 1L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+        Assert.Equal(revokeBeforeStore ? "pending_manifest" : "fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
     [Fact]
     public async Task Signed_adapter_verifies_current_trust_url_sidecar_and_rolls_back_atomically()
     {
