@@ -190,7 +190,9 @@ class CompatibilityTests(unittest.TestCase):
     def test_valid_new_schema_is_additive_and_checks_continue(self):
         path = self.repo / 'docs/contracts/extra.schema.json'
         (self.repo / 'docs/contracts/extra-defs.json').write_text('{"type":"string"}')
-        path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema', '$ref':'extra-defs.json'}))
+        path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema',
+                                   '$ref':'extra-defs.json', 'examples':[{'$id':'https://example.invalid/', '$ref':'https://example.invalid/'}]}))
+        (self.repo / 'docs/contracts/boolean.schema.json').write_text('true')
         self.assert_reason('CONTRACT_COMPATIBLE')
 
     def test_new_schema_does_not_hide_security_change_or_breaking_diff(self):
@@ -226,6 +228,36 @@ class CompatibilityTests(unittest.TestCase):
         root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.json#/$defs/x'}))
         dependency.write_text('{"$defs":{"x":{"type":"string"}}}')
         self.assertEqual(set(validate_new_schema_pointers([root], root=root.parent)), {root.resolve(), dependency.resolve()})
+
+    def test_new_schema_instance_data_is_not_interpreted_as_schema(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        instance = {'$id': 'https://external.invalid/', '$ref': 'https://external.invalid/no', '$dynamicRef': '#x'}
+        schema = {'$schema':'https://json-schema.org/draft/2020-12/schema',
+                  'const': instance, 'default': instance, 'examples': [instance], 'enum': [instance],
+                  'properties': {'payload': {'const': instance}}}
+        root.write_text(json.dumps(schema))
+        self.assertEqual((root.resolve(),), validate_new_schema_pointers([root]))
+
+    def test_new_schema_accepts_boolean_schema_and_boolean_pointer_target(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        dependency = self.repo / 'docs/contracts/defs.json'
+        root.write_text('true')
+        self.assertEqual((root.resolve(),), validate_new_schema_pointers([root]))
+        root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.json#/$defs/x'}))
+        dependency.write_text('{"$defs":{"x":false}}')
+        self.assertEqual({root.resolve(), dependency.resolve()}, set(validate_new_schema_pointers([root])))
+
+    def test_new_schema_rejects_different_declared_dialect(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        for schema in ({'$schema':'http://json-schema.org/draft-07/schema#', 'type':'string'},
+                       {'$schema':'https://json-schema.org/draft/2020-12/schema',
+                        'properties': {'x': {'$schema':'http://json-schema.org/draft-07/schema#', 'type':'string'}}}):
+            root.write_text(json.dumps(schema))
+            with self.assertRaises(ValueError):
+                validate_new_schema_pointers([root])
 
     def test_new_schema_closure_rejects_invalid_documents_and_targets(self):
         from scripts.contracts.compatibility import validate_new_schema_pointers
@@ -299,6 +331,14 @@ class CompatibilityTests(unittest.TestCase):
                 code, report = self.gate()
                 self.assertNotEqual(code, 0)
                 self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
+
+    def test_unchanged_boolean_baseline_schema_remains_valid(self):
+        path = self.repo / 'docs/contracts/base-boolean.schema.json'
+        path.write_text('true')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'boolean schema baseline')
+        self.sha = self.git('rev-parse', 'HEAD').strip()
+        self.assert_reason('CONTRACT_COMPATIBLE')
 
     def test_new_schema_missing_local_pointer_fails_closed(self):
         path = self.repo / 'docs/contracts/extra.schema.json'

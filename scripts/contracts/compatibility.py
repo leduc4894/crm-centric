@@ -493,9 +493,10 @@ def validate_new_schema_pointers(files, root=None):
         raise ValueError('non-finite JSON number')
 
     def validate_schema(value):
-        # Boolean schemas are deliberately outside this conservative profile.
-        if not isinstance(value, dict):
-            raise ValueError('schema target must be an object')
+        if not isinstance(value, (dict, bool)):
+            raise ValueError('schema target must be an object or boolean')
+        if isinstance(value, dict) and '$schema' in value and value['$schema'] != 'https://json-schema.org/draft/2020-12/schema':
+            raise ValueError('unsupported schema dialect')
         try:
             Draft202012Validator.check_schema(value)
         except SchemaError:
@@ -530,6 +531,8 @@ def validate_new_schema_pointers(files, root=None):
             return
         visited.add(identity)
         if isinstance(value, dict):
+            if '$schema' in value and value['$schema'] != 'https://json-schema.org/draft/2020-12/schema':
+                raise ValueError('unsupported schema dialect')
             if any(key in value for key in ('$id', '$anchor', '$dynamicAnchor', '$dynamicRef', '$recursiveRef')):
                 raise ValueError('unsupported schema reference scope')
             if '$ref' in value:
@@ -560,11 +563,23 @@ def validate_new_schema_pointers(files, root=None):
                     else:
                         raise ValueError('missing JSON pointer')
                 validate_schema(node)
-            for item in value.values():
-                walk(item, current)
-        else:
-            for item in value:
-                walk(item, current)
+                walk(node, target)
+            # Only schema-valued keywords contain schemas. Keywords such as
+            # const/default/enum/examples contain instance data, not schemas.
+            for key in ('$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas'):
+                schemas = value.get(key)
+                if isinstance(schemas, dict):
+                    for schema in schemas.values():
+                        walk(schema, current)
+            for key in ('additionalProperties', 'unevaluatedProperties', 'propertyNames', 'items',
+                        'contains', 'unevaluatedItems', 'not', 'if', 'then', 'else', 'contentSchema'):
+                if key in value:
+                    walk(value[key], current)
+            for key in ('allOf', 'anyOf', 'oneOf', 'prefixItems'):
+                schemas = value.get(key)
+                if isinstance(schemas, list):
+                    for schema in schemas:
+                        walk(schema, current)
 
     pending = list(initial)
     scanned = set()
@@ -822,7 +837,8 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             schema_requires_review = False
             for path in sorted(schemas):
                 new = json.loads((newroot / path).read_text())
-                if not isinstance(new, dict) or new.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':
+                if (not isinstance(new, (dict, bool)) or
+                        (isinstance(new, dict) and new.get('$schema') != 'https://json-schema.org/draft/2020-12/schema')):
                     raise GateError('CONTRACT_INPUT_INVALID')
                 Draft202012Validator.check_schema(new)
                 if path not in base_inputs:
@@ -836,7 +852,8 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 hashes['current'].update(new_closure)
                 if path in base_inputs:
                     old = json.loads((oldroot / path).read_text())
-                    if not isinstance(old, dict) or old.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':
+                    if (not isinstance(old, (dict, bool)) or
+                            (isinstance(old, dict) and old.get('$schema') != 'https://json-schema.org/draft/2020-12/schema')):
                         raise GateError('CONTRACT_INPUT_INVALID')
                     Draft202012Validator.check_schema(old)
                     old_refs = ref_files(oldroot / path, oldroot / 'docs/contracts')
