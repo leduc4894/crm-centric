@@ -48,6 +48,57 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Bootstrap_readiness_rejects_app_privilege_and_permit_rls_drift()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.issue_installation_bootstrap_permit(uuid,uuid,bigint,text,text,uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.issue_installation_bootstrap_permit(uuid,uuid,bigint,text,text,uuid) FROM {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Exec(owner, "ALTER TABLE platform.installation_bootstrap_permits NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Bootstrap_issuance_defaults_to_deny_and_binds_policy_actor_lease_and_exact_target()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_permit(uuid,uuid,bigint,text,text,uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        async Task<object?> Issue(string kind,string target,long claim) => await Exec(admin,
+            "SELECT platform.issue_installation_bootstrap_permit($1,$2,$3,$4,$5,$6)", tenant,work,claim,kind,target,Guid.NewGuid());
+        Assert.Equal(DBNull.Value, await Issue("manifest","https://module.example/manifest.json",token));
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var snapshotTx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://other.example" },Guid.NewGuid(),0L));
+        Assert.Equal(DBNull.Value, await Issue("manifest","https://module.example/manifest.json",token));
+        Assert.Equal(2L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://module.example" },Guid.NewGuid(),1L));
+        Assert.Equal(DBNull.Value, await Issue("manifest","https://module.example/other.json",token));
+        Assert.Equal(DBNull.Value, await Issue("sidecar","https://module.example/manifest.json",token));
+        Assert.Equal(DBNull.Value, await Issue("manifest","https://module.example/manifest.json",token+1));
+        Assert.Equal(DBNull.Value, await Exec(admin, "SELECT platform.issue_installation_bootstrap_permit($1,$2,$3,NULL,'https://module.example/manifest.json',$4)",tenant,work,token,Guid.NewGuid()));
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        Assert.Equal(DBNull.Value, await Issue("manifest","https://module.example/manifest.json",token));
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        var permit = Assert.IsType<Guid>(await Issue("sidecar","https://module.example/manifest.json.sig.json",token));
+        Assert.Equal(true, await Exec(owner, "SELECT expires_at > clock_timestamp() AND expires_at <= clock_timestamp()+interval '5 seconds' FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,permit));
+        await using var revoke = await owner.BeginTransactionAsync();
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", Array.Empty<string>(),Guid.NewGuid(),2L);
+        var duringRevoke = Issue("manifest","https://module.example/manifest.json",token);
+        Assert.NotSame(duringRevoke, await Task.WhenAny(duringRevoke,Task.Delay(250)));
+        await revoke.CommitAsync();
+        Assert.Equal(DBNull.Value, await duringRevoke.WaitAsync(TimeSpan.FromSeconds(4)));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128140000_InstallationBootstrapPermits", "20261128130000_InstallationConsentReverification", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var down = new NpgsqlCommand(sql,snapshot,snapshotTx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => down.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await snapshotTx.RollbackAsync();
+        var populated = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128130000_InstallationConsentReverification"));
+        Assert.Contains("forward fix", populated.MessageText);
+    }
+
+    [Fact]
     public async Task Consent_adapter_reverifies_current_signature_and_allows_benign_trust_revision()
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher/manifest.json");

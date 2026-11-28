@@ -47,7 +47,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 31);
+        await AssertHistoryCountAsync(connection, 32);
         await AssertSentinelAsync(connection);
     }
 
@@ -141,7 +141,7 @@ public sealed class MigrationTests : IAsyncLifetime
         {
             var names = new List<string>();
             while (await reader.ReadAsync()) names.Add(reader.GetString(0));
-            Assert.Equal(new[] { "__EFMigrationsHistory", "installation_egress_consents", "installation_manifest_snapshots", "installation_trust_head", "installation_trust_history", "installation_work", "installations", "invites", "manifest_candidates", "manifest_schemas", "memberships", "staff_bindings", "tenants" }, names);
+            Assert.Equal(new[] { "__EFMigrationsHistory", "installation_bootstrap_permits", "installation_egress_consents", "installation_egress_policy_head", "installation_egress_policy_history", "installation_manifest_snapshots", "installation_trust_head", "installation_trust_history", "installation_work", "installations", "invites", "manifest_candidates", "manifest_schemas", "memberships", "staff_bindings", "tenants" }, names);
         }
         await using var history = new NpgsqlCommand("SELECT \"MigrationId\" FROM platform.\"__EFMigrationsHistory\" ORDER BY \"MigrationId\"", connection);
         await using var rows = await history.ExecuteReaderAsync();
@@ -159,7 +159,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261127036000_ExactNumberWhitespace", "20261127040000_TimelineEntries",
             "20261127041000_AtomicContactNote", "20261128000000_ManifestRegistry",
             "20261128010000_ManifestRegistryIsolation", "20261128020000_InstallationStorage",
-            "20261128030000_InstallationAcceptance", "20261128040000_InstallationAcceptanceAudit", "20261128050000_InstallationWorkClaims", "20261128060000_InstallationWorkFailures", "20261128070000_InstallationWorkerDiscovery", "20261128080000_InstallationTrustHead", "20261128090000_InstallationManifestSnapshots", "20261128100000_InstallationSignedArtifacts", "20261128110000_InstallationManifestSummary", "20261128120000_InstallationEgressConsent", "20261128130000_InstallationConsentReverification"
+            "20261128030000_InstallationAcceptance", "20261128040000_InstallationAcceptanceAudit", "20261128050000_InstallationWorkClaims", "20261128060000_InstallationWorkFailures", "20261128070000_InstallationWorkerDiscovery", "20261128080000_InstallationTrustHead", "20261128090000_InstallationManifestSnapshots", "20261128100000_InstallationSignedArtifacts", "20261128110000_InstallationManifestSummary", "20261128120000_InstallationEgressConsent", "20261128130000_InstallationConsentReverification", "20261128140000_InstallationBootstrapPermits"
         }, migrations);
     }
 }
