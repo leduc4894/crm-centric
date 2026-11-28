@@ -111,5 +111,10 @@ def management_allowed(claim, policy, selected_tenant, membership, now):
             and claim.get('typ') == 'Bearer' and type(claim.get('exp')) is int and claim['exp'] > now
             and isinstance(claim.get('scopes'), list) and 'integrations.install' in claim['scopes']
             and isinstance(claim.get('sub'), str) and bool(claim['sub'])
-            and membership.get('tenant') == selected_tenant and membership.get('sub') == claim.get('sub')
+            and membership.get('tenant') == selected_tenant and membership.get('iss') == claim.get('iss')
+            and membership.get('sub') == claim.get('sub')
             and membership.get('active') is True and membership.get('role') in ('owner', 'admin'))
+
+
+def bearer_scheme_valid(scheme):
+    return isinstance(scheme, dict) and scheme.get('type') == 'http' and scheme.get('scheme') == 'bearer'

@@ -43,7 +43,7 @@ class InstallationSecurityContractTests(unittest.TestCase):
                  'sub':'user-1', 'exp':200, 'scopes':['integrations.install']}
         policy = {'issuer':'https://issuer.example', 'audience':'crm.example', 'signature_valid':True,
                   'algorithm_allowed':True, 'issuer_typ_reserved':True, 'duplicate_claims':False}
-        membership = {'tenant':'tenant-a', 'sub':'user-1', 'active':True, 'role':'admin'}
+        membership = {'tenant':'tenant-a', 'iss':'https://issuer.example', 'sub':'user-1', 'active':True, 'role':'admin'}
         self.assertTrue(model.management_allowed(claim, policy, 'tenant-a', membership, now=100))
         for change in ({'iss':'https://wrong.example'}, {'aud':['other']}, {'typ':'ID'},
                        {'exp':100}, {'scopes':[]}, {'sub':'other'}):
@@ -51,6 +51,7 @@ class InstallationSecurityContractTests(unittest.TestCase):
         for change in ({'duplicate_claims':True}, {'issuer_typ_reserved':False}, {'signature_valid':False}):
             self.assertFalse(model.management_allowed(claim, policy | change, 'tenant-a', membership, now=100))
         self.assertFalse(model.management_allowed(claim | {'sub':None}, policy, 'tenant-a', membership | {'sub':None}, now=100))
+        self.assertFalse(model.management_allowed(claim, policy, 'tenant-a', membership | {'iss':'https://other.example'}, now=100))
         self.assertFalse(model.management_allowed(claim, policy, 'tenant-b', membership, now=100))
         self.assertFalse(model.management_allowed(claim, policy, 'tenant-a', membership | {'active':False}, now=100))
         self.assertFalse(model.management_allowed(claim, policy, 'tenant-a', membership | {'role':'agent'}, now=100))
@@ -58,6 +59,10 @@ class InstallationSecurityContractTests(unittest.TestCase):
     def test_management_openapi_requires_bearer_scope_tenant_and_preconditions(self):
         import yaml
         api = yaml.safe_load((ROOT / 'docs/contracts/crm-api.openapi.yaml').read_text())
+        scheme = api['components']['securitySchemes']['bearerAuth']
+        self.assertTrue(consumer().bearer_scheme_valid(scheme))
+        self.assertFalse(consumer().bearer_scheme_valid(scheme | {'scheme':'basic'}))
+        self.assertFalse(consumer().bearer_scheme_valid(scheme | {'type':'apiKey'}))
         base = '/api/v1/integrations/installations'
         operations = [(base,'get'), (base,'post'), (base+'/{id}','get'), (base+'/{id}','patch'),
                       (base+'/{id}','delete'), (base+'/{id}/approvals','post'),
