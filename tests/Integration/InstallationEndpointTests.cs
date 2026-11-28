@@ -91,6 +91,51 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
+    {
+        await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_manifest_summary(uuid,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_manifest_summary(uuid,uuid) FROM PUBLIC");
+        await Execute("DROP FUNCTION platform.get_installation_manifest_summary(uuid,uuid)");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Verified_manifest_status_exposes_only_consent_metadata_and_hides_raw_artifacts()
+    {
+        using var accepted = await Post("{\"manifestUrl\":\"https://example.test/a\"}");
+        using var receipt = JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
+        var id = receipt.RootElement.GetProperty("installationId").GetGuid();
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        await Execute("UPDATE platform.installations SET phase='awaiting_egress_consent',revision=2 WHERE id=$1", id);
+        using var missing = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, missing.StatusCode);
+        await Execute("INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('raw-private-fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://example.test','https://schemas.test'],ARRAY['https://schemas.test'],1,convert_to('sidecar-private-fixture','UTF8'),encode(sha256(convert_to('sidecar-private-fixture','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')", tenant, id);
+        using var status = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        Assert.Equal("\"v2\"", status.Headers.ETag?.ToString());
+        var body = await status.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("private-fixture", body);
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("awaiting_egress_consent", json.RootElement.GetProperty("phase").GetString());
+        Assert.Equal("com.example.demo", json.RootElement.GetProperty("moduleId").GetString());
+        Assert.Equal("1.0.0", json.RootElement.GetProperty("version").GetString());
+        Assert.Equal("https://schemas.test", json.RootElement.GetProperty("requestedSchemaOrigins")[0].GetString());
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("lastHealthAt").ValueKind);
+        Assert.False(json.RootElement.TryGetProperty("schemas", out _));
+        using var cross = await Get(id, other, "other");
+        Assert.Equal(HttpStatusCode.NotFound, cross.StatusCode);
+        await Execute("UPDATE platform.installations SET phase='fetching_schemas' WHERE id=$1", id);
+        using var fetching = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.OK, fetching.StatusCode);
+        using var fetchingJson = JsonDocument.Parse(await fetching.Content.ReadAsStringAsync());
+        Assert.False(fetchingJson.RootElement.TryGetProperty("schemas", out _));
+        await Execute("UPDATE platform.installations SET phase='uninstalled' WHERE id=$1", id);
+        using var tombstone = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, tombstone.StatusCode);
+    }
+
+    [Fact]
     public async Task Accepted_receipt_is_stable_and_installation_work_and_audit_commit_once()
     {
         var key = Guid.NewGuid();

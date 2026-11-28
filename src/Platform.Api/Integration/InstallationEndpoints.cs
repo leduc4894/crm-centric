@@ -41,7 +41,13 @@ public static class InstallationEndpoints
         { await Error(context, 404, "NOT_FOUND"); return; }
         await TenantEndpointTransaction.RunAsync(context, configuration, false, async (connection, transaction, tenant, _) =>
         {
-            await using var command = new NpgsqlCommand("SELECT phase, revision, failure_reason, failure_retryable, correlation_id FROM platform.installations WHERE tenant_id = @tenant AND id = @id", connection, transaction);
+            await using var command = new NpgsqlCommand("""
+                SELECT i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins
+                FROM platform.installations i
+                LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,@id) s ON true
+                WHERE i.tenant_id=@tenant AND i.id=@id
+                """, connection, transaction);
             command.Parameters.AddWithValue("tenant", tenant);
             command.Parameters.AddWithValue("id", installationId);
             await using var reader = await command.ExecuteReaderAsync(context.RequestAborted);
@@ -49,6 +55,20 @@ public static class InstallationEndpoints
             { await Error(context, 404, "NOT_FOUND"); return; }
             var phase = reader.GetString(0);
             var revision = reader.GetInt64(1);
+            if (phase is "awaiting_egress_consent" or "fetching_schemas" && !reader.IsDBNull(5))
+            {
+                var moduleId = reader.GetString(5);
+                var version = reader.GetString(6);
+                var manifestHash = reader.GetString(7);
+                var requestedScopes = reader.GetFieldValue<string[]>(8);
+                var requestedOrigins = reader.GetFieldValue<string[]>(9);
+                var requestedSchemaOrigins = reader.GetFieldValue<string[]>(10);
+                context.Response.Headers.ETag = $"\"v{revision}\"";
+                await context.Response.WriteAsJsonAsync(new { id = installationId, phase, revision, moduleId, version, manifestHash, requestedScopes, requestedSchemaOrigins, requestedOrigins, lastHealthAt = (string?)null }, context.RequestAborted);
+                return;
+            }
+            if (phase is "uninstalled" or "failed" && !reader.IsDBNull(5))
+            { await Error(context, 503, "INSTALL_STATE_UNAVAILABLE"); return; }
             if (phase == "failed" && !reader.IsDBNull(2) && !reader.IsDBNull(3))
             {
                 var reason = reader.GetString(2);
