@@ -48,6 +48,25 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Alabel_guard_upgrade_refuses_preexisting_alabel_policy()
+    {
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128150000_InstallationEgressPolicyProfile");
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://xn--bcher-kva.example" },Guid.NewGuid(),0L));
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Contains("A-label policy requires reviewed migration", error.MessageText);
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+    }
+
+    [Fact]
+    public async Task Policy_database_rejects_pseudo_alabels_and_currently_fails_closed_on_valid_alabels()
+    {
+        foreach (var origin in new[] { "https://xn--a.example", "https://xn--bcher-kva.example" })
+            await Assert.ThrowsAsync<PostgresException>(() => Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { origin },Guid.NewGuid(),0L));
+        Assert.Equal(0L, await Exec(owner, "SELECT revision FROM platform.installation_egress_policy_head"));
+    }
+
+    [Fact]
     public async Task Egress_policy_accepts_only_canonical_origins_and_keeps_exact_revision_history()
     {
         var first = new[] { "https://module.example", "https://[2001:db8::1]:8443", "https://192.0.2.1" };
