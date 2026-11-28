@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import yaml
@@ -45,6 +46,75 @@ class Wave3SecurityReviewTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((ROOT / 'docs/architecture/07-P0-ACCESS-AND-STATE.md').read_bytes() + b' ')
         self.assertFalse(self.reviewed())
+
+    def test_review_uses_materialized_snapshot_and_detects_swap(self):
+        snapshot = self.repo / 'candidate'
+        snapshot.mkdir()
+        shutil.copytree(self.repo / 'docs/contracts', snapshot / 'docs/contracts')
+        for name in ('docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md',
+                     'docs/architecture/09-ADR-019-ACCESS-TOKEN-PROFILE.md',
+                     'docs/architecture/07-P0-ACCESS-AND-STATE.md',
+                     'tests/Contract/test_wave3_security_contract.py',
+                     'tests/Contract/tools/installation_gate_profile_consumer.py'):
+            target = snapshot / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        check = compatibility.wave3_snapshot_matches
+        self.assertTrue(check(snapshot))
+        path = snapshot / OPENAPI
+        data = path.read_bytes()
+        path.write_bytes(data + b' ')
+        self.assertFalse(check(snapshot))
+        path.write_bytes(data)
+        self.assertTrue(check(snapshot))
+        files = [p for p in (snapshot / 'docs/contracts').rglob('*') if p.is_file()]
+        files += [snapshot / name for name in compatibility.WAVE3_EVIDENCE]
+        for path in files:
+            with self.subTest(path=path):
+                data = path.read_bytes()
+                path.write_bytes(data + b' ')
+                self.assertFalse(check(snapshot))
+                path.write_bytes(data)
+        added = snapshot / 'docs/contracts/unreviewed.schema.json'
+        added.write_text('{}')
+        self.assertFalse(check(snapshot))
+        added.unlink()
+        role = snapshot / 'docs/architecture/07-P0-ACCESS-AND-STATE.md'
+        role.unlink()
+        self.assertFalse(check(snapshot))
+        shutil.copyfile(ROOT / 'docs/architecture/07-P0-ACCESS-AND-STATE.md', role)
+        architecture = snapshot / 'docs/architecture'
+        moved = snapshot / 'architecture-copy'
+        architecture.rename(moved)
+        architecture.symlink_to(moved, target_is_directory=True)
+        self.assertFalse(check(snapshot))
+
+    def test_snapshot_swapped_during_materialization_is_rejected(self):
+        original = shutil.copytree
+        def swapped(source, destination, *args, **kwargs):
+            result = original(source, destination, *args, **kwargs)
+            if str(destination).endswith('/current/docs/contracts'):
+                path = Path(destination) / 'crm-api.openapi.yaml'
+                path.write_bytes(path.read_bytes() + b' ')
+            return result
+        with patch.object(compatibility.shutil, 'copytree', side_effect=swapped):
+            with self.assertRaises(compatibility.GateError) as error:
+                compatibility.run(BASE, ROOT, {}, True)
+        self.assertEqual(str(error.exception), 'SECURITY_REVIEW_REQUIRED')
+
+    def test_drift_during_oasdiff_is_rejected_before_verdict(self):
+        original = subprocess.run
+        def drift(command, *args, **kwargs):
+            if command[:2] == ['docker', 'run'] and '/oasdiff' in command:
+                mount = next(value for value in command if value.endswith(':/work:ro'))
+                snapshot = Path(mount[:-len(':/work:ro')]) / 'current/docs/contracts/crm-api.openapi.yaml'
+                snapshot.write_bytes(snapshot.read_bytes() + b' ')
+                return subprocess.CompletedProcess(command, 1, b'[]', b'')
+            return original(command, *args, **kwargs)
+        with patch.object(compatibility.subprocess, 'run', side_effect=drift):
+            with self.assertRaises(compatibility.GateError) as error:
+                compatibility.run(BASE, ROOT, {}, True)
+        self.assertEqual(str(error.exception), 'SECURITY_REVIEW_REQUIRED')
 
     def test_exact_review_remains_unavailable_without_protected_snapshot(self):
         self.assertFalse(self.reviewed())

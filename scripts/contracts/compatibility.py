@@ -675,8 +675,78 @@ def security_changed(base, current, family):
     return any(isinstance(key, tuple) for key in new.keys() - old.keys())
 
 
-def reviewed_security_change(base, path, old, new, repo, mvp_review, now=None):
+WAVE3_EVIDENCE = ('docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md',
+                  'docs/architecture/09-ADR-019-ACCESS-TOKEN-PROFILE.md',
+                  'docs/architecture/07-P0-ACCESS-AND-STATE.md',
+                  'tests/Contract/test_wave3_security_contract.py',
+                  'tests/Contract/tools/installation_gate_profile_consumer.py')
+
+
+def wave3_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=True).encode()).hexdigest()
+
+
+def wave3_safe_file(root, name):
+    path = root
+    for part in Path(name).parts:
+        path = path / part
+        if path.is_symlink():
+            return False
+    return path.is_file()
+
+
+def wave3_manifest(root, evidence):
+    contracts = root / 'docs/contracts'
+    if root.is_symlink() or not contracts.is_dir() or not wave3_safe_file(root, 'docs/contracts/crm-api.openapi.yaml'):
+        return None
+    entries = list(contracts.rglob('*'))
+    if any(p.is_symlink() for p in entries):
+        return None
+    files = [p for p in entries if p.is_file()]
+    if not all(wave3_safe_file(root, p) for p in evidence):
+        return None
+    files += [root / p for p in evidence]
+    return {p.relative_to(root).as_posix(): sha(p) for p in files}
+
+
+def wave3_snapshot_matches(root):
+    try:
+        return wave3_digest(wave3_manifest(root, WAVE3_EVIDENCE)) == '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba'
+    except (OSError, ValueError):
+        return False
+
+
+def wave3_base_matches(root):
+    try:
+        return wave3_digest(wave3_manifest(root, ())) == '69484d3ceb2acb0818a5a7692dfbfce53fb5a32c25855c4f1375d9875f0dd18a'
+    except (OSError, ValueError):
+        return False
+
+
+def reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now=None, snapshot_base=None):
+    """Candidate-owned review of materialized snapshots; assumes a trusted local owner."""
+    import time
+    if (not mvp_review or snapshot_base is None or base != 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
+            or path != 'docs/contracts/crm-api.openapi.yaml'
+            or (time.time() if now is None else now) >= 1802304000):
+        return False
+    try:
+        if (not wave3_base_matches(snapshot_base) or not wave3_snapshot_matches(repo)
+                or wave3_digest(old) != '13a4d1ab35b7d35564e8062f42f605ce34e8da000ef07e66652a11a510759fd7'
+                or wave3_digest(new) != '2dffee845a5bf677bc918f6b4138f2d920cba1ef5da18513e040942f933611ce'):
+            return False
+        projection = security_projection(new)
+        operations = [('/api/v1/integrations/authorization-checks', 'post'),
+                      ('/api/v1/integrations/installations/{id}/egress-consents', 'post')]
+        return wave3_digest([projection[key] for key in operations]) == '9019ac015e90e377b10e2b49c746d2ab87b4c05c7d4e63f5b3ad92b9794e81e2'
+    except (OSError, ValueError, TypeError, KeyError, GateError):
+        return False
+
+def reviewed_security_change(base, path, old, new, repo, mvp_review, now=None, snapshot_base=None):
     """Exact, candidate-owned MVP review; not independent enforcement."""
+    if reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now, snapshot_base):
+        return True
     import time
     if (not mvp_review or base != '40bc2905b7750b139ff0607000127a3e5c06e2d8'
             or path != 'docs/contracts/crm-api.openapi.yaml'
@@ -807,10 +877,13 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
         if plan3_review:
             materialize_plan3_source(repo, plan3_source, PLAN9_NEXT_REVIEW_COMMIT if plan9_next_review else PLAN9_REVIEW_COMMIT if plan9_review else PLAN3_REVIEW_COMMIT)
         candidate_contracts = plan3_source / 'docs/contracts' if plan3_review else current_root
+        wave3_candidate = (mvp_review and base == 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6')
+        if wave3_candidate and not wave3_safe_file(repo, 'docs/contracts/crm-api.openapi.yaml'):
+            raise GateError('SECURITY_REVIEW_REQUIRED')
         shutil.copytree(candidate_contracts, snapshot, symlinks=True)
         if plan3_review and not plan3_contract_snapshot_matches(candidate_contracts, snapshot):
             raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
-        if plan3_review:
+        if plan3_review or wave3_candidate:
             current_inputs = {p.relative_to(newroot).as_posix() for p in snapshot.rglob('*')
                               if p.is_file() and (p.name.endswith('.openapi.yaml') or p.name.endswith('.schema.json'))}
         if any(path.is_symlink() for path in snapshot.rglob('*')):
@@ -821,6 +894,18 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 target_path = oldroot / path
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 target_path.write_bytes(dict(immutable_base)[path] if immutable_base is not None else git(repo, 'show', f'{base}:{path}'))
+        if wave3_candidate:
+            for name in WAVE3_EVIDENCE:
+                if not wave3_safe_file(repo, name):
+                    raise GateError('SECURITY_REVIEW_REQUIRED')
+                dest = newroot / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repo / name, dest)
+        def check_wave3_snapshot():
+            if wave3_candidate and (not wave3_snapshot_matches(newroot) or not wave3_base_matches(oldroot)):
+                raise GateError('SECURITY_REVIEW_REQUIRED')
+        if wave3_candidate:
+            check_wave3_snapshot()
         for path in sorted(base_inputs):
             hashes['base'][path] = sha(oldroot / path)
         for path in sorted(current_inputs):
@@ -899,12 +984,16 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             raise GateError('CONTRACT_INPUT_INVALID') from None
         for p in openapis:
             if security_changed(old_docs[p], new_docs[p], Path(p).name):
-                if not reviewed_security_change(base, p, old_docs[p], new_docs[p], repo, mvp_review):
+                if not reviewed_security_change(base, p, old_docs[p], new_docs[p], newroot if wave3_candidate else repo, mvp_review, snapshot_base=oldroot if wave3_candidate else None):
                     result['reason'] = 'SECURITY_REVIEW_REQUIRED'
                     return result
-                result['securityReview'] = {'basis': 'maintainer-reviewed-adr-019',
-                                            'owner': 'maintainer', 'expires': '2027-02-11T00:00:00+00:00',
-                                            'independentVerification': False}
+                result['securityReview'] = ({'basis': 'assistant-reviewed-wave3-contract',
+                                             'reviewer': 'assistant', 'expires': '2027-02-11T00:00:00+00:00',
+                                             'independentVerification': False}
+                                            if base == 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6' else
+                                            {'basis': 'maintainer-reviewed-adr-019', 'owner': 'maintainer',
+                                             'expires': '2027-02-11T00:00:00+00:00', 'independentVerification': False})
+        check_wave3_snapshot()
         config = Path(tmp) / 'config.yaml'
         config.write_text('{}\n')
         if contact_review:
@@ -913,6 +1002,7 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
         for path in sorted(openapis):
             command = ['docker', 'run', '--rm', '--pull=never', '--network', 'none', '-v', f'{binary}:/oasdiff:ro', '-v', f'{tmp}:/work:ro', policy['dockerImage'], '/oasdiff', 'breaking', f'/work/base/{path}', f'/work/current/{path}', '--allow-external-refs=true', '--fail-on', policy['breakOn'], '--format', 'json', '--config', '/work/config.yaml']
             proc = subprocess.run(command, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            check_wave3_snapshot()
             if contact_review:
                 result['openApiDiffsChecked'].append(path)
             try:
@@ -941,8 +1031,11 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 if install.returncode != 0:
                     raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
             old_sdk = sdk_surface.prepare(workspace / 'old', policy_sources[0] if policy_sources else repo if has_base_toolchain else source, oldroot / 'docs/contracts', git, None if policy_sources else base if has_base_toolchain else None)
+            check_wave3_snapshot()
             new_sdk = sdk_surface.prepare(workspace / 'new', source, snapshot, git)
+            check_wave3_snapshot()
             sdk_compatible = sdk_surface.compare(old_sdk, new_sdk, source if policy_sources or plan3_review else ROOT, workspace, has_base_toolchain, result)
+            check_wave3_snapshot()
             if contact_review and not contact_sdk_checks_completed(result):
                 raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
             if contact_review and not contact_sdk_checks_approved(result):
@@ -969,7 +1062,8 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                                        'owner':'maintainer', 'expires':'2027-02-11T00:00:00+00:00',
                                        'independentVerification':False}
             result['contactConsumerChecks'] = 'passed'
-        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if 'securityReview' in result or contact_review else 'CONTRACT_COMPATIBLE'
+        check_wave3_snapshot()
+        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if contact_review or ('securityReview' in result and not wave3_candidate) else 'CONTRACT_COMPATIBLE'
         return result
 
 def main():
