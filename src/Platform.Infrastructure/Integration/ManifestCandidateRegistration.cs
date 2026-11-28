@@ -14,6 +14,22 @@ internal sealed class ManifestCandidateRegistration(SafeFetchClient client, Mani
     public async Task<RegistryResult> RegisterAsync(Uri manifestUrl, FetchPolicy policy, PublisherTrustSnapshot trust,
         Guid correlationId, CancellationToken ct)
     {
+        var candidate = await VerifyManifestAsync(manifestUrl, policy, trust, correlationId, ct);
+        var stage = CandidateStage.Schemas;
+        try
+        {
+            var schemas = await new SchemaSnapshotLoader(client).LoadAsync(candidate, policy, ct);
+            stage = CandidateStage.Registry;
+            return await registry.RegisterAsync(candidate, schemas, correlationId, ct);
+        }
+        catch (ManifestFetchException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
+        catch (ManifestValidationException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
+        catch (RegistryException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
+    }
+
+    public async Task<ValidatedManifest> VerifyManifestAsync(Uri manifestUrl, FetchPolicy policy, PublisherTrustSnapshot trust,
+        Guid correlationId, CancellationToken ct)
+    {
         var stage = CandidateStage.ManifestFetch;
         try
         {
@@ -23,15 +39,10 @@ internal sealed class ManifestCandidateRegistration(SafeFetchClient client, Mani
             stage = CandidateStage.Publisher;
             var publisher = PublisherVerifier.Verify(manifest, sidecar, trust);
             stage = CandidateStage.ManifestValidation;
-            var candidate = ManifestValidator.Validate(manifest.Bytes.AsMemory(), publisher);
-            stage = CandidateStage.Schemas;
-            var schemas = await new SchemaSnapshotLoader(client).LoadAsync(candidate, policy, ct);
-            stage = CandidateStage.Registry;
-            return await registry.RegisterAsync(candidate, schemas, correlationId, ct);
+            return ManifestValidator.Validate(manifest.Bytes.AsMemory(), publisher);
         }
         catch (ManifestFetchException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
         catch (PublisherVerificationException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
         catch (ManifestValidationException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
-        catch (RegistryException ex) { throw new CandidateRegistrationException(stage, ex.Reason, correlationId); }
     }
 }

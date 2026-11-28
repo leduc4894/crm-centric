@@ -22,6 +22,7 @@ public sealed partial class ManifestRegistryTests
 {
     [Theory]
     [InlineData("exact", null, null, 6)]
+    [InlineData("manifest-only", null, null, 2)]
     [InlineData("manifest-size", "ManifestFetch", FetchFailure.TooLarge, 1)]
     [InlineData("sidecar-size", "SidecarFetch", FetchFailure.TooLarge, 2)]
     [InlineData("changed", "Publisher", PublisherFailure.InvalidSignature, 2)]
@@ -83,7 +84,13 @@ public sealed partial class ManifestRegistryTests
         var client = new SafeFetchClient((_, _) => Task.FromResult(new[] { address }), cert);
         var operation = new ManifestCandidateRegistration(client, registry);
         Task<RegistryResult> Register() => operation.RegisterAsync(new Uri(origin, expectedPaths[0]), policy, trust, correlationId, default);
-        if (failedStage is null)
+        if (scenario == "manifest-only")
+        {
+            await operation.VerifyManifestAsync(new Uri(origin, expectedPaths[0]), policy, trust, correlationId, default);
+            Assert.Equal(0L, await Scalar("SELECT count(*) FROM platform.manifest_candidates"));
+            Assert.Equal(0L, await Scalar("SELECT count(*) FROM platform.manifest_schemas"));
+        }
+        else if (failedStage is null)
         {
             Assert.Equal(RegistryResult.Inserted, await Register());
             Assert.Equal(manifest, (byte[])(await Scalar("SELECT manifest_bytes FROM platform.manifest_candidates"))!);

@@ -46,6 +46,32 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     [Theory]
     [InlineData(IsolationLevel.RepeatableRead)]
     [InlineData(IsolationLevel.Serializable)]
+    public async Task Audit_downgrade_rejects_stale_snapshot_and_preserves_concurrent_acceptance(IsolationLevel level)
+    {
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString);
+        await snapshot.OpenAsync();
+        await using var tx = await snapshot.BeginTransactionAsync(level);
+        await Scalar(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Scalar(snapshot, "SELECT count(*) FROM platform.installations"));
+        await using (var writer = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await writer.OpenAsync();
+            await Scalar(writer, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+            await Scalar(writer, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        }
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128040000_InstallationAcceptanceAudit", "20261128030000_InstallationAcceptance", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql, snapshot, tx);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", error.MessageText, StringComparison.OrdinalIgnoreCase);
+        await tx.RollbackAsync();
+        await Scalar(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM platform.installations"));
+        Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM audit.entries WHERE action='installation.accepted'"));
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.RepeatableRead)]
+    [InlineData(IsolationLevel.Serializable)]
     public async Task Downgrade_rejects_stale_snapshot_before_lock_and_preserves_concurrent_insert(IsolationLevel level)
     {
         await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString);
