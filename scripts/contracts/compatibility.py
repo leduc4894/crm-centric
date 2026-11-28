@@ -638,7 +638,8 @@ def resolve_internal(doc, item):
 
 def security_projection(doc):
     schemes = {key: resolve_internal(doc, value) for key, value in doc.get('components', {}).get('securitySchemes', {}).items()}
-    result = {'webhookSignature': normalize_security(schemes.get('webhookSignature'))}
+    result = {'webhookSignature': normalize_security(schemes.get('webhookSignature')),
+              'allSchemes': normalize_security(schemes)}
     for path, path_item in doc.get('paths', {}).items():
         if not isinstance(path_item, dict):
             raise GateError('CONTRACT_INPUT_INVALID')
@@ -657,20 +658,55 @@ def security_projection(doc):
 
 def security_changed(base, current, family):
     old, new = security_projection(base), security_projection(current)
-    if old['webhookSignature'] != new['webhookSignature']:
+    if old['allSchemes'] != new['allSchemes']:
         return True
-    if any(old[key] != new[key] for key in old.keys() & new.keys() if key != 'webhookSignature'):
+    if any(old[key] != new[key] for key in old.keys() & new.keys() if isinstance(key, tuple)):
         return True
+
+    # Only reuse an already exercised bearer profile and exact scopes for the
+    # same HTTP method. A nonempty OR branch is required for every alternative; an empty
+    # branch means anonymous access in OpenAPI, even beside a secure branch.
+    profiles = set()
+    for key, projection in old.items():
+        if not isinstance(key, tuple):
+            continue
+        effective, scopes, schemes = projection
+        if (not isinstance(scopes, list) or not scopes or
+                any(not isinstance(scope, str) or not re.fullmatch(r'[a-z][a-zA-Z0-9.-]{0,127}', scope) for scope in scopes) or
+                len(set(scopes)) != len(scopes)):
+            continue
+        if isinstance(effective, list):
+            for requirement in effective:
+                if not isinstance(requirement, dict) or not requirement:
+                    continue
+                bearer = any(isinstance(schemes.get(name), dict) and
+                             schemes[name].get('type') == 'http' and
+                             str(schemes[name].get('scheme', '')).lower() == 'bearer'
+                             for name in requirement)
+                if bearer and all(isinstance(value, list) and all(isinstance(x, str) for x in value)
+                                  for value in requirement.values()):
+                    profiles.add((key[1], json.dumps(requirement, sort_keys=True), tuple(sorted(scopes))))
+
     for key in new.keys() - old.keys():
+        if not isinstance(key, tuple):
+            continue
         effective, scopes, schemes = new[key]
-        if family == 'crm-api.openapi.yaml':
-            if not effective or not schemes or any(value is None for value in schemes.values()):
-                return True
-            if 'webhookSignature' not in schemes and (not isinstance(scopes, list) or not scopes):
-                return True
-        elif effective:
+        if family != 'crm-api.openapi.yaml':
+            # No generic proof that a newly public operation is safe.
             return True
+        if (not isinstance(scopes, list) or not scopes or
+                any(not isinstance(scope, str) or not re.fullmatch(r'[a-z][a-zA-Z0-9.-]{0,127}', scope)
+                    for scope in scopes) or len(set(scopes)) != len(scopes)):
+            return True
+        if not isinstance(effective, list) or not effective:
+            return True
+        for requirement in effective:
+            if (not isinstance(requirement, dict) or not requirement or
+                    (key[1], json.dumps(requirement, sort_keys=True), tuple(sorted(scopes))) not in profiles or
+                    any(name not in schemes or schemes[name] is None for name in requirement)):
+                return True
     return False
+
 
 def reviewed_security_change(base, path, old, new, repo, mvp_review, now=None):
     """Exact, candidate-owned MVP review; not independent enforcement."""
