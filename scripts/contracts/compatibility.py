@@ -9,7 +9,7 @@ import json
 import re
 import shutil
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote_to_bytes, urlsplit
 import subprocess
 import tarfile
@@ -472,10 +472,54 @@ def contact_consumers_passed(returncode, output):
                 b'SDK_PACKAGE_BOUNDARY_OK', b'PACKAGED_CONSUMERS_OK')
     return all(lines.count(marker) == 1 for marker in required) and lines.count(b'DOTNET_WIRE_OK') == 2
 
-def validate_new_schema_pointers(files):
-    """Validate local JSON Pointer targets; reject unsupported scoped references."""
-    import yaml
-    documents = {Path(path).resolve(): yaml.safe_load(Path(path).read_text()) for path in files}
+def validate_new_schema_pointers(files, root=None):
+    """Validate strict JSON Schema documents and their local pointer targets.
+
+    JSON-only closure; YAML, scoped identifiers, anchors and dynamic references
+    are unsupported and fail closed rather than being resolved ambiguously.
+    """
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if not isinstance(key, str) or key in result:
+                raise ValueError('duplicate or non-string JSON key')
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError('non-finite JSON number')
+
+    def validate_schema(value):
+        # Boolean schemas are deliberately outside this conservative profile.
+        if not isinstance(value, dict):
+            raise ValueError('schema target must be an object')
+        try:
+            Draft202012Validator.check_schema(value)
+        except SchemaError:
+            raise ValueError('invalid schema target') from None
+
+    documents = {}
+    if not files:
+        raise ValueError('empty schema closure')
+    root = Path(root if root is not None else Path(files[0]).parent).resolve()
+
+    def load_document(path):
+        path = Path(path).resolve()
+        if not path.is_relative_to(root) or path.suffix != '.json':
+            raise ValueError('unsupported or nonlocal schema dependency')
+        if path not in documents:
+            value = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object,
+                               parse_constant=reject_constant)
+            validate_schema(value)
+            documents[path] = value
+        return documents[path]
+
+    initial = [Path(path).resolve() for path in files]
+    for path in initial:
+        load_document(path)
     visited = set()
 
     def walk(value, current):
@@ -492,10 +536,15 @@ def validate_new_schema_pointers(files):
                 raw = value['$ref']
                 if not isinstance(raw, str) or re.search(r'%(?![0-9a-fA-F]{2})', raw):
                     raise ValueError('invalid schema reference')
+                if any(ord(char) < 32 or ord(char) == 127 for char in raw):
+                    raise ValueError('invalid schema reference')
                 ref = urlsplit(raw)
+                before_fragment = raw.split('#', 1)[0]
+                if (ref.scheme or ref.netloc or '?' in before_fragment or '%' in ref.path or
+                        '\\' in ref.path or ref.path.startswith('/') or '..' in PurePosixPath(ref.path).parts):
+                    raise ValueError('nonlocal schema reference')
                 target = (current.parent / ref.path).resolve() if ref.path else current
-                if target not in documents:
-                    raise ValueError('missing schema reference')
+                load_document(target)
                 fragment = unquote_to_bytes(ref.fragment).decode('utf-8')
                 if fragment and not fragment.startswith('/'):
                     raise ValueError('unsupported schema anchor')
@@ -510,14 +559,23 @@ def validate_new_schema_pointers(files):
                         node = node[int(token)]
                     else:
                         raise ValueError('missing JSON pointer')
+                validate_schema(node)
             for item in value.values():
                 walk(item, current)
         else:
             for item in value:
                 walk(item, current)
 
-    for path, document in documents.items():
-        walk(document, path)
+    pending = list(initial)
+    scanned = set()
+    while pending:
+        path = pending.pop()
+        if path in scanned:
+            continue
+        scanned.add(path)
+        walk(documents[path], path)
+        pending.extend(path for path in documents if path not in scanned)
+    return tuple(sorted(documents))
 
 
 def schema_contents(value):
@@ -767,14 +825,15 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 if not isinstance(new, dict) or new.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':
                     raise GateError('CONTRACT_INPUT_INVALID')
                 Draft202012Validator.check_schema(new)
+                if path not in base_inputs:
+                    # Strict JSON traversal discovers and validates the closure
+                    # without first parsing unsupported YAML dependencies.
+                    new_refs = validate_new_schema_pointers([newroot / path], root=snapshot)
+                    hashes['current'].update({p.relative_to(newroot).as_posix(): sha(p) for p in new_refs})
+                    continue
                 new_refs = ref_files(newroot / path, snapshot)
                 new_closure = {p.relative_to(newroot).as_posix(): sha(p) for p in new_refs}
                 hashes['current'].update(new_closure)
-                if path not in base_inputs:
-                    # A new schema is additive only after its complete local
-                    # reference closure and JSON Pointer targets are valid.
-                    validate_new_schema_pointers(new_refs)
-                    continue
                 if path in base_inputs:
                     old = json.loads((oldroot / path).read_text())
                     if not isinstance(old, dict) or old.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':

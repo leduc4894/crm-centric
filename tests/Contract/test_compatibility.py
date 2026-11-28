@@ -219,6 +219,87 @@ class CompatibilityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_new_schema_pointers([path])
 
+    def test_new_schema_strict_traversal_discovers_json_closure(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        dependency = self.repo / 'docs/contracts/defs.json'
+        root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.json#/$defs/x'}))
+        dependency.write_text('{"$defs":{"x":{"type":"string"}}}')
+        self.assertEqual(set(validate_new_schema_pointers([root], root=root.parent)), {root.resolve(), dependency.resolve()})
+
+    def test_new_schema_closure_rejects_invalid_documents_and_targets(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        dependency = self.repo / 'docs/contracts/defs.json'
+        root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.json#/$defs/x'}))
+        for raw in ('{"$defs":{"x":{"type":"invalid"}}}', '{"$defs":{"x":42}}',
+                    '{"$defs":{"x":{"type":"string","type":"integer"}}}',
+                    '{"$defs":{"x":{"default":NaN}}}'):
+            with self.subTest(raw=raw):
+                dependency.write_text(raw)
+                with self.assertRaises(ValueError):
+                    validate_new_schema_pointers([root, dependency])
+
+    def test_new_schema_json_and_yaml_profiles_are_unambiguous(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        for raw in ('{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string","type":"integer"}',
+                    '{"$schema":"https://json-schema.org/draft/2020-12/schema","default":NaN}'):
+            root.write_text(raw)
+            with self.assertRaises(ValueError):
+                validate_new_schema_pointers([root])
+        dependency = self.repo / 'docs/contracts/defs.yaml'
+        dependency.write_text('yes: 1\nyes: 2\n')
+        root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.yaml'}))
+        with self.assertRaises(ValueError):
+            validate_new_schema_pointers([root, dependency])
+
+    def test_new_schema_helper_rejects_external_and_traversal_refs(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        root = self.repo / 'docs/contracts/root.schema.json'
+        target = self.repo / 'docs/contracts/a.json'
+        target.write_text('{"type":"string"}')
+        for ref in ('https://example.invalid/a.json', '//host/a.json', 'a.json?x=1'):
+            with self.subTest(ref=ref):
+                root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':ref}))
+                with self.assertRaises(ValueError):
+                    validate_new_schema_pointers([root, target])
+        outside = self.repo / 'docs/escape.json'
+        outside.write_text('{"type":"string"}')
+        for ref in ('../escape.json', str(outside), 'a%2ejson', r'directory\\file.json'):
+            with self.subTest(ref=ref):
+                root.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':ref}))
+                with self.assertRaises(ValueError):
+                    validate_new_schema_pointers([root, target, outside])
+
+    def test_new_schema_invalid_closure_fails_full_gate(self):
+        path = self.repo / 'docs/contracts/extra.schema.json'
+        dependency = self.repo / 'docs/contracts/defs.json'
+        path.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.json#/$defs/x'}))
+        for raw in ('{"$defs":{"x":{"type":"invalid"}}}', '{"$defs":{"x":42}}',
+                    '{"$defs":{"x":{"type":"string","type":"integer"}}}', '{"$defs":{"x":{"default":NaN}}}'):
+            with self.subTest(raw=raw):
+                dependency.write_text(raw)
+                code, report = self.gate()
+                self.assertNotEqual(code, 0)
+                self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
+        yaml_dependency = self.repo / 'docs/contracts/defs.yaml'
+        yaml_dependency.write_text('yes: 1\nyes: 2\n')
+        path.write_text(json.dumps({'$schema':'https://json-schema.org/draft/2020-12/schema', '$ref':'defs.yaml'}))
+        code, report = self.gate()
+        self.assertNotEqual(code, 0)
+        self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
+
+    def test_new_schema_root_duplicate_and_nonfinite_fail_full_gate(self):
+        path = self.repo / 'docs/contracts/extra.schema.json'
+        for raw in ('{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string","type":"integer"}',
+                    '{"$schema":"https://json-schema.org/draft/2020-12/schema","default":NaN}'):
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                code, report = self.gate()
+                self.assertNotEqual(code, 0)
+                self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
+
     def test_new_schema_missing_local_pointer_fails_closed(self):
         path = self.repo / 'docs/contracts/extra.schema.json'
         path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema',
