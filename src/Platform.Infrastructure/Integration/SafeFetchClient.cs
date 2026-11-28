@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
+using Npgsql;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -52,7 +53,30 @@ internal sealed class SafeFetchClient
         return FetchValidatedAsync(uri, policy, SchemaLimit, ct);
     }
 
-    private async Task<FetchResult> FetchValidatedAsync(Uri uri, FetchPolicy policy, int maxBytes, CancellationToken ct)
+    internal Task<FetchResult> FetchBootstrapAsync(FetchPolicy policy, int maxBytes, BootstrapPermitAttempt permit,
+        BootstrapPermitConnector connector, NpgsqlConnection connection, CancellationToken ct)
+    {
+        var raw = permit.Destination;
+        var manifest = permit.Kind switch
+        {
+            "manifest" => raw,
+            "sidecar" when raw.EndsWith(".sig.json", StringComparison.Ordinal) => raw[..^9],
+            _ => throw new ManifestFetchException(FetchFailure.InvalidTarget)
+        };
+        if (!ManifestUrlIdentity.TryCanonicalize(manifest, out var canonical) || canonical != manifest)
+            throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        var uri = new Uri(raw, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
+        policy.Validate(uri);
+        return FetchValidatedAsync(uri,policy,maxBytes,ct,(endpoint,token) =>
+        {
+            if (!string.Equals(endpoint.Host,uri.IdnHost,StringComparison.OrdinalIgnoreCase) || endpoint.Port != uri.Port)
+                throw new ManifestFetchException(FetchFailure.InvalidTarget);
+            return new ValueTask<Stream>(connector.ConnectAsync(uri,policy,permit,connection,token));
+        });
+    }
+
+    private async Task<FetchResult> FetchValidatedAsync(Uri uri, FetchPolicy policy, int maxBytes, CancellationToken ct,
+        Func<DnsEndPoint,CancellationToken,ValueTask<Stream>>? connector = null)
     {
         if (maxBytes is <= 0 or > ManifestLimit) throw new ManifestFetchException(FetchFailure.TooLarge);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -63,7 +87,7 @@ internal sealed class SafeFetchClient
             UseProxy = false,
             UseCookies = false,
             MaxResponseHeadersLength = 16,
-            ConnectCallback = (context, token) => ConnectAsync(context.DnsEndPoint, policy, token),
+            ConnectCallback = (context, token) => connector is null ? ConnectAsync(context.DnsEndPoint, policy, token) : connector(context.DnsEndPoint,token),
             SslOptions = new SslClientAuthenticationOptions
             {
                 CertificateChainPolicy = new X509ChainPolicy

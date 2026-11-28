@@ -11,6 +11,15 @@ using System.Text.Json;
 using NSec.Cryptography;
 using System.Buffers.Text;
 using System.Text.Json.Nodes;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using PublicKey = NSec.Cryptography.PublicKey;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -47,6 +56,117 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Bootstrap_https_fetch_reaches_server_only_after_permit_commit()
+    {
+        var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=module.example",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder(); names.AddDnsName("module.example"); request.CertificateExtensions.Add(names.Build());
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
+        await using var server = builder.Build();
+        var observedCommitted = false; var received = 0; Guid permitId = default;
+        server.Run(async http => {
+            Interlocked.Increment(ref received);
+            observedCommitted = await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,permitId) is true;
+            await http.Response.Body.WriteAsync("fixture"u8.ToArray());
+        });
+        await server.StartAsync();
+        var uri = new Uri(new UriBuilder(server.Urls.Single()) { Host="module.example", Path="/manifest.json" }.Uri.AbsoluteUri);
+        var origin = uri.GetLeftPart(UriPartial.Authority);
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,uri.OriginalString);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_permit(uuid,uuid,bigint,text,text,uuid),platform.consume_installation_bootstrap_with_lifetime(uuid,uuid,uuid,bigint,text,text,uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { origin },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var correlation = Guid.NewGuid();
+        permitId=(Guid)(await Exec(admin,"SELECT platform.issue_installation_bootstrap_permit($1,$2,$3,'manifest',$4,$5)",tenant,work,token,uri.OriginalString,correlation))!;
+        var attempt = new BootstrapPermitAttempt(tenant,permitId,work,token,"manifest",uri.OriginalString,correlation);
+        var policy = new FetchPolicy(uri,operatorPrivateNetworks:[new System.Net.IPNetwork(address,32)]);
+        var client = new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),certificate);
+        var connector = new BootstrapPermitConnector((_,_) => Task.FromResult(new[] { address }));
+        var response = await client.FetchBootstrapAsync(policy,1024,attempt,connector,admin,default);
+        Assert.Equal("fixture",Encoding.UTF8.GetString(response.Bytes.AsSpan()));
+        Assert.True(observedCommitted);
+        Assert.Equal(1, received);
+        using var wrongKey = RSA.Create(2048);
+        var wrongRequest = new CertificateRequest("CN=wrong.example",wrongKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        using var wrongRoot = wrongRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var badCorrelation = Guid.NewGuid();
+        var badPermit = (Guid)(await Exec(admin,"SELECT platform.issue_installation_bootstrap_permit($1,$2,$3,'manifest',$4,$5)",tenant,work,token,uri.OriginalString,badCorrelation))!;
+        var badAttempt = new BootstrapPermitAttempt(tenant,badPermit,work,token,"manifest",uri.OriginalString,badCorrelation);
+        var untrusted = new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),wrongRoot);
+        var failure = await Assert.ThrowsAsync<ManifestFetchException>(() => untrusted.FetchBootstrapAsync(policy,1024,badAttempt,connector,admin,default));
+        Assert.Equal(FetchFailure.Transport, failure.Reason);
+        Assert.Equal(1, received);
+        Assert.Equal(true, await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,badPermit));
+    }
+
+    [Fact]
+    public async Task Bootstrap_connector_opens_socket_only_after_definite_consumption_commit()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_permit(uuid,uuid,bigint,text,text,uuid),platform.consume_installation_bootstrap_permit(uuid,uuid,uuid,bigint,text,text,uuid),platform.consume_installation_bootstrap_with_lifetime(uuid,uuid,uuid,bigint,text,text,uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, "SET synchronous_commit=off");
+        await Exec(owner, "CREATE FUNCTION platform.test_permit_durable_setting() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('synchronous_commit')<>'on' THEN RAISE EXCEPTION 'non-durable'; END IF; RETURN NEW; END $$");
+        await Exec(owner, "CREATE TRIGGER test_permit_durable_setting BEFORE UPDATE ON platform.installation_bootstrap_permits FOR EACH ROW EXECUTE FUNCTION platform.test_permit_durable_setting()");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var uri = new Uri("https://module.example/manifest.json");
+        async Task<BootstrapPermitAttempt> Issue()
+        {
+            var correlation = Guid.NewGuid();
+            var permit = (Guid)(await Exec(admin, "SELECT platform.issue_installation_bootstrap_permit($1,$2,$3,'manifest',$4,$5)",tenant,work,token,uri.OriginalString,correlation))!;
+            return new(tenant,permit,work,token,"manifest",uri.OriginalString,correlation);
+        }
+        var opened = 0;
+        var first = await Issue();
+        var connector = new BootstrapPermitConnector((_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            async (_,_,_) => { Assert.Equal(true, await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,first.PermitId)); opened++; return Stream.Null; });
+        await connector.ConnectAsync(uri,new FetchPolicy(uri),first,admin,default);
+        Assert.Equal(1, opened);
+        await Exec(owner, "CREATE FUNCTION platform.test_permit_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
+        await Exec(owner, "CREATE CONSTRAINT TRIGGER test_permit_commit_failure AFTER UPDATE ON platform.installation_bootstrap_permits DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_permit_commit_failure()");
+        var failed = await Issue();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connector.ConnectAsync(uri,new FetchPolicy(uri),failed,admin,default));
+        Assert.Equal(1, opened);
+        Assert.Equal(DBNull.Value, await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,failed.PermitId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connector.ConnectAsync(uri,new FetchPolicy(uri),failed,admin,default));
+        await Exec(owner, "DROP TRIGGER test_permit_commit_failure ON platform.installation_bootstrap_permits");
+        var unknown = await Issue();
+        var uncertain = new BootstrapPermitConnector((_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); },
+            async (tx,ct) => { await tx.CommitAsync(ct); throw new IOException("simulated lost commit response"); });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uncertain.ConnectAsync(uri,new FetchPolicy(uri),unknown,admin,default));
+        Assert.Equal(1, opened);
+        Assert.Equal(true, await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,unknown.PermitId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uncertain.ConnectAsync(uri,new FetchPolicy(uri),unknown,admin,default));
+        var mixed = await Issue();
+        var badDns = new BootstrapPermitConnector((_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8"), IPAddress.Loopback }), (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); });
+        var denied = await Assert.ThrowsAsync<ManifestFetchException>(() => badDns.ConnectAsync(uri,new FetchPolicy(uri),mixed,admin,default));
+        Assert.Equal(FetchFailure.AddressDenied, denied.Reason);
+        Assert.Equal(1, opened);
+        Assert.Equal(DBNull.Value, await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,mixed.PermitId));
+        var delayed = await Issue();
+        var slowCommit = new BootstrapPermitConnector((_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); },
+            async (tx,ct) => { await tx.CommitAsync(ct); await Task.Delay(TimeSpan.FromMilliseconds(5200),ct); });
+        var expired = await Assert.ThrowsAsync<InvalidOperationException>(() => slowCommit.ConnectAsync(uri,new FetchPolicy(uri),delayed,admin,default));
+        Assert.Equal("INSTALL_PERMIT_EXPIRED", expired.Message);
+        Assert.Equal(1, opened);
+        var revoked = await Issue();
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        var deniedActor = await Assert.ThrowsAsync<InvalidOperationException>(() => connector.ConnectAsync(uri,new FetchPolicy(uri),revoked,admin,default));
+        Assert.Equal("INSTALL_PERMIT_DENIED", deniedActor.Message);
+        Assert.Equal(1, opened);
+    }
+
     [Fact]
     public async Task Bootstrap_permit_consumption_is_one_use_expiring_and_exactly_bound()
     {

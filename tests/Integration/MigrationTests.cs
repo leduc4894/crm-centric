@@ -47,7 +47,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 35);
+        await AssertHistoryCountAsync(connection, 36);
         await AssertSentinelAsync(connection);
     }
 
@@ -159,7 +159,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261127036000_ExactNumberWhitespace", "20261127040000_TimelineEntries",
             "20261127041000_AtomicContactNote", "20261128000000_ManifestRegistry",
             "20261128010000_ManifestRegistryIsolation", "20261128020000_InstallationStorage",
-            "20261128030000_InstallationAcceptance", "20261128040000_InstallationAcceptanceAudit", "20261128050000_InstallationWorkClaims", "20261128060000_InstallationWorkFailures", "20261128070000_InstallationWorkerDiscovery", "20261128080000_InstallationTrustHead", "20261128090000_InstallationManifestSnapshots", "20261128100000_InstallationSignedArtifacts", "20261128110000_InstallationManifestSummary", "20261128120000_InstallationEgressConsent", "20261128130000_InstallationConsentReverification", "20261128140000_InstallationBootstrapPermits", "20261128150000_InstallationEgressPolicyProfile", "20261128160000_InstallationEgressAlabelGuard", "20261128170000_InstallationBootstrapConsumption"
+            "20261128030000_InstallationAcceptance", "20261128040000_InstallationAcceptanceAudit", "20261128050000_InstallationWorkClaims", "20261128060000_InstallationWorkFailures", "20261128070000_InstallationWorkerDiscovery", "20261128080000_InstallationTrustHead", "20261128090000_InstallationManifestSnapshots", "20261128100000_InstallationSignedArtifacts", "20261128110000_InstallationManifestSummary", "20261128120000_InstallationEgressConsent", "20261128130000_InstallationConsentReverification", "20261128140000_InstallationBootstrapPermits", "20261128150000_InstallationEgressPolicyProfile", "20261128160000_InstallationEgressAlabelGuard", "20261128170000_InstallationBootstrapConsumption", "20261128180000_InstallationBootstrapDeadline"
         }, migrations);
     }
 }
