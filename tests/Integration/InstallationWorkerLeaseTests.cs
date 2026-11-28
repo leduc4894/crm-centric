@@ -11,6 +11,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     private readonly PostgresFixture db = new(durableCommits: true);
     private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid(), work = Guid.NewGuid();
     private readonly string workerRole = "worker_" + Guid.NewGuid().ToString("N");
+    private readonly string workerPassword = Guid.NewGuid().ToString("N");
     private NpgsqlConnection owner = null!, admin = null!;
     private PlatformDbContext context = null!;
     public async Task InitializeAsync()
@@ -20,7 +21,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         admin = new(db.AdminConnectionString); await admin.OpenAsync();
         context = new(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         await context.Database.MigrateAsync();
-        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(workerRole)} NOLOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(workerRole)} LOGIN PASSWORD '{workerPassword}' NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin, $"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(workerRole)}");
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", tenant);
         await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
         var installation = Guid.NewGuid();
@@ -35,6 +37,40 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Worker_provisioning_grants_only_lease_functions_and_readiness_rejects_drift()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole, Password=workerPassword }.ConnectionString);
+        await worker.OpenAsync();
+        Assert.NotNull(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(worker, "SELECT * FROM platform.installation_work"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.heartbeat_installation_work(uuid,uuid,bigint) FROM {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.heartbeat_installation_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE SELECT ON platform.installation_work FROM {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, $"GRANT SELECT(id) ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE SELECT(id) ON platform.installation_work FROM {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "ALTER FUNCTION platform.claim_installation_work(uuid) SET search_path=public");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+        await Exec(owner, "ALTER FUNCTION platform.claim_installation_work(uuid) SET search_path=pg_catalog");
+        await Exec(admin, $"ALTER FUNCTION platform.claim_installation_work(uuid) OWNER TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+    }
+
+    [Fact]
+    public async Task Worker_provisioning_rejects_application_role_and_role_membership()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, db.ApplicationRole, db.ApplicationRole, default));
+        await Exec(admin, $"GRANT {PostgresFixture.Quote(workerRole)} TO {PostgresFixture.Quote(db.ApplicationRole)} WITH INHERIT FALSE, SET TRUE");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default));
+    }
+
     [Fact]
     public async Task Claim_and_heartbeat_reject_stale_snapshot_isolation()
     {

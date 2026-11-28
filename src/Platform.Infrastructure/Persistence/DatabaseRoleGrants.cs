@@ -4,6 +4,52 @@ namespace Platform.Infrastructure.Persistence;
 
 public static class DatabaseRoleGrants
 {
+    public static async Task ApplyInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, cancellationToken);
+        var role = new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
+        await using var command = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint) TO {role}", connection, transaction);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public static Task ValidateInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, cancellationToken);
+
+    private static async Task ValidateInstallationWorkerCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string workerRole, string applicationRole, bool requireGrants, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (
+              SELECT FROM pg_roles r WHERE r.rolname=@worker AND r.rolname<>current_user AND r.rolname<>@app
+                AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
+                AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid)
+                AND NOT pg_has_role(@app,r.oid,'MEMBER') AND NOT pg_has_role(r.oid,@app,'MEMBER')
+                AND has_database_privilege(r.oid,current_database(),'CONNECT') AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
+                AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('public','platform','crm','audit','outbox')
+                    AND (has_schema_privilege(r.oid,n.oid,'CREATE') OR pg_has_role(r.oid,n.nspowner,'MEMBER')))
+                AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname IN ('platform','crm','audit','outbox')
+                      AND (pg_has_role(r.oid,c.relowner,'MEMBER') OR has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                        OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                    WHERE n.nspname IN ('platform','crm','audit','outbox') AND p.proname NOT IN ('claim_installation_work','heartbeat_installation_work')
+                      AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
+                AND (SELECT count(*)=2 AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                    AND NOT has_function_privilege('public',p.oid,'EXECUTE')
+                    AND (NOT @require_grants OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
+                  FROM pg_proc p WHERE p.oid IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)')))
+                AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
+            )
+            """, connection, transaction);
+        command.Parameters.AddWithValue("worker", workerRole);
+        command.Parameters.AddWithValue("app", applicationRole);
+        command.Parameters.AddWithValue("require_grants", requireGrants);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+            throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
+    }
+
     public static async Task ApplyAsync(NpgsqlConnection connection, string applicationRole, CancellationToken cancellationToken)
     {
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
