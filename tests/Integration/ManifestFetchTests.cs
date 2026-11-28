@@ -110,6 +110,8 @@ public sealed class ManifestFetchTests
                 case "/redirect": ctx.Response.Redirect(forbiddenUri); return;
                 case "/loop": ctx.Response.Redirect("/loop"); return;
                 case "/error": ctx.Response.StatusCode = 503; return;
+                case "/rate": ctx.Response.StatusCode = 429; return;
+                case "/bad": ctx.Response.StatusCode = 400; return;
                 case "/schema" when ctx.Request.QueryString.Value != "?version=1":
                     ctx.Response.StatusCode = 400;
                     return;
@@ -149,13 +151,19 @@ public sealed class ManifestFetchTests
         await Check(new Uri(origin, "redirect"), policy, FetchFailure.HttpStatus);
         await Check(new Uri(origin, "loop"), policy, FetchFailure.HttpStatus);
         await Check(new Uri(origin, "error"), policy, FetchFailure.HttpStatus);
+        foreach (var (path, status, expected) in new[] { ("error", 503, "INSTALL_FETCH_TRANSPORT"), ("rate", 429, "INSTALL_FETCH_TRANSPORT"), ("bad", 400, "INSTALL_MANIFEST_INVALID") })
+        {
+            var error = await Assert.ThrowsAsync<ManifestFetchException>(() => client.FetchAsync(new Uri(origin, path), policy, Payload.Length, default));
+            Assert.Equal(status, error.StatusCode);
+            Assert.Equal(expected, BootstrapFailureClassification.Reason(error));
+        }
         await Check(origin, policy, FetchFailure.TooLarge, Payload.Length - 1);
         await Check(new Uri(origin, "slow"), policy, FetchFailure.Timeout);
         var schema = new Uri(origin, "schema?version=1");
         var snapshot = await client.FetchSchemaAsync(schema, policy, default);
         Assert.Equal(schema, snapshot.FinalUri);
         Assert.Equal(Payload, snapshot.Bytes.ToArray());
-        Assert.Equal(7, requests);
+        Assert.Equal(10, requests);
         Assert.False(forbidden.Pending());
         Assert.False(rebound.Pending());
 

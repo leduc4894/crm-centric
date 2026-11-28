@@ -17,7 +17,7 @@ internal static class BootstrapFailureLogging
         var reason = error.Reason switch
         {
             "INSTALL_COMMIT_UNKNOWN" or "INSTALL_TRANSACTION_INVALID" or "INSTALL_GUARD_REJECTED" or "INSTALL_SIGNATURE_INVALID" or
-            "INSTALL_MANIFEST_INVALID" or "INSTALL_FETCH_TIMEOUT" or "INSTALL_FETCH_TRANSPORT" or "INSTALL_FAILURE_NOT_RECORDED" or "INSTALL_FAILURE_STORE_UNAVAILABLE" => error.Reason,
+            "INSTALL_MANIFEST_INVALID" or "INSTALL_INTERNAL_ERROR" or "INSTALL_FETCH_TIMEOUT" or "INSTALL_FETCH_TRANSPORT" or "INSTALL_FAILURE_NOT_RECORDED" or "INSTALL_FAILURE_STORE_UNAVAILABLE" => error.Reason,
             _ => "INSTALL_BOOTSTRAP_FAILED"
         };
         logger.LogWarning("Bootstrap failure {Reason} {CorrelationId}", reason, error.CorrelationId);
@@ -30,8 +30,11 @@ internal static class BootstrapFailureClassification
     {
         ManifestFetchException { Reason: FetchFailure.Timeout } => "INSTALL_FETCH_TIMEOUT",
         ManifestFetchException { Reason: FetchFailure.Transport } => "INSTALL_FETCH_TRANSPORT",
+        ManifestFetchException { Reason: FetchFailure.HttpStatus, StatusCode: 429 or >= 500 and <= 599 } => "INSTALL_FETCH_TRANSPORT",
+        ManifestFetchException => "INSTALL_MANIFEST_INVALID",
         PublisherVerificationException => "INSTALL_SIGNATURE_INVALID",
-        _ => "INSTALL_MANIFEST_INVALID"
+        ManifestValidationException => "INSTALL_MANIFEST_INVALID",
+        _ => "INSTALL_INTERNAL_ERROR"
     };
 }
 

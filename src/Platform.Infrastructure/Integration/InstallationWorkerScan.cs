@@ -51,7 +51,7 @@ internal static class InstallationWorkerScan
                 var error = ex as BootstrapProcessingException ?? new BootstrapProcessingException("INSTALL_BOOTSTRAP_FAILED", correlation, ex);
                 BootstrapFailureLogging.Write(logger, error);
                 if (error.Reason is "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED") continue;
-                var reason = error.Reason switch { "INSTALL_FETCH_TIMEOUT" => "INSTALL_FETCH_TIMEOUT", "INSTALL_FETCH_TRANSPORT" => "INSTALL_FETCH_TRANSPORT", "INSTALL_SIGNATURE_INVALID" => "INSTALL_SIGNATURE_INVALID", _ => "INSTALL_MANIFEST_INVALID" };
+                var reason = error.Reason switch { "INSTALL_FETCH_TIMEOUT" => "INSTALL_FETCH_TIMEOUT", "INSTALL_FETCH_TRANSPORT" => "INSTALL_FETCH_TRANSPORT", "INSTALL_SIGNATURE_INVALID" => "INSTALL_SIGNATURE_INVALID", "INSTALL_MANIFEST_INVALID" => "INSTALL_MANIFEST_INVALID", _ => "INSTALL_INTERNAL_ERROR" };
                 try
                 {
                     await using var failure = new NpgsqlCommand("SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)", connection);

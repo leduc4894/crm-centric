@@ -9,9 +9,10 @@ namespace Platform.Infrastructure.Integration;
 
 internal enum FetchFailure { InvalidTarget, OriginDenied, AddressDenied, HttpStatus, TooLarge, Timeout, Transport }
 
-internal sealed class ManifestFetchException(FetchFailure reason) : Exception(reason.ToString())
+internal sealed class ManifestFetchException(FetchFailure reason, int? statusCode = null) : Exception(reason.ToString())
 {
     public FetchFailure Reason { get; } = reason;
+    public int? StatusCode { get; } = statusCode;
 }
 
 internal sealed record FetchResult(ImmutableArray<byte> Bytes, Uri FinalUri);

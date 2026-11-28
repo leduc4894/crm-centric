@@ -136,7 +136,7 @@ internal sealed class SafeFetchClient
         try
         {
             using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            if (!response.IsSuccessStatusCode) throw new ManifestFetchException(FetchFailure.HttpStatus);
+            if (!response.IsSuccessStatusCode) throw new ManifestFetchException(FetchFailure.HttpStatus, (int)response.StatusCode);
             if (response.Content.Headers.ContentLength > maxBytes) throw new ManifestFetchException(FetchFailure.TooLarge);
             using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
             using var bytes = new MemoryStream();
@@ -156,7 +156,7 @@ internal sealed class SafeFetchClient
         }
         catch (HttpRequestException e) when (e.InnerException is ManifestFetchException failure)
         {
-            throw new ManifestFetchException(failure.Reason);
+            throw new ManifestFetchException(failure.Reason, failure.StatusCode);
         }
         catch (Exception e) when (e is HttpRequestException or IOException)
         {

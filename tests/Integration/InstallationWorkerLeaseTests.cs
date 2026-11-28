@@ -105,6 +105,13 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.NotNull(cursor); Assert.Equal(2, seen.Count);
         await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", seen[0].ToString());
         Assert.Equal(expectedState, await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", seen[0]));
+        if (reason == "INSTALL_BOOTSTRAP_FAILED")
+        {
+            Assert.Equal("INSTALL_INTERNAL_ERROR", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", seen[0]));
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128210000_InstallationBootstrapCapability"));
+            Assert.Contains("forward fix", blocked.MessageText);
+            Assert.Equal("INSTALL_INTERNAL_ERROR", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", seen[0]));
+        }
     }
     [Fact]
     public async Task Worker_scan_never_invokes_callback_when_claim_commit_fails()

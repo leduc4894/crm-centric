@@ -64,6 +64,6 @@ public sealed class BootstrapFailureLoggingTests
     public void Failure_classification_is_explicit_and_fail_closed(string failure, string expected)
     {
         Assert.Equal(expected, BootstrapFailureClassification.Reason(new ManifestFetchException(Enum.Parse<FetchFailure>(failure))));
-        Assert.Equal("INSTALL_MANIFEST_INVALID", BootstrapFailureClassification.Reason(new IOException("unknown")));
+        Assert.Equal("INSTALL_INTERNAL_ERROR", BootstrapFailureClassification.Reason(new IOException("unknown")));
     }
 }
