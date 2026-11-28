@@ -48,6 +48,44 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Egress_policy_accepts_only_canonical_origins_and_keeps_exact_revision_history()
+    {
+        var first = new[] { "https://module.example", "https://[2001:db8::1]:8443", "https://192.0.2.1" };
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", first,Guid.NewGuid(),0L));
+        foreach (var invalid in new[] { "https://MODULE.example", "https://module.example:443", "https://127.1", "https://[::ffff:192.0.2.1]", "https://münich.example", "https://example.test.", "https://example.test/path", "https://example.test?x=1", "https://example.test:0444" })
+            await Assert.ThrowsAsync<PostgresException>(() => Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { invalid },Guid.NewGuid(),1L));
+        Assert.Equal(2L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://other.example" },Guid.NewGuid(),1L));
+        Assert.Equal(first, (string[])(await Exec(owner, "SELECT allowed_origins FROM platform.installation_egress_policy_history WHERE revision=1"))!);
+        Assert.Equal(true, await Exec(owner, "SELECT content_hash=sha256(convert_to(array_to_json(allowed_origins)::text,'UTF8')) FROM platform.installation_egress_policy_history WHERE revision=1"));
+        await Exec(owner, "CREATE FUNCTION platform.test_policy_history_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
+        await Exec(owner, "CREATE TRIGGER test_policy_history_failure BEFORE INSERT ON platform.installation_egress_policy_history FOR EACH ROW EXECUTE FUNCTION platform.test_policy_history_failure()");
+        await Assert.ThrowsAsync<PostgresException>(() => Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://module.example" },Guid.NewGuid(),2L));
+        Assert.Equal(2L, await Exec(owner, "SELECT revision FROM platform.installation_egress_policy_head"));
+        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+        var downgrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128140000_InstallationBootstrapPermits"));
+        Assert.Contains("forward fix", downgrade.MessageText);
+    }
+
+    [Fact]
+    public async Task Policy_profile_upgrade_rejects_history_without_original_content()
+    {
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128140000_InstallationBootstrapPermits");
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var tx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://module.example" },Guid.NewGuid(),0L));
+        var sql = migrator.GenerateScript("20261128140000_InstallationBootstrapPermits", "20261128150000_InstallationEgressPolicyProfile", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql,snapshot,tx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await tx.RollbackAsync();
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Contains("reviewed migration", error.MessageText);
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+    }
+
+    [Fact]
     public async Task Bootstrap_readiness_rejects_app_privilege_and_permit_rls_drift()
     {
         await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
