@@ -29,17 +29,17 @@ public readonly struct IngestIntegrationEventRequest : IApiRequest<IngestIntegra
     /// <summary>
     /// Gets the X-Webhook-Key-Id parameter.
     /// </summary>
-    public Crm.Client.Models.Schema3 XWebhookKeyId { get; init; }
+    public Crm.Client.Models.Schema4 XWebhookKeyId { get; init; }
 
     /// <summary>
     /// Gets the X-Event-Id parameter.
     /// </summary>
-    public Crm.Client.Models.Schema4 XEventId { get; init; }
+    public Crm.Client.Models.Schema5 XEventId { get; init; }
 
     /// <summary>
     /// Gets the X-Event-Timestamp parameter.
     /// </summary>
-    public Crm.Client.Models.Schema5 XEventTimestamp { get; init; }
+    public Crm.Client.Models.Schema6 XEventTimestamp { get; init; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="IngestIntegrationEventRequest"/> struct.
@@ -48,7 +48,7 @@ public readonly struct IngestIntegrationEventRequest : IApiRequest<IngestIntegra
     /// <param name="xWebhookKeyId">The X-Webhook-Key-Id parameter.</param>
     /// <param name="xEventId">The X-Event-Id parameter.</param>
     /// <param name="xEventTimestamp">The X-Event-Timestamp parameter.</param>
-    public IngestIntegrationEventRequest(Crm.Client.Models.JsonUuid xInstallationId, Crm.Client.Models.Schema3 xWebhookKeyId, Crm.Client.Models.Schema4 xEventId, Crm.Client.Models.Schema5 xEventTimestamp)
+    public IngestIntegrationEventRequest(Crm.Client.Models.JsonUuid xInstallationId, Crm.Client.Models.Schema4 xWebhookKeyId, Crm.Client.Models.Schema5 xEventId, Crm.Client.Models.Schema6 xEventTimestamp)
     {
         this.XInstallationId = xInstallationId;
         this.XWebhookKeyId = xWebhookKeyId;

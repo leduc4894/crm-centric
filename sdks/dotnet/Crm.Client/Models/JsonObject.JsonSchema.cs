@@ -45,7 +45,7 @@ public readonly partial struct JsonObject
         /// </summary>
         public static ReadOnlySpan<byte> SchemaDocumentUtf8 => ""u8;
 
-        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(6);
+        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(7);
 
         internal static bool Evaluate(
             IJsonDocument parentDocument,

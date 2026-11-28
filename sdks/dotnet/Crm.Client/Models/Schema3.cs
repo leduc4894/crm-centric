@@ -44,6 +44,9 @@ public readonly partial struct Schema3
     public static Schema3 DefaultInstance { get; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetValue(out Guid value) { CheckValidInstance(); return _parent.TryGetValue(_idx, out value); }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(out string? value) { CheckValidInstance(); return _parent.TryGetString(_idx, JsonTokenType.String, out value); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -60,6 +63,9 @@ public readonly partial struct Schema3
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
     private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static implicit operator Guid(Schema3 value) => value._parent.TryGetValue(value._idx, out Guid result) ? result : throw new FormatException();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static explicit operator string(Schema3 value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
@@ -236,26 +242,67 @@ public readonly partial struct Schema3
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// When a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.ToString(string?, IFormatProvider?)"/>, which accepts
+    /// standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+    /// This behaviour is identical on all target frameworks.
+    /// </para>
+    /// <para>
+    /// When <paramref name="format"/> is <see langword="null"/> or empty, the canonical
+    /// JSON string representation is returned.
+    /// </para>
+    /// </remarks>
     public string ToString(string? format, IFormatProvider? formatProvider)
     {
         CheckValidInstance();
-
+        if (!string.IsNullOrEmpty(format) && TryGetValue(out Guid value))
+            return value.ToString(format, formatProvider);
         return _parent.ToString(_idx, format, formatProvider);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.TryFormat(Span{char}, out int, ReadOnlySpan{char})"/>,
+    /// which accepts standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+    /// </para>
+    /// <para>
+    /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+    /// JSON string representation is written instead.
+    /// </para>
+    /// </remarks>
     public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
     {
         CheckValidInstance();
-
+    #if NET
+        if (!format.IsEmpty && TryGetValue(out Guid value))
+            return value.TryFormat(destination, out charsWritten, format);
+    #endif
         return _parent.TryFormat(_idx, destination, out charsWritten, format, provider);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.TryFormat(Span{byte}, out int, ReadOnlySpan{char})"/>,
+    /// which accepts standard .NET GUID format strings and writes UTF-8 encoded output.
+    /// </para>
+    /// <para>
+    /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+    /// JSON string representation is written as UTF-8 instead.
+    /// </para>
+    /// </remarks>
     public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
     {
         CheckValidInstance();
-
+    #if NET
+        if (!format.IsEmpty && TryGetValue(out Guid value))
+            return value.TryFormat(utf8Destination, out bytesWritten, format);
+    #endif
         return _parent.TryFormat(_idx, utf8Destination, out bytesWritten, format, provider);
     }
     /// <inheritdoc/>

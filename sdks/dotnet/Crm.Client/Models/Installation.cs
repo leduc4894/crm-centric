@@ -43,172 +43,70 @@ public readonly partial struct Installation
     /// </summary>
     public static Installation DefaultInstance { get; }
 
-    /// <summary>
-    /// Gets the <c>grantedScopes</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.Installation.GrantedScopesEntityArray GrantedScopes
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.this[ReadOnlySpan{byte}]"/>
+    public JsonElement this[ReadOnlySpan<byte> propertyName]
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.GrantedScopesUtf8, out Crm.Client.Models.Installation.GrantedScopesEntityArray value))
+            CheckValidInstance();
+            if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement value))
             {
-                return value;
+                return default;
             }
 
-            return default;
+            return value;
         }
     }
 
-    /// <summary>
-    /// Gets the <c>id</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.JsonUuid Id
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.this[ReadOnlySpan{char}]"/>
+    public JsonElement this[ReadOnlySpan<char> propertyName]
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.IdUtf8, out Crm.Client.Models.JsonUuid value))
+            CheckValidInstance();
+            if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement value))
             {
-                return value;
+                return default;
             }
 
-            return default;
+            return value;
         }
     }
 
-    /// <summary>
-    /// Gets the <c>lastHealthAt</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>, but may be <see cref="JsonValueKind.Null"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.Installation.LastHealthAtEntity LastHealthAt
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.this[string]"/>
+    public JsonElement this[string propertyName]
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.LastHealthAtUtf8, out Crm.Client.Models.Installation.LastHealthAtEntity value))
+            CheckValidInstance();
+            if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement value))
             {
-                return value;
+                return default;
             }
 
-            return default;
+            return value;
         }
     }
 
-    /// <summary>
-    /// Gets the <c>manifestHash</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.Installation.ManifestHashEntity ManifestHash
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryGetProperty(ReadOnlySpan{byte}, out JsonElement)"/>
+    public bool TryGetProperty(ReadOnlySpan<byte> propertyName, out JsonElement value)
     {
-        get
-        {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ManifestHashUtf8, out Crm.Client.Models.Installation.ManifestHashEntity value))
-            {
-                return value;
-            }
-
-            return default;
-        }
+        CheckValidInstance();
+        return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
     }
 
-    /// <summary>
-    /// Gets the <c>moduleId</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.JsonString ModuleId
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryGetProperty(ReadOnlySpan{char}, out JsonElement)"/>
+    public bool TryGetProperty(ReadOnlySpan<char> propertyName, out JsonElement value)
     {
-        get
-        {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ModuleIdUtf8, out Crm.Client.Models.JsonString value))
-            {
-                return value;
-            }
-
-            return default;
-        }
+        CheckValidInstance();
+        return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
     }
 
-    /// <summary>
-    /// Gets the <c>requestedScopes</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.Installation.RequestedScopesEntityArray RequestedScopes
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryGetProperty(string, out JsonElement)"/>
+    public bool TryGetProperty(string propertyName, out JsonElement value)
     {
-        get
-        {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.RequestedScopesUtf8, out Crm.Client.Models.Installation.RequestedScopesEntityArray value))
-            {
-                return value;
-            }
-
-            return default;
-        }
-    }
-
-    /// <summary>
-    /// Gets the <c>state</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.Installation.StateEntity State
-    {
-        get
-        {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.StateUtf8, out Crm.Client.Models.Installation.StateEntity value))
-            {
-                return value;
-            }
-
-            return default;
-        }
-    }
-
-    /// <summary>
-    /// Gets the <c>version</c> property.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-    /// </para>
-    /// </remarks>
-    public Crm.Client.Models.JsonString Version
-    {
-        get
-        {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.VersionUtf8, out Crm.Client.Models.JsonString value))
-            {
-                return value;
-            }
-
-            return default;
-        }
+        CheckValidInstance();
+        return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.GetPropertyCount()"/>
@@ -218,11 +116,180 @@ public readonly partial struct Installation
         return _parent.GetPropertyCount(_idx);
     }
 
+    /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.EnumerateObject()"/>
+    public ObjectEnumerator<JsonElement> EnumerateObject()
+    {
+        CheckValidInstance();
+        return EnumeratorCreator.CreateObjectEnumerator<JsonElement>(_parent, _idx);
+    }
+
     /// <inheritdoc/>
     public JsonValueKind ValueKind => TokenType.ToValueKind();
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
     private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationPending"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationPending(Installation value)
+    {
+        return Crm.Client.Models.InstallationPending.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationPending"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static implicit operator Installation(Crm.Client.Models.InstallationPending value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion from the <see cref="Crm.Client.Models.InstallationPending"/> mutable view.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static implicit operator Installation(Crm.Client.Models.InstallationPending.Mutable value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationPending.AllOf0Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationPending.AllOf0Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationPending.AllOf0Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationPending.AllOf0Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationPending.AllOf0Entity value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static implicit operator Installation(Crm.Client.Models.InstallationVerified value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion from the <see cref="Crm.Client.Models.InstallationVerified"/> mutable view.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static implicit operator Installation(Crm.Client.Models.InstallationVerified.Mutable value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf0Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified.AllOf0Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.AllOf0Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf0Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationVerified.AllOf0Entity value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf1Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified.AllOf1Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.AllOf1Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf1Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationVerified.AllOf1Entity value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf2Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified.AllOf2Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.AllOf2Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf2Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationVerified.AllOf2Entity value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf3Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified.AllOf3Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.AllOf3Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf3Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationVerified.AllOf3Entity value)
+    {
+        return From(value);
+    }
+
+    /// <summary>
+    /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf4Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Crm.Client.Models.InstallationVerified.AllOf4Entity(Installation value)
+    {
+        return Crm.Client.Models.InstallationVerified.AllOf4Entity.From(value);
+    }
+
+    /// <summary>
+    /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf4Entity"/>.
+    /// </summary>
+    /// <param name="value">The value from which to convert.</param>
+    public static explicit operator Installation(Crm.Client.Models.InstallationVerified.AllOf4Entity value)
+    {
+        return From(value);
+    }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
     public static bool operator ==(in Installation left, in Installation right)
@@ -453,174 +520,186 @@ public readonly partial struct Installation
     }
 
     /// <summary>
-    /// Provides UTF8 and string versions of the JSON property names on the object.
+    /// Gets the value as a <see cref="Crm.Client.Models.InstallationPending" />.
     /// </summary>
-    public static class JsonPropertyNames
+    /// <param name="result">The result of the conversions.</param>
+    /// <returns><see langword="true" /> if the conversion was valid.</returns>
+    public bool TryGetAsInstallationPending(out Crm.Client.Models.InstallationPending result)
     {
-        /// <summary>
-        /// Gets the JSON property name for <see cref="GrantedScopes"/>.
-        /// </summary>
-        public const string GrantedScopes = "grantedScopes";
+        if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+        {
+            result = Crm.Client.Models.InstallationPending.From(this);
+            return true;
+        }
 
-        /// <summary>
-        /// Gets the JSON property name for <see cref="Id"/>.
-        /// </summary>
-        public const string Id = "id";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="LastHealthAt"/>.
-        /// </summary>
-        public const string LastHealthAt = "lastHealthAt";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="ManifestHash"/>.
-        /// </summary>
-        public const string ManifestHash = "manifestHash";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="ModuleId"/>.
-        /// </summary>
-        public const string ModuleId = "moduleId";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="RequestedScopes"/>.
-        /// </summary>
-        public const string RequestedScopes = "requestedScopes";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="State"/>.
-        /// </summary>
-        public const string State = "state";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="Version"/>.
-        /// </summary>
-        public const string Version = "version";
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="GrantedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> GrantedScopesUtf8 => "grantedScopes"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="Id"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> IdUtf8 => "id"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="LastHealthAt"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> LastHealthAtUtf8 => "lastHealthAt"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="ManifestHash"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ManifestHashUtf8 => "manifestHash"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="ModuleId"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ModuleIdUtf8 => "moduleId"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="RequestedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> RequestedScopesUtf8 => "requestedScopes"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="State"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> StateUtf8 => "state"u8;
-
-        /// <summary>
-        /// Gets the JSON property name for <see cref="Version"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> VersionUtf8 => "version"u8;
+        result = default;
+        return false;
     }
 
-    private static class JsonPropertyNamesEscaped
+    /// <summary>
+    /// Gets the value as a <see cref="Crm.Client.Models.InstallationVerified" />.
+    /// </summary>
+    /// <param name="result">The result of the conversions.</param>
+    /// <returns><see langword="true" /> if the conversion was valid.</returns>
+    public bool TryGetAsInstallationVerified(out Crm.Client.Models.InstallationVerified result)
     {
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="GrantedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> GrantedScopes => "grantedScopes"u8;
+        if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+        {
+            result = Crm.Client.Models.InstallationVerified.From(this);
+            return true;
+        }
 
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="Id"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> Id => "id"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="LastHealthAt"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> LastHealthAt => "lastHealthAt"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="ManifestHash"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ManifestHash => "manifestHash"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="ModuleId"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ModuleId => "moduleId"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="RequestedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> RequestedScopes => "requestedScopes"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="State"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> State => "state"u8;
-
-        /// <summary>
-        /// Gets the escaped UTF-8 JSON property name for <see cref="Version"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> Version => "version"u8;
+        result = default;
+        return false;
     }
 
-    private static class JsonPropertyNamesPrebaked
+    /// <summary>
+    /// Matches the value against the composed values, and returns the result of calling the provided match function for the first match found.
+    /// </summary>
+    /// <typeparam name="TContext">The type of the immutable context to pass in to the match function.</typeparam>
+    /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+    /// <param name="context">The context to pass to the match function.</param>
+    /// <param name="matchInstallationPending">Match a <see cref="Crm.Client.Models.InstallationPending"/>.</param>
+    /// <param name="matchInstallationVerified">Match a <see cref="Crm.Client.Models.InstallationVerified"/>.</param>
+    /// <param name="defaultMatch">Match any other value.</param>
+    /// <returns>An instance of the value returned by the match function.</returns>
+    public TResult Match<TContext, TResult>(
+        in TContext context,
+        Matcher<Crm.Client.Models.InstallationPending, TContext, TResult> matchInstallationPending,
+        Matcher<Crm.Client.Models.InstallationVerified, TContext, TResult> matchInstallationVerified,
+        Matcher<Crm.Client.Models.Installation, TContext, TResult> defaultMatch)
+#if NET9_0_OR_GREATER
+    where TContext : allows ref struct
+#endif
     {
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="GrantedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> GrantedScopes => [0xF5, 0x00, 0x00, 0x00, 0x22, 0x67, 0x72, 0x61, 0x6E, 0x74, 0x65, 0x64, 0x53, 0x63, 0x6F, 0x70, 0x65, 0x73, 0x22];
+        if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+        {
+            return matchInstallationPending(Crm.Client.Models.InstallationPending.From(this), context);
+        }
 
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="Id"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> Id => [0x45, 0x00, 0x00, 0x00, 0x22, 0x69, 0x64, 0x22];
+        if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+        {
+            return matchInstallationVerified(Crm.Client.Models.InstallationVerified.From(this), context);
+        }
 
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="LastHealthAt"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> LastHealthAt => [0xE5, 0x00, 0x00, 0x00, 0x22, 0x6C, 0x61, 0x73, 0x74, 0x48, 0x65, 0x61, 0x6C, 0x74, 0x68, 0x41, 0x74, 0x22];
+        return defaultMatch(this, context);
+    }
 
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="ManifestHash"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ManifestHash => [0xE5, 0x00, 0x00, 0x00, 0x22, 0x6D, 0x61, 0x6E, 0x69, 0x66, 0x65, 0x73, 0x74, 0x48, 0x61, 0x73, 0x68, 0x22];
+    /// <summary>
+    /// Matches the value against the composed values, and returns the result of calling the provided match function for the first match found.
+    /// </summary>
+    /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+    /// <param name="matchInstallationPending">Match a <see cref="Crm.Client.Models.InstallationPending"/>.</param>
+    /// <param name="matchInstallationVerified">Match a <see cref="Crm.Client.Models.InstallationVerified"/>.</param>
+    /// <param name="defaultMatch">Match any other value.</param>
+    /// <returns>An instance of the value returned by the match function.</returns>
+    public TResult Match<TResult>(
+        Matcher<Crm.Client.Models.InstallationPending, TResult> matchInstallationPending,
+        Matcher<Crm.Client.Models.InstallationVerified, TResult> matchInstallationVerified,
+        Matcher<Crm.Client.Models.Installation, TResult> defaultMatch)
+    {
+        if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+        {
+            return matchInstallationPending(Crm.Client.Models.InstallationPending.From(this));
+        }
 
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="ModuleId"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> ModuleId => [0xA5, 0x00, 0x00, 0x00, 0x22, 0x6D, 0x6F, 0x64, 0x75, 0x6C, 0x65, 0x49, 0x64, 0x22];
+        if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+        {
+            return matchInstallationVerified(Crm.Client.Models.InstallationVerified.From(this));
+        }
 
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="RequestedScopes"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> RequestedScopes => [0x15, 0x01, 0x00, 0x00, 0x22, 0x72, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x65, 0x64, 0x53, 0x63, 0x6F, 0x70, 0x65, 0x73, 0x22];
-
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="State"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> State => [0x75, 0x00, 0x00, 0x00, 0x22, 0x73, 0x74, 0x61, 0x74, 0x65, 0x22];
-
-        /// <summary>
-        /// Gets the pre-baked property name blob for <see cref="Version"/>.
-        /// </summary>
-        public static ReadOnlySpan<byte> Version => [0x95, 0x00, 0x00, 0x00, 0x22, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6F, 0x6E, 0x22];
+        return defaultMatch(this);
     }
 }
+
+#if !NETFRAMEWORK
+/// <content>
+/// The type as a C# union: with a C# 15 compiler (the .NET 11 SDK or later) a <c>switch</c> or <c>is</c> pattern tests
+/// the branch types directly. Not available when targeting .NET Framework.
+/// </content>
+[global::System.Runtime.CompilerServices.Union]
+public readonly partial struct Installation : Installation.IUnionMembers
+{
+    /// <summary>
+    /// The C# union members of this type: one case for each branch of the schema's composition, in schema order.
+    /// A value that matches no case has a <see langword="null"/> <see cref="Value"/>, which a <c>null</c> pattern handles.
+    /// </summary>
+    public interface IUnionMembers
+    {
+        /// <summary>Creates an instance of the union from a <see cref="Crm.Client.Models.InstallationPending"/>.</summary>
+        /// <param name="value">The value.</param>
+        /// <returns>The value as a <see cref="Installation"/>.</returns>
+        static Installation Create(Crm.Client.Models.InstallationPending value) => From(value);
+        /// <summary>Creates an instance of the union from a <see cref="Crm.Client.Models.InstallationVerified"/>.</summary>
+        /// <param name="value">The value.</param>
+        /// <returns>The value as a <see cref="Installation"/>.</returns>
+        static Installation Create(Crm.Client.Models.InstallationVerified value) => From(value);
+
+        /// <summary>Gets the value as the first case type whose schema it matches, or <see langword="null"/>.</summary>
+        object? Value { get; }
+
+        /// <summary>Gets a value indicating whether the value matches any case type.</summary>
+        bool HasValue { get; }
+
+        /// <summary>Gets the value as a <see cref="Crm.Client.Models.InstallationPending"/> if it matches that case.</summary>
+        /// <param name="value">The value as the case type, if it matches.</param>
+        /// <returns><see langword="true"/> if the value matches the case.</returns>
+        bool TryGetValue(out Crm.Client.Models.InstallationPending value);
+
+        /// <summary>Gets the value as a <see cref="Crm.Client.Models.InstallationVerified"/> if it matches that case.</summary>
+        /// <param name="value">The value as the case type, if it matches.</param>
+        /// <returns><see langword="true"/> if the value matches the case.</returns>
+        bool TryGetValue(out Crm.Client.Models.InstallationVerified value);
+    }
+
+    /// <inheritdoc/>
+    object? IUnionMembers.Value
+    {
+        get
+        {
+            if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return Crm.Client.Models.InstallationPending.From(this);
+            }
+
+            if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return Crm.Client.Models.InstallationVerified.From(this);
+            }
+
+            return null;
+        }
+    }
+
+    /// <inheritdoc/>
+    bool IUnionMembers.HasValue =>
+        Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx) ||
+        Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx);
+
+    /// <inheritdoc/>
+    bool IUnionMembers.TryGetValue(out Crm.Client.Models.InstallationPending value)
+    {
+        if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+        {
+            value = Crm.Client.Models.InstallationPending.From(this);
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
+    /// <inheritdoc/>
+    bool IUnionMembers.TryGetValue(out Crm.Client.Models.InstallationVerified value)
+    {
+        if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+        {
+            value = Crm.Client.Models.InstallationVerified.From(this);
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+}
+#endif

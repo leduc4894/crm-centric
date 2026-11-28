@@ -1273,16 +1273,18 @@ public sealed class ApiDefaultClient : IApiDefaultClient
     /// installModule
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
     /// <param name="body">The request body..</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    public ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    public ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema3.Source idempotencyKey, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     {
         JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
         Crm.Client.Models.InstallModule bodyValue = Crm.Client.Models.InstallModule.CreateBuilder(workspace, body, 30).RootElement;
         Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
-        InstallModuleRequest request = new(XTenantIdValue);
+        Crm.Client.Models.Schema3 IdempotencyKeyValue = Crm.Client.Models.Schema3.CreateBuilder(workspace, idempotencyKey, 30).RootElement;
+        InstallModuleRequest request = new(XTenantIdValue, IdempotencyKeyValue);
 
         request.Validate(validationMode);
 
@@ -1306,11 +1308,12 @@ public sealed class ApiDefaultClient : IApiDefaultClient
     /// installModule
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
     /// <param name="body">The request body..</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    public ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    public ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema3.Source idempotencyKey, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     #if NET9_0_OR_GREATER
         where TContext : allows ref struct
     #endif
@@ -1318,7 +1321,8 @@ public sealed class ApiDefaultClient : IApiDefaultClient
         JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
         Crm.Client.Models.InstallModule bodyValue = Crm.Client.Models.InstallModule.CreateBuilder(workspace, in body, 30).RootElement;
         Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
-        InstallModuleRequest request = new(XTenantIdValue);
+        Crm.Client.Models.Schema3 IdempotencyKeyValue = Crm.Client.Models.Schema3.CreateBuilder(workspace, idempotencyKey, 30).RootElement;
+        InstallModuleRequest request = new(XTenantIdValue, IdempotencyKeyValue);
 
         request.Validate(validationMode);
 
@@ -1457,6 +1461,77 @@ public sealed class ApiDefaultClient : IApiDefaultClient
         return SendWithBodyAsyncCore<ChangeInstallationStateRequest, Crm.Client.Models.ChangeInstallation, ChangeInstallationStateResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
     }
 
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="id">The id parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<ConsentInstallationEgressResponse> ConsentInstallationEgressAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.Schema2.Source ifMatch, Crm.Client.Models.InstallationEgressConsent.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.InstallationEgressConsent bodyValue = Crm.Client.Models.InstallationEgressConsent.CreateBuilder(workspace, body, 30).RootElement;
+        Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
+        Crm.Client.Models.JsonUuid IdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, id, 30).RootElement;
+        Crm.Client.Models.Schema2 IfMatchValue = Crm.Client.Models.Schema2.CreateBuilder(workspace, ifMatch, 30).RootElement;
+        ConsentInstallationEgressRequest request = new(XTenantIdValue, IdValue, IfMatchValue);
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<ConsentInstallationEgressRequest, Crm.Client.Models.InstallationEgressConsent, ConsentInstallationEgressResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="id">The id parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<ConsentInstallationEgressResponse> ConsentInstallationEgressAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.Schema2.Source ifMatch, Crm.Client.Models.InstallationEgressConsent.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    #if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+    #endif
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.InstallationEgressConsent bodyValue = Crm.Client.Models.InstallationEgressConsent.CreateBuilder(workspace, in body, 30).RootElement;
+        Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
+        Crm.Client.Models.JsonUuid IdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, id, 30).RootElement;
+        Crm.Client.Models.Schema2 IfMatchValue = Crm.Client.Models.Schema2.CreateBuilder(workspace, ifMatch, 30).RootElement;
+        ConsentInstallationEgressRequest request = new(XTenantIdValue, IdValue, IfMatchValue);
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<ConsentInstallationEgressRequest, Crm.Client.Models.InstallationEgressConsent, ConsentInstallationEgressResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
     /// <summary>
     /// approveInstallation
     /// </summary>
@@ -1532,6 +1607,65 @@ public sealed class ApiDefaultClient : IApiDefaultClient
         }
 
         return SendWithBodyAsyncCore<ApproveInstallationRequest, Crm.Client.Models.ApproveInstallation, ApproveInstallationResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<CheckInstallationAuthorizationResponse> CheckInstallationAuthorizationAsync(Crm.Client.Models.InstallationAuthorizationCheck.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.InstallationAuthorizationCheck bodyValue = Crm.Client.Models.InstallationAuthorizationCheck.CreateBuilder(workspace, body, 30).RootElement;
+        CheckInstallationAuthorizationRequest request = new();
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<CheckInstallationAuthorizationRequest, Crm.Client.Models.InstallationAuthorizationCheck, CheckInstallationAuthorizationResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<CheckInstallationAuthorizationResponse> CheckInstallationAuthorizationAsync<TContext>(Crm.Client.Models.InstallationAuthorizationCheck.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    #if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+    #endif
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.InstallationAuthorizationCheck bodyValue = Crm.Client.Models.InstallationAuthorizationCheck.CreateBuilder(workspace, in body, 30).RootElement;
+        CheckInstallationAuthorizationRequest request = new();
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<CheckInstallationAuthorizationRequest, Crm.Client.Models.InstallationAuthorizationCheck, CheckInstallationAuthorizationResponse>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
     }
 
     /// <summary>
@@ -1855,14 +1989,14 @@ public sealed class ApiDefaultClient : IApiDefaultClient
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    public ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema3.Source xWebhookKeyId, Crm.Client.Models.Schema4.Source xEventId, Crm.Client.Models.Schema5.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    public ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema4.Source xWebhookKeyId, Crm.Client.Models.Schema5.Source xEventId, Crm.Client.Models.Schema6.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     {
         JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
         Crm.Client.Models.CloudEvent bodyValue = Crm.Client.Models.CloudEvent.CreateBuilder(workspace, body, 30).RootElement;
         Crm.Client.Models.JsonUuid XInstallationIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xInstallationId, 30).RootElement;
-        Crm.Client.Models.Schema3 XWebhookKeyIdValue = Crm.Client.Models.Schema3.CreateBuilder(workspace, xWebhookKeyId, 30).RootElement;
-        Crm.Client.Models.Schema4 XEventIdValue = Crm.Client.Models.Schema4.CreateBuilder(workspace, xEventId, 30).RootElement;
-        Crm.Client.Models.Schema5 XEventTimestampValue = Crm.Client.Models.Schema5.CreateBuilder(workspace, xEventTimestamp, 30).RootElement;
+        Crm.Client.Models.Schema4 XWebhookKeyIdValue = Crm.Client.Models.Schema4.CreateBuilder(workspace, xWebhookKeyId, 30).RootElement;
+        Crm.Client.Models.Schema5 XEventIdValue = Crm.Client.Models.Schema5.CreateBuilder(workspace, xEventId, 30).RootElement;
+        Crm.Client.Models.Schema6 XEventTimestampValue = Crm.Client.Models.Schema6.CreateBuilder(workspace, xEventTimestamp, 30).RootElement;
         IngestIntegrationEventRequest request = new(XInstallationIdValue, XWebhookKeyIdValue, XEventIdValue, XEventTimestampValue);
 
         request.Validate(validationMode);
@@ -1894,7 +2028,7 @@ public sealed class ApiDefaultClient : IApiDefaultClient
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    public ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync<TContext>(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema3.Source xWebhookKeyId, Crm.Client.Models.Schema4.Source xEventId, Crm.Client.Models.Schema5.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    public ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync<TContext>(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema4.Source xWebhookKeyId, Crm.Client.Models.Schema5.Source xEventId, Crm.Client.Models.Schema6.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     #if NET9_0_OR_GREATER
         where TContext : allows ref struct
     #endif
@@ -1902,9 +2036,9 @@ public sealed class ApiDefaultClient : IApiDefaultClient
         JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
         Crm.Client.Models.CloudEvent bodyValue = Crm.Client.Models.CloudEvent.CreateBuilder(workspace, in body, 30).RootElement;
         Crm.Client.Models.JsonUuid XInstallationIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xInstallationId, 30).RootElement;
-        Crm.Client.Models.Schema3 XWebhookKeyIdValue = Crm.Client.Models.Schema3.CreateBuilder(workspace, xWebhookKeyId, 30).RootElement;
-        Crm.Client.Models.Schema4 XEventIdValue = Crm.Client.Models.Schema4.CreateBuilder(workspace, xEventId, 30).RootElement;
-        Crm.Client.Models.Schema5 XEventTimestampValue = Crm.Client.Models.Schema5.CreateBuilder(workspace, xEventTimestamp, 30).RootElement;
+        Crm.Client.Models.Schema4 XWebhookKeyIdValue = Crm.Client.Models.Schema4.CreateBuilder(workspace, xWebhookKeyId, 30).RootElement;
+        Crm.Client.Models.Schema5 XEventIdValue = Crm.Client.Models.Schema5.CreateBuilder(workspace, xEventId, 30).RootElement;
+        Crm.Client.Models.Schema6 XEventTimestampValue = Crm.Client.Models.Schema6.CreateBuilder(workspace, xEventTimestamp, 30).RootElement;
         IngestIntegrationEventRequest request = new(XInstallationIdValue, XWebhookKeyIdValue, XEventIdValue, XEventTimestampValue);
 
         request.Validate(validationMode);

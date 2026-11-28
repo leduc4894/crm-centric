@@ -5,9 +5,9 @@ root=$(cd "$(dirname "$0")/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'scratch_remove "$tmp"' EXIT
 mkdir -p "$tmp"/{old,new,feed,nuget}
-# This immutable pre-upsert revision is a historical source fixture, not an
-# advanced or trusted compatibility baseline. The regular gate still uses main.
-git -C "$root" archive db04aeaecd7f4b6d083335a71418788d3c4561ca sdks/dotnet/Crm.Client | tar -x -C "$tmp/old" --strip-components=3
+# This immutable pre-upsert fixture is not a compatibility baseline.
+(cd "$root" && sha256sum -c tests/ClientConsumers/fixtures/sdk-sources.sha256)
+tar -xzf "$root/tests/ClientConsumers/fixtures/crm-client-v1.tar.gz" -C "$tmp/old" --strip-components=3
 cp -R "$root/sdks/dotnet/Crm.Client/." "$tmp/new/"
 for version in old new; do
   test -f "$root/tests/ClientConsumers/contact-upsert/$version/packages.lock.json"

@@ -44,6 +44,30 @@ public readonly partial struct ApproveInstallation
     public static ApproveInstallation DefaultInstance { get; }
 
     /// <summary>
+    /// Gets the <c>approvedOrigins</c> property.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
+    /// </para>
+    /// <para>
+    /// Canonical HTTPS origins; see ADR-023 for semantic URI and address checks.
+    /// </para>
+    /// </remarks>
+    public Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray ApprovedOrigins
+    {
+        get
+        {
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ApprovedOriginsUtf8, out Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray value))
+            {
+                return value;
+            }
+
+            return default;
+        }
+    }
+
+    /// <summary>
     /// Gets the <c>grantedScopes</c> property.
     /// </summary>
     /// <remarks>
@@ -77,6 +101,27 @@ public readonly partial struct ApproveInstallation
         get
         {
             if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ManifestHashUtf8, out Crm.Client.Models.ApproveInstallation.ManifestHashEntity value))
+            {
+                return value;
+            }
+
+            return default;
+        }
+    }
+
+    /// <summary>
+    /// Gets the <c>schemaHashes</c> property.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
+    /// </para>
+    /// </remarks>
+    public Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray SchemaHashes
+    {
+        get
+        {
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SchemaHashesUtf8, out Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray value))
             {
                 return value;
             }
@@ -332,6 +377,11 @@ public readonly partial struct ApproveInstallation
     public static class JsonPropertyNames
     {
         /// <summary>
+        /// Gets the JSON property name for <see cref="ApprovedOrigins"/>.
+        /// </summary>
+        public const string ApprovedOrigins = "approvedOrigins";
+
+        /// <summary>
         /// Gets the JSON property name for <see cref="GrantedScopes"/>.
         /// </summary>
         public const string GrantedScopes = "grantedScopes";
@@ -342,6 +392,16 @@ public readonly partial struct ApproveInstallation
         public const string ManifestHash = "manifestHash";
 
         /// <summary>
+        /// Gets the JSON property name for <see cref="SchemaHashes"/>.
+        /// </summary>
+        public const string SchemaHashes = "schemaHashes";
+
+        /// <summary>
+        /// Gets the JSON property name for <see cref="ApprovedOrigins"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> ApprovedOriginsUtf8 => "approvedOrigins"u8;
+
+        /// <summary>
         /// Gets the JSON property name for <see cref="GrantedScopes"/>.
         /// </summary>
         public static ReadOnlySpan<byte> GrantedScopesUtf8 => "grantedScopes"u8;
@@ -350,10 +410,20 @@ public readonly partial struct ApproveInstallation
         /// Gets the JSON property name for <see cref="ManifestHash"/>.
         /// </summary>
         public static ReadOnlySpan<byte> ManifestHashUtf8 => "manifestHash"u8;
+
+        /// <summary>
+        /// Gets the JSON property name for <see cref="SchemaHashes"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> SchemaHashesUtf8 => "schemaHashes"u8;
     }
 
     private static class JsonPropertyNamesEscaped
     {
+        /// <summary>
+        /// Gets the escaped UTF-8 JSON property name for <see cref="ApprovedOrigins"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> ApprovedOrigins => "approvedOrigins"u8;
+
         /// <summary>
         /// Gets the escaped UTF-8 JSON property name for <see cref="GrantedScopes"/>.
         /// </summary>
@@ -363,10 +433,20 @@ public readonly partial struct ApproveInstallation
         /// Gets the escaped UTF-8 JSON property name for <see cref="ManifestHash"/>.
         /// </summary>
         public static ReadOnlySpan<byte> ManifestHash => "manifestHash"u8;
+
+        /// <summary>
+        /// Gets the escaped UTF-8 JSON property name for <see cref="SchemaHashes"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> SchemaHashes => "schemaHashes"u8;
     }
 
     private static class JsonPropertyNamesPrebaked
     {
+        /// <summary>
+        /// Gets the pre-baked property name blob for <see cref="ApprovedOrigins"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> ApprovedOrigins => [0x15, 0x01, 0x00, 0x00, 0x22, 0x61, 0x70, 0x70, 0x72, 0x6F, 0x76, 0x65, 0x64, 0x4F, 0x72, 0x69, 0x67, 0x69, 0x6E, 0x73, 0x22];
+
         /// <summary>
         /// Gets the pre-baked property name blob for <see cref="GrantedScopes"/>.
         /// </summary>
@@ -376,5 +456,10 @@ public readonly partial struct ApproveInstallation
         /// Gets the pre-baked property name blob for <see cref="ManifestHash"/>.
         /// </summary>
         public static ReadOnlySpan<byte> ManifestHash => [0xE5, 0x00, 0x00, 0x00, 0x22, 0x6D, 0x61, 0x6E, 0x69, 0x66, 0x65, 0x73, 0x74, 0x48, 0x61, 0x73, 0x68, 0x22];
+
+        /// <summary>
+        /// Gets the pre-baked property name blob for <see cref="SchemaHashes"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> SchemaHashes => [0xE5, 0x00, 0x00, 0x00, 0x22, 0x73, 0x63, 0x68, 0x65, 0x6D, 0x61, 0x48, 0x61, 0x73, 0x68, 0x65, 0x73, 0x22];
     }
 }

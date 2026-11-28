@@ -43,6 +43,150 @@ public readonly partial struct Installation
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
 
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationPending"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationPending.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationPending.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationPending"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static implicit operator Mutable(Crm.Client.Models.InstallationPending.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationPending.AllOf0Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationPending.AllOf0Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationPending.AllOf0Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationPending.AllOf0Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationPending.AllOf0Entity.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static implicit operator Mutable(Crm.Client.Models.InstallationVerified.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf0Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.AllOf0Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.AllOf0Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf0Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationVerified.AllOf0Entity.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf1Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.AllOf1Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.AllOf1Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf1Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationVerified.AllOf1Entity.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf2Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.AllOf2Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.AllOf2Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf2Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationVerified.AllOf2Entity.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf3Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.AllOf3Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.AllOf3Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf3Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationVerified.AllOf3Entity.Mutable value)
+        {
+            return From(value);
+        }
+
+        /// <summary>
+        /// Conversion to <see cref="Crm.Client.Models.InstallationVerified.AllOf4Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Crm.Client.Models.InstallationVerified.AllOf4Entity.Mutable(Mutable value)
+        {
+            return Crm.Client.Models.InstallationVerified.AllOf4Entity.Mutable.From(value);
+        }
+
+        /// <summary>
+        /// Conversion from <see cref="Crm.Client.Models.InstallationVerified.AllOf4Entity"/>.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        public static explicit operator Mutable(Crm.Client.Models.InstallationVerified.AllOf4Entity.Mutable value)
+        {
+            return From(value);
+        }
+
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
         public static bool operator ==(in Mutable left, in Mutable right)
         {
@@ -114,172 +258,70 @@ public readonly partial struct Installation
             return new(instance.ParentDocument, instance.ParentDocumentIndex);
         }
 
-        /// <summary>
-        /// Gets the <c>grantedScopes</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.Installation.GrantedScopesEntityArray.Mutable GrantedScopes
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.this[ReadOnlySpan{byte}]"/>
+        public JsonElement.Mutable this[ReadOnlySpan<byte> propertyName]
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.GrantedScopesUtf8, out Crm.Client.Models.Installation.GrantedScopesEntityArray.Mutable value))
+                CheckValidInstance();
+                if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement.Mutable value))
                 {
-                    return value;
+                    return default;
                 }
 
-                return default;
+                return value;
             }
         }
 
-        /// <summary>
-        /// Gets the <c>id</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.JsonUuid.Mutable Id
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.this[ReadOnlySpan{char}]"/>
+        public JsonElement.Mutable this[ReadOnlySpan<char> propertyName]
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.IdUtf8, out Crm.Client.Models.JsonUuid.Mutable value))
+                CheckValidInstance();
+                if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement.Mutable value))
                 {
-                    return value;
+                    return default;
                 }
 
-                return default;
+                return value;
             }
         }
 
-        /// <summary>
-        /// Gets the <c>lastHealthAt</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>, but may be <see cref="JsonValueKind.Null"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.Installation.LastHealthAtEntity.Mutable LastHealthAt
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.this[string]"/>
+        public JsonElement.Mutable this[string propertyName]
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.LastHealthAtUtf8, out Crm.Client.Models.Installation.LastHealthAtEntity.Mutable value))
+                CheckValidInstance();
+                if (!_parent.TryGetNamedPropertyValue(_idx, propertyName, out JsonElement.Mutable value))
                 {
-                    return value;
+                    return default;
                 }
 
-                return default;
+                return value;
             }
         }
 
-        /// <summary>
-        /// Gets the <c>manifestHash</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.Installation.ManifestHashEntity.Mutable ManifestHash
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.TryGetProperty(ReadOnlySpan{byte}, out JsonElement.Mutable)"/>
+        public bool TryGetProperty(ReadOnlySpan<byte> propertyName, out JsonElement.Mutable value)
         {
-            get
-            {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ManifestHashUtf8, out Crm.Client.Models.Installation.ManifestHashEntity.Mutable value))
-                {
-                    return value;
-                }
-
-                return default;
-            }
+            CheckValidInstance();
+            return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
         }
 
-        /// <summary>
-        /// Gets the <c>moduleId</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.JsonString.Mutable ModuleId
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.TryGetProperty(ReadOnlySpan{char}, out JsonElement.Mutable)"/>
+        public bool TryGetProperty(ReadOnlySpan<char> propertyName, out JsonElement.Mutable value)
         {
-            get
-            {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ModuleIdUtf8, out Crm.Client.Models.JsonString.Mutable value))
-                {
-                    return value;
-                }
-
-                return default;
-            }
+            CheckValidInstance();
+            return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
         }
 
-        /// <summary>
-        /// Gets the <c>requestedScopes</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.Installation.RequestedScopesEntityArray.Mutable RequestedScopes
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.TryGetProperty(string, out JsonElement.Mutable)"/>
+        public bool TryGetProperty(string propertyName, out JsonElement.Mutable value)
         {
-            get
-            {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.RequestedScopesUtf8, out Crm.Client.Models.Installation.RequestedScopesEntityArray.Mutable value))
-                {
-                    return value;
-                }
-
-                return default;
-            }
-        }
-
-        /// <summary>
-        /// Gets the <c>state</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.Installation.StateEntity.Mutable State
-        {
-            get
-            {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.StateUtf8, out Crm.Client.Models.Installation.StateEntity.Mutable value))
-                {
-                    return value;
-                }
-
-                return default;
-            }
-        }
-
-        /// <summary>
-        /// Gets the <c>version</c> property.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
-        /// </para>
-        /// </remarks>
-        public Crm.Client.Models.JsonString.Mutable Version
-        {
-            get
-            {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.VersionUtf8, out Crm.Client.Models.JsonString.Mutable value))
-                {
-                    return value;
-                }
-
-                return default;
-            }
+            CheckValidInstance();
+            return _parent.TryGetNamedPropertyValue(_idx, propertyName, out value);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.GetPropertyCount()"/>
@@ -287,6 +329,13 @@ public readonly partial struct Installation
         {
             CheckValidInstance();
             return _parent.GetPropertyCount(_idx);
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.EnumerateObject()"/>
+        public ObjectEnumerator<JsonElement.Mutable> EnumerateObject()
+        {
+            CheckValidInstance();
+            return EnumeratorCreator.CreateObjectEnumerator<JsonElement.Mutable>(_parent, _idx);
         }
 
         /// <inheritdoc/>
@@ -302,347 +351,6 @@ public readonly partial struct Installation
             where T : struct, IJsonElement
         {
             return JsonElementHelpers.DeepEquals(this, other);
-        }
-
-        /// <summary>
-        /// Set the <c>grantedScopes</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetGrantedScopes(scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("grantedScopes");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.GrantedScopesUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>grantedScopes</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetGrantedScopes<TContext>(in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> value)
-#if NET9_0_OR_GREATER
-            where TContext : allows ref struct
-#endif
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("grantedScopes");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.GrantedScopesUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>id</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetId(scoped in Crm.Client.Models.JsonUuid.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("id");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.IdUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Id, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>lastHealthAt</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetLastHealthAt(scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("lastHealthAt");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.LastHealthAtUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.LastHealthAt, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>manifestHash</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetManifestHash(scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("manifestHash");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ManifestHashUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>moduleId</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetModuleId(scoped in Crm.Client.Models.JsonString.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("moduleId");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ModuleIdUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ModuleId, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>requestedScopes</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetRequestedScopes(scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("requestedScopes");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.RequestedScopesUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.RequestedScopes, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>requestedScopes</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetRequestedScopes<TContext>(in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> value)
-#if NET9_0_OR_GREATER
-            where TContext : allows ref struct
-#endif
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("requestedScopes");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.RequestedScopesUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.RequestedScopes, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>state</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetState(scoped in Crm.Client.Models.Installation.StateEntity.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("state");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.StateUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.State, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Set the <c>version</c> property.
-        /// </summary>
-        /// <param name="value">The value of the property to add.</param>
-        public void SetVersion(scoped in Crm.Client.Models.JsonString.Source value)
-        {
-            CheckValidInstance();
-
-            if (value.IsUndefined)
-            {
-                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("version");
-            }
-
-            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.VersionUtf8, out IJsonDocument? elementParent, out int elementIdx))
-            {
-                // We are going to replace just the value
-                value.AddAsItem(ref cvb);
-                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
-            }
-            else
-            {
-                // We are going to insert the new value
-                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Version, ref cvb);
-                int endIndex = _idx + _parent.GetDbSize(_idx, false);
-                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
-            }
-
-            _documentVersion = _parent.Version;
-        }
-
-        /// <summary>
-        /// Adds to the document each property that is absent and has a <c>default</c> in the schema, with that default
-        /// as its value, and then does the same inside each property whose own type has properties.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// This changes the data. Reading an absent property already gives its default without it; this method writes
-        /// the defaults into the document as additional properties, so that they are there when the document is sent
-        /// to a system that does not apply the schema's defaults itself.
-        /// </para>
-        /// <para>
-        /// A property that is present keeps its value. Does nothing when the value is not an object. The items of
-        /// arrays are not visited. The result is not validated: a default that does not satisfy its schema is written
-        /// as it is.
-        /// </para>
-        /// </remarks>
-        public void ApplyDefaults()
-        {
-            CheckValidInstance();
-            if (ValueKind != JsonValueKind.Object)
-            {
-                return;
-            }
         }
 
         /// <inheritdoc/>
@@ -727,6 +435,98 @@ public readonly partial struct Installation
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         private string DebuggerDisplay => $"Installation.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
 
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.SetProperty(string, in JsonElement.Source)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetProperty(string propertyName, scoped in JsonElement.Source value)
+        {
+            SetProperty(propertyName.AsSpan(), value);
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.SetProperty(ReadOnlySpan{char}, in JsonElement.Source, int)"/>
+        public void SetProperty(ReadOnlySpan<char> propertyName, scoped in JsonElement.Source value)
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, propertyName);
+                _documentVersion = _parent.Version;
+                return;
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, propertyName, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsProperty(propertyName, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.SetProperty(ReadOnlySpan{byte}, in JsonElement.Source, int)"/>
+        public void SetProperty(ReadOnlySpan<byte> propertyName, scoped in JsonElement.Source value)
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, propertyName);
+                _documentVersion = _parent.Version;
+                return;
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, propertyName, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsProperty(propertyName, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.RemoveProperty(string)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool RemoveProperty(string propertyName)
+        {
+            return RemoveProperty(propertyName.AsSpan());
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.RemoveProperty(ReadOnlySpan{char})"/>
+        public bool RemoveProperty(ReadOnlySpan<char> propertyName)
+        {
+            CheckValidInstance();
+            bool result = JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, propertyName);
+            _documentVersion = _parent.Version;
+            return result;
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.RemoveProperty(ReadOnlySpan{byte})"/>
+        public bool RemoveProperty(ReadOnlySpan<byte> propertyName)
+        {
+            CheckValidInstance();
+            bool result = JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, propertyName);
+            _documentVersion = _parent.Version;
+            return result;
+        }
+
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         IJsonDocument IJsonElement.ParentDocument => _parent;
 
@@ -752,6 +552,98 @@ public readonly partial struct Installation
             CheckValidInstance();
             return _parent.FreezeElement<Installation>(_idx);
         }
+
+        /// <summary>
+        /// Matches the value against the composed values, and returns the result of calling the provided match function for the first match found.
+        /// </summary>
+        /// <typeparam name="TContext">The type of the immutable context to pass in to the match function.</typeparam>
+        /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+        /// <param name="context">The context to pass to the match function.</param>
+        /// <param name="matchInstallationPending">Match a <see cref="Crm.Client.Models.InstallationPending"/>.</param>
+        /// <param name="matchInstallationVerified">Match a <see cref="Crm.Client.Models.InstallationVerified"/>.</param>
+        /// <param name="defaultMatch">Match any other value.</param>
+        /// <returns>An instance of the value returned by the match function.</returns>
+        public TResult Match<TContext, TResult>(
+            in TContext context,
+            Matcher<Crm.Client.Models.InstallationPending, TContext, TResult> matchInstallationPending,
+            Matcher<Crm.Client.Models.InstallationVerified, TContext, TResult> matchInstallationVerified,
+            Matcher<Crm.Client.Models.Installation.Mutable, TContext, TResult> defaultMatch)
+#if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+#endif
+        {
+            if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return matchInstallationPending(Crm.Client.Models.InstallationPending.Mutable.From(this), context);
+            }
+
+            if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return matchInstallationVerified(Crm.Client.Models.InstallationVerified.Mutable.From(this), context);
+            }
+
+            return defaultMatch(this, context);
+        }
+
+        /// <summary>
+        /// Matches the value against the composed values, and returns the result of calling the provided match function for the first match found.
+        /// </summary>
+        /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+        /// <param name="matchInstallationPending">Match a <see cref="Crm.Client.Models.InstallationPending"/>.</param>
+        /// <param name="matchInstallationVerified">Match a <see cref="Crm.Client.Models.InstallationVerified"/>.</param>
+        /// <param name="defaultMatch">Match any other value.</param>
+        /// <returns>An instance of the value returned by the match function.</returns>
+        public TResult Match<TResult>(
+            Matcher<Crm.Client.Models.InstallationPending, TResult> matchInstallationPending,
+            Matcher<Crm.Client.Models.InstallationVerified, TResult> matchInstallationVerified,
+            Matcher<Crm.Client.Models.Installation.Mutable, TResult> defaultMatch)
+        {
+            if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return matchInstallationPending(Crm.Client.Models.InstallationPending.Mutable.From(this));
+            }
+
+            if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+            {
+                return matchInstallationVerified(Crm.Client.Models.InstallationVerified.Mutable.From(this));
+            }
+
+            return defaultMatch(this);
+        }
+
+        /// <summary>
+        /// Gets the value as a <see cref="Crm.Client.Models.InstallationPending.Mutable" />.
+        /// </summary>
+        /// <param name="result">The result of the conversions.</param>
+        /// <returns><see langword="true" /> if the conversion was valid.</returns>
+        public bool TryGetAsInstallationPending(out Crm.Client.Models.InstallationPending.Mutable result)
+        {
+            if (Crm.Client.Models.InstallationPending.JsonSchema.Evaluate(_parent, _idx))
+            {
+                result = Crm.Client.Models.InstallationPending.Mutable.From(this);
+                return true;
+            }
+
+            result = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Gets the value as a <see cref="Crm.Client.Models.InstallationVerified.Mutable" />.
+        /// </summary>
+        /// <param name="result">The result of the conversions.</param>
+        /// <returns><see langword="true" /> if the conversion was valid.</returns>
+        public bool TryGetAsInstallationVerified(out Crm.Client.Models.InstallationVerified.Mutable result)
+        {
+            if (Crm.Client.Models.InstallationVerified.JsonSchema.Evaluate(_parent, _idx))
+            {
+                result = Crm.Client.Models.InstallationVerified.Mutable.From(this);
+                return true;
+            }
+
+            result = default;
+            return false;
+        }
     }
 
     public ref struct Source
@@ -760,21 +652,18 @@ public readonly partial struct Installation
         {
             Unknown,
             JsonElement,
-            Create,
-            Builder,
+            InstallationPendingBuilder,
+            InstallationPendingSource,
+            InstallationVerifiedBuilder,
+            InstallationVerifiedSource,
         }
 
         private readonly Kind _kind;
         private readonly JsonElement _jsonElement;
-        private readonly Builder.Build? _objectBuilder;
-        private readonly Crm.Client.Models.Installation.GrantedScopesEntityArray.Source _createArg1;
-        private readonly Crm.Client.Models.JsonUuid.Source _createArg2;
-        private readonly Crm.Client.Models.Installation.LastHealthAtEntity.Source _createArg3;
-        private readonly Crm.Client.Models.Installation.ManifestHashEntity.Source _createArg4;
-        private readonly Crm.Client.Models.JsonString.Source _createArg5;
-        private readonly Crm.Client.Models.Installation.RequestedScopesEntityArray.Source _createArg6;
-        private readonly Crm.Client.Models.Installation.StateEntity.Source _createArg7;
-        private readonly Crm.Client.Models.JsonString.Source _createArg8;
+        private readonly Crm.Client.Models.InstallationPending.Builder.Build? _installationPendingBuilderInstance;
+        private readonly Crm.Client.Models.InstallationPending.Source _installationPendingSourceInstance;
+        private readonly Crm.Client.Models.InstallationVerified.Builder.Build? _installationVerifiedBuilderInstance;
+        private readonly Crm.Client.Models.InstallationVerified.Source _installationVerifiedSourceInstance;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -785,22 +674,27 @@ public readonly partial struct Installation
             _kind = jsonElement.ValueKind == JsonValueKind.Undefined ? Kind.Unknown : Kind.JsonElement;
         }
 
-        internal Source(Crm.Client.Models.Installation.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
+        public Source(Crm.Client.Models.InstallationPending.Builder.Build value) {_installationPendingBuilderInstance = value; _kind = Kind.InstallationPendingBuilder; }
 
-        internal Source(scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source arg3, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source arg4, scoped in Crm.Client.Models.JsonString.Source arg5, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source arg6, scoped in Crm.Client.Models.Installation.StateEntity.Source arg7, scoped in Crm.Client.Models.JsonString.Source arg8)
-        {
-            _createArg1 = arg1;
-            _createArg2 = arg2;
-            _createArg3 = arg3;
-            _createArg4 = arg4;
-            _createArg5 = arg5;
-            _createArg6 = arg6;
-            _createArg7 = arg7;
-            _createArg8 = arg8;
-            _kind = Kind.Create;
-        }
+        public Source(Crm.Client.Models.InstallationPending.Source value) { _installationPendingSourceInstance = value; _kind = Kind.InstallationPendingSource; }
+
+        public Source(Crm.Client.Models.InstallationVerified.Builder.Build value) {_installationVerifiedBuilderInstance = value; _kind = Kind.InstallationVerifiedBuilder; }
+
+        public Source(Crm.Client.Models.InstallationVerified.Source value) { _installationVerifiedSourceInstance = value; _kind = Kind.InstallationVerifiedSource; }
 
         public static implicit operator Source(Installation instance) => new(JsonElement.From(instance));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Source(Crm.Client.Models.InstallationPending instance) => new(JsonElement.From(instance));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Source(Crm.Client.Models.InstallationPending.Source value) => new(value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Source(Crm.Client.Models.InstallationVerified instance) => new(JsonElement.From(instance));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Source(Crm.Client.Models.InstallationVerified.Source value) => new(value);
 
         internal void AddAsProperty(ReadOnlySpan<byte> utf8Name, ref ComplexValueBuilder valueBuilder, bool escapeName = true, bool nameRequiresUnescaping = false)
         {
@@ -811,16 +705,18 @@ public readonly partial struct Installation
                 case Kind.JsonElement:
                     valueBuilder.AddProperty(utf8Name, _jsonElement, escapeName, nameRequiresUnescaping);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(utf8Name, _objectBuilder!, static (in b, ref o) => Builder.BuildValue(b, ref o), escapeName, nameRequiresUnescaping);
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(utf8Name, _installationPendingBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b, ref o), escapeName, nameRequiresUnescaping);
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(utf8Name, escapeName, nameRequiresUnescaping);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationPendingSource:
+                    _installationPendingSourceInstance.AddAsProperty(utf8Name, ref valueBuilder, escapeName, nameRequiresUnescaping);
+                    break;
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(utf8Name, _installationVerifiedBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b, ref o), escapeName, nameRequiresUnescaping);
+                    break;
+                case Kind.InstallationVerifiedSource:
+                    _installationVerifiedSourceInstance.AddAsProperty(utf8Name, ref valueBuilder, escapeName, nameRequiresUnescaping);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -836,16 +732,18 @@ public readonly partial struct Installation
                 case Kind.JsonElement:
                     valueBuilder.AddPrebakedProperty(prebakedPropertyName, _jsonElement);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, _objectBuilder!, static (in b, ref o) => Builder.BuildValue(b, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, _installationPendingBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartPrebakedProperty(prebakedPropertyName);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationPendingSource:
+                    _installationPendingSourceInstance.AddAsPrebakedProperty(prebakedPropertyName, ref valueBuilder);
+                    break;
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, _installationVerifiedBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b, ref o));
+                    break;
+                case Kind.InstallationVerifiedSource:
+                    _installationVerifiedSourceInstance.AddAsPrebakedProperty(prebakedPropertyName, ref valueBuilder);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -861,16 +759,18 @@ public readonly partial struct Installation
                 case Kind.JsonElement:
                     valueBuilder.AddProperty(name, _jsonElement);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(name, _objectBuilder!, static (in b, ref o) => Builder.BuildValue(b, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(name, _installationPendingBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationPendingSource:
+                    _installationPendingSourceInstance.AddAsProperty(name, ref valueBuilder);
+                    break;
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(name, _installationVerifiedBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b, ref o));
+                    break;
+                case Kind.InstallationVerifiedSource:
+                    _installationVerifiedSourceInstance.AddAsProperty(name, ref valueBuilder);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -886,16 +786,18 @@ public readonly partial struct Installation
                 case Kind.JsonElement:
                     valueBuilder.AddProperty(name, _jsonElement);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(name, _objectBuilder!, static (in b, ref o) => Builder.BuildValue(b, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(name, _installationPendingBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationPendingSource:
+                    _installationPendingSourceInstance.AddAsProperty(name, ref valueBuilder);
+                    break;
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(name, _installationVerifiedBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b, ref o));
+                    break;
+                case Kind.InstallationVerifiedSource:
+                    _installationVerifiedSourceInstance.AddAsProperty(name, ref valueBuilder);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -911,16 +813,18 @@ public readonly partial struct Installation
                 case Kind.JsonElement:
                     valueBuilder.AddItem(_jsonElement);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddItem(_objectBuilder!, static (in b, ref o) => Builder.BuildValue(b, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddItem(_installationPendingBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartItem();
-                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndItem(handle);
-                        break;
-                    }
+                case Kind.InstallationPendingSource:
+                    _installationPendingSourceInstance.AddAsItem(ref valueBuilder);
+                    break;
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddItem(_installationVerifiedBuilderInstance!, static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b, ref o));
+                    break;
+                case Kind.InstallationVerifiedSource:
+                    _installationVerifiedSourceInstance.AddAsItem(ref valueBuilder);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -937,22 +841,15 @@ public readonly partial struct Installation
         {
             Unknown,
             Source,
-            Builder,
-            Create,
+            InstallationPendingBuilder,
+            InstallationVerifiedBuilder,
         }
 
         private readonly Kind _kind;
         TContext _context;
         Source _source;
-        private readonly Builder.Build<TContext>? _objectBuilder;
-        private readonly Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> _createArg1;
-        private readonly Crm.Client.Models.JsonUuid.Source _createArg2;
-        private readonly Crm.Client.Models.Installation.LastHealthAtEntity.Source _createArg3;
-        private readonly Crm.Client.Models.Installation.ManifestHashEntity.Source _createArg4;
-        private readonly Crm.Client.Models.JsonString.Source _createArg5;
-        private readonly Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> _createArg6;
-        private readonly Crm.Client.Models.Installation.StateEntity.Source _createArg7;
-        private readonly Crm.Client.Models.JsonString.Source _createArg8;
+        private readonly Crm.Client.Models.InstallationPending.Builder.Build<TContext>? _installationPendingBuilderInstance;
+        private readonly Crm.Client.Models.InstallationVerified.Builder.Build<TContext>? _installationVerifiedBuilderInstance;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -961,21 +858,9 @@ public readonly partial struct Installation
 
         public static implicit operator Source<TContext>(Source source) => new (source);
 
-        internal Source(scoped in TContext context, Crm.Client.Models.Installation.Builder.Build<TContext> value) {_context = context; _objectBuilder = value; _kind = Kind.Builder; }
+        public Source(scoped in TContext context, Crm.Client.Models.InstallationPending.Builder.Build<TContext> value) {_context = context; _installationPendingBuilderInstance = value; _kind = Kind.InstallationPendingBuilder; }
 
-        internal Source(scoped in TContext context, scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source arg3, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source arg4, scoped in Crm.Client.Models.JsonString.Source arg5, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> arg6, scoped in Crm.Client.Models.Installation.StateEntity.Source arg7, scoped in Crm.Client.Models.JsonString.Source arg8)
-        {
-            _context = context;
-            _createArg1 = arg1;
-            _createArg2 = arg2;
-            _createArg3 = arg3;
-            _createArg4 = arg4;
-            _createArg5 = arg5;
-            _createArg6 = arg6;
-            _createArg7 = arg7;
-            _createArg8 = arg8;
-            _kind = Kind.Create;
-        }
+        public Source(scoped in TContext context, Crm.Client.Models.InstallationVerified.Builder.Build<TContext> value) {_context = context; _installationVerifiedBuilderInstance = value; _kind = Kind.InstallationVerifiedBuilder; }
 
         internal void AddAsProperty(ReadOnlySpan<byte> utf8Name, ref ComplexValueBuilder valueBuilder, bool escapeName = true, bool nameRequiresUnescaping = false)
         {
@@ -986,16 +871,12 @@ public readonly partial struct Installation
                 case Kind.Source:
                     _source.AddAsProperty(utf8Name, ref valueBuilder, escapeName, nameRequiresUnescaping);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(utf8Name, BuildWithContext.Create(_context, _objectBuilder!), static (in b, ref o) => Builder.BuildValue(b.Context, b.Build, ref o), escapeName, nameRequiresUnescaping);
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(utf8Name, BuildWithContext.Create(_context, _installationPendingBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b.Context, b.Build, ref o), escapeName, nameRequiresUnescaping);
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(utf8Name, escapeName, nameRequiresUnescaping);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(utf8Name, BuildWithContext.Create(_context, _installationVerifiedBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b.Context, b.Build, ref o), escapeName, nameRequiresUnescaping);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -1011,16 +892,12 @@ public readonly partial struct Installation
                 case Kind.Source:
                     _source.AddAsPrebakedProperty(prebakedPropertyName, ref valueBuilder);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, BuildWithContext.Create(_context, _objectBuilder!), static (in b, ref o) => Builder.BuildValue(b.Context, b.Build, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, BuildWithContext.Create(_context, _installationPendingBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b.Context, b.Build, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartPrebakedProperty(prebakedPropertyName);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, BuildWithContext.Create(_context, _installationVerifiedBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b.Context, b.Build, ref o));
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -1036,16 +913,12 @@ public readonly partial struct Installation
                 case Kind.Source:
                     _source.AddAsProperty(name, ref valueBuilder);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _objectBuilder!), static (in b, ref o) => Builder.BuildValue(b.Context, b.Build, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _installationPendingBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b.Context, b.Build, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _installationVerifiedBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b.Context, b.Build, ref o));
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -1061,16 +934,12 @@ public readonly partial struct Installation
                 case Kind.Source:
                     _source.AddAsProperty(name, ref valueBuilder);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _objectBuilder!), static (in b, ref o) => Builder.BuildValue(b.Context, b.Build, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _installationPendingBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b.Context, b.Build, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndProperty(handle);
-                        break;
-                    }
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddProperty(name, BuildWithContext.Create(_context, _installationVerifiedBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b.Context, b.Build, ref o));
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -1086,16 +955,12 @@ public readonly partial struct Installation
                 case Kind.Source:
                     _source.AddAsItem(ref valueBuilder);
                     break;
-                case Kind.Builder:
-                    valueBuilder.AddItem(BuildWithContext.Create(_context, _objectBuilder!), static (in b, ref o) => Builder.BuildValue(b.Context, b.Build, ref o));
+                case Kind.InstallationPendingBuilder:
+                    valueBuilder.AddItem(BuildWithContext.Create(_context, _installationPendingBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationPending.Builder.BuildValue(b.Context, b.Build, ref o));
                     break;
-                case Kind.Create:
-                    {
-                        ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartItem();
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, _createArg5, _createArg6, _createArg7, _createArg8, ref valueBuilder);
-                        valueBuilder.EndItem(handle);
-                        break;
-                    }
+                case Kind.InstallationVerifiedBuilder:
+                    valueBuilder.AddItem(BuildWithContext.Create(_context, _installationVerifiedBuilderInstance!), static (in b, ref o) => Crm.Client.Models.InstallationVerified.Builder.BuildValue(b.Context, b.Build, ref o));
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -1103,157 +968,16 @@ public readonly partial struct Installation
         }
     }
 
-    public ref struct Builder
-    {
-        public delegate void Build(ref Builder builder);
-
-#if NET9_0_OR_GREATER
-        public delegate void Build<TContext>(in TContext context, ref Builder builder)
-            where TContext : allows ref struct;
-#else
-        public delegate void Build<TContext>(in TContext context, ref Builder builder);
-#endif
-
-        internal ComplexValueBuilder _builder;
-
-        internal Builder(ComplexValueBuilder builder)
-        {
-            _builder = builder;
-        }
-
-        internal static void Create(
-            ref ComplexValueBuilder builder,
-            in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source grantedScopes,
-            in Crm.Client.Models.JsonUuid.Source id,
-            in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt,
-            in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash,
-            in Crm.Client.Models.JsonString.Source moduleId,
-            in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source requestedScopes,
-            in Crm.Client.Models.Installation.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source version)
-        {
-            grantedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref builder);
-            id.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Id, ref builder);
-            lastHealthAt.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.LastHealthAt, ref builder);
-            manifestHash.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref builder);
-            moduleId.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ModuleId, ref builder);
-            requestedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.RequestedScopes, ref builder);
-            state.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.State, ref builder);
-            version.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Version, ref builder);
-        }
-
-        /// <summary>
-        /// Creates an instance of a <see cref="Installation"/>.
-        /// </summary>
-        public void Create(
-            in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source grantedScopes,
-            in Crm.Client.Models.JsonUuid.Source id,
-            in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt,
-            in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash,
-            in Crm.Client.Models.JsonString.Source moduleId,
-            in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source requestedScopes,
-            in Crm.Client.Models.Installation.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source version)
-        {
-            Create(ref _builder, grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-        }
-
-        internal static void Create<TContext>(
-            in TContext context,
-            ref ComplexValueBuilder builder,
-            in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> grantedScopes,
-            in Crm.Client.Models.JsonUuid.Source id,
-            in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt,
-            in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash,
-            in Crm.Client.Models.JsonString.Source moduleId,
-            in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> requestedScopes,
-            in Crm.Client.Models.Installation.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source version)
-        #if NET9_0_OR_GREATER
-        where TContext : allows ref struct
-        #endif
-        {
-            grantedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref builder);
-            id.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Id, ref builder);
-            lastHealthAt.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.LastHealthAt, ref builder);
-            manifestHash.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref builder);
-            moduleId.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ModuleId, ref builder);
-            requestedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.RequestedScopes, ref builder);
-            state.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.State, ref builder);
-            version.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Version, ref builder);
-        }
-
-        /// <summary>
-        /// Creates an instance of a <see cref="Installation"/>.
-        /// </summary>
-        public void Create<TContext>(
-            in TContext context,
-            in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> grantedScopes,
-            in Crm.Client.Models.JsonUuid.Source id,
-            in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt,
-            in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash,
-            in Crm.Client.Models.JsonString.Source moduleId,
-            in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> requestedScopes,
-            in Crm.Client.Models.Installation.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source version)
-        #if NET9_0_OR_GREATER
-        where TContext : allows ref struct
-        #endif
-        {
-            Create(context, ref _builder, grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-        }
-
-        internal static void BuildValue(Build value, ref ComplexValueBuilder o)
-        {
-            o.StartObject();
-
-            Builder ovb = new(o);
-            value(ref ovb);
-            o = ovb._builder;
-            o.EndObject();
-        }
-
-        internal static void BuildValue<TContext>(in TContext context, Build<TContext> value, ref ComplexValueBuilder o)
-#if NET9_0_OR_GREATER
-            where TContext : allows ref struct
-#endif
-        {
-            o.StartObject();
-
-            Builder ovb = new(o);
-            value(context, ref ovb);
-            o = ovb._builder;
-            o.EndObject();
-        }
-
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source arg3, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source arg4, scoped in Crm.Client.Models.JsonString.Source arg5, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source arg6, scoped in Crm.Client.Models.Installation.StateEntity.Source arg7, scoped in Crm.Client.Models.JsonString.Source arg8, ref ComplexValueBuilder o)
-        {
-            o.StartObject();
-            Create(ref o, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
-            o.EndObject();
-        }
-
-        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source arg3, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source arg4, scoped in Crm.Client.Models.JsonString.Source arg5, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> arg6, scoped in Crm.Client.Models.Installation.StateEntity.Source arg7, scoped in Crm.Client.Models.JsonString.Source arg8, ref ComplexValueBuilder o)
-#if NET9_0_OR_GREATER
-            where TContext : allows ref struct
-#endif
-        {
-            o.StartObject();
-            Create(context, ref o, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
-            o.EndObject();
-        }
-    }
-
     /// <summary>
     /// Build an instance of the value.
     /// </summary>
     /// <param name="buildValue">The callback that builds the value.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(
-        scoped in Builder.Build buildValue, int initialCapacity = 1)
+    public static Crm.Client.Models.InstallationPending.Source Build(
+        scoped in Crm.Client.Models.InstallationPending.Builder.Build buildValue, int initialCapacity = 1)
     {
-        return new Source(buildValue);
+        return new Crm.Client.Models.InstallationPending.Source(buildValue);
     }
 
     /// <summary>
@@ -1264,52 +988,42 @@ public readonly partial struct Installation
     /// <param name="buildValue">The callback that builds the value.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(
-        scoped in TContext context, scoped in Builder.Build<TContext> buildValue, int initialCapacity = 1)
+    public static Crm.Client.Models.InstallationPending.Source<TContext> Build<TContext>(
+        scoped in TContext context, scoped in Crm.Client.Models.InstallationPending.Builder.Build<TContext> buildValue, int initialCapacity = 1)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
     {
-        return new Source<TContext>(context, buildValue);
+        return new Crm.Client.Models.InstallationPending.Source<TContext>(context, buildValue);
     }
 
     /// <summary>
-    /// Build an instance of the value directly from its property values.
+    /// Build an instance of the value.
     /// </summary>
-    /// <param name="grantedScopes">The value of the <c>"grantedScopes"</c> property.</param>
-    /// <param name="id">The value of the <c>"id"</c> property.</param>
-    /// <param name="lastHealthAt">The value of the <c>"lastHealthAt"</c> property.</param>
-    /// <param name="manifestHash">The value of the <c>"manifestHash"</c> property.</param>
-    /// <param name="moduleId">The value of the <c>"moduleId"</c> property.</param>
-    /// <param name="requestedScopes">The value of the <c>"requestedScopes"</c> property.</param>
-    /// <param name="state">The value of the <c>"state"</c> property.</param>
-    /// <param name="version">The value of the <c>"version"</c> property.</param>
+    /// <param name="buildValue">The callback that builds the value.</param>
+    /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source grantedScopes, scoped in Crm.Client.Models.JsonUuid.Source id, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, scoped in Crm.Client.Models.JsonString.Source moduleId, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source requestedScopes, scoped in Crm.Client.Models.Installation.StateEntity.Source state, scoped in Crm.Client.Models.JsonString.Source version)
+    public static Crm.Client.Models.InstallationVerified.Source Build(
+        scoped in Crm.Client.Models.InstallationVerified.Builder.Build buildValue, int initialCapacity = 1)
     {
-        return new Source(grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
+        return new Crm.Client.Models.InstallationVerified.Source(buildValue);
     }
 
     /// <summary>
-    /// Build an instance of the value directly from its property values.
+    /// Build an instance of the value.
     /// </summary>
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
     /// <param name="context">The context to pass to the builder.</param>
-    /// <param name="grantedScopes">The value of the <c>"grantedScopes"</c> property.</param>
-    /// <param name="id">The value of the <c>"id"</c> property.</param>
-    /// <param name="lastHealthAt">The value of the <c>"lastHealthAt"</c> property.</param>
-    /// <param name="manifestHash">The value of the <c>"manifestHash"</c> property.</param>
-    /// <param name="moduleId">The value of the <c>"moduleId"</c> property.</param>
-    /// <param name="requestedScopes">The value of the <c>"requestedScopes"</c> property.</param>
-    /// <param name="state">The value of the <c>"state"</c> property.</param>
-    /// <param name="version">The value of the <c>"version"</c> property.</param>
+    /// <param name="buildValue">The callback that builds the value.</param>
+    /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> grantedScopes, scoped in Crm.Client.Models.JsonUuid.Source id, scoped in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, scoped in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, scoped in Crm.Client.Models.JsonString.Source moduleId, scoped in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> requestedScopes, scoped in Crm.Client.Models.Installation.StateEntity.Source state, scoped in Crm.Client.Models.JsonString.Source version)
+    public static Crm.Client.Models.InstallationVerified.Source<TContext> Build<TContext>(
+        scoped in TContext context, scoped in Crm.Client.Models.InstallationVerified.Builder.Build<TContext> buildValue, int initialCapacity = 1)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
     {
-        return new Source<TContext>(context, grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
+        return new Crm.Client.Models.InstallationVerified.Source<TContext>(context, buildValue);
     }
 
     /// <summary>
@@ -1355,6 +1069,24 @@ public readonly partial struct Installation
     }
 
     /// <summary>
+    /// Creates an empty mutable document builder.
+    /// </summary>
+    /// <param name="workspace">The JSON workspace.</param>
+    /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>An empty mutable document builder.</returns>
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(
+        JsonWorkspace workspace, int initialCapacity = 30, int initialValueBufferSize = 8192)
+    {
+        JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1, initialValueBufferSize);
+        ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
+        cvb.StartObject();
+        cvb.EndObject();
+        ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
+        return documentBuilder;
+    }
+
+    /// <summary>
     /// Creates and initializes a mutable document from a value.
     /// </summary>
     /// <param name="workspace">The JSON workspace.</param>
@@ -1363,12 +1095,12 @@ public readonly partial struct Installation
     /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
     /// <returns>An instance of a mutable document initialized with the given value.</returns>
     public static JsonDocumentBuilder<Mutable> CreateBuilder(
-        JsonWorkspace workspace, scoped in Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
+        JsonWorkspace workspace, scoped in Crm.Client.Models.InstallationPending.Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
     {
         // Create the document builder without a MetadataDb
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1, initialValueBufferSize);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-        var source = new Source(value);
+        var source = new Crm.Client.Models.InstallationPending.Source(value);
         source.AddAsItem(ref cvb);
         Debug.Assert(cvb.MemberCount == 1);
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1386,7 +1118,7 @@ public readonly partial struct Installation
     /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
     /// <returns>An instance of a mutable document initialized with the given value.</returns>
     public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(
-        JsonWorkspace workspace, scoped in TContext context, scoped in Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
+        JsonWorkspace workspace, scoped in TContext context, scoped in Crm.Client.Models.InstallationPending.Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1394,7 +1126,7 @@ public readonly partial struct Installation
         // Create the document builder without a MetadataDb
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1, initialValueBufferSize);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-        var source = new Source<TContext>(context, value);
+        var source = new Crm.Client.Models.InstallationPending.Source<TContext>(context, value);
         source.AddAsItem(ref cvb);
         Debug.Assert(cvb.MemberCount == 1);
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1402,60 +1134,48 @@ public readonly partial struct Installation
     }
 
     /// <summary>
-    /// Creates and initializes a mutable document from the given property values.
+    /// Creates and initializes a mutable document from a value.
     /// </summary>
     /// <param name="workspace">The JSON workspace.</param>
-    /// <param name="grantedScopes">The value of the property.</param>
-    /// <param name="id">The value of the property.</param>
-    /// <param name="lastHealthAt">The value of the property.</param>
-    /// <param name="manifestHash">The value of the property.</param>
-    /// <param name="moduleId">The value of the property.</param>
-    /// <param name="requestedScopes">The value of the property.</param>
-    /// <param name="state">The value of the property.</param>
-    /// <param name="version">The value of the property.</param>
+    /// <param name="value">The value with which to initialize the builder.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
-    /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.JsonUuid.Source id, in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.JsonString.Source moduleId, in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source requestedScopes, in Crm.Client.Models.Installation.StateEntity.Source state, in Crm.Client.Models.JsonString.Source version, int initialCapacity = 30)
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>An instance of a mutable document initialized with the given value.</returns>
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(
+        JsonWorkspace workspace, scoped in Crm.Client.Models.InstallationVerified.Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
     {
-        JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
+        // Create the document builder without a MetadataDb
+        JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1, initialValueBufferSize);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-        cvb.StartObject();
-        Builder ovb = new(cvb);
-        ovb.Create(grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-        cvb = ovb._builder;
-        cvb.EndObject();
+        var source = new Crm.Client.Models.InstallationVerified.Source(value);
+        source.AddAsItem(ref cvb);
+        Debug.Assert(cvb.MemberCount == 1);
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
         return documentBuilder;
     }
 
     /// <summary>
-    /// Creates and initializes a mutable document from the given property values.
+    /// Creates and initializes a mutable document from a value.
     /// </summary>
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
     /// <param name="workspace">The JSON workspace.</param>
-    /// <param name="context">The value of the property.</param>
-    /// <param name="grantedScopes">The value of the property.</param>
-    /// <param name="id">The value of the property.</param>
-    /// <param name="lastHealthAt">The value of the property.</param>
-    /// <param name="manifestHash">The value of the property.</param>
-    /// <param name="moduleId">The value of the property.</param>
-    /// <param name="requestedScopes">The value of the property.</param>
-    /// <param name="state">The value of the property.</param>
-    /// <param name="version">The value of the property.</param>
+    /// <param name="context">The context to pass to the builder.</param>
+    /// <param name="value">The value with which to initialize the builder.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
-    /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.JsonUuid.Source id, in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.JsonString.Source moduleId, in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> requestedScopes, in Crm.Client.Models.Installation.StateEntity.Source state, in Crm.Client.Models.JsonString.Source version, int initialCapacity = 30)
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>An instance of a mutable document initialized with the given value.</returns>
+    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(
+        JsonWorkspace workspace, scoped in TContext context, scoped in Crm.Client.Models.InstallationVerified.Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
     {
-        JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
+        // Create the document builder without a MetadataDb
+        JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1, initialValueBufferSize);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-        cvb.StartObject();
-        Builder ovb = new(cvb);
-        ovb.Create(context, grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-        cvb = ovb._builder;
-        cvb.EndObject();
+        var source = new Crm.Client.Models.InstallationVerified.Source<TContext>(context, value);
+        source.AddAsItem(ref cvb);
+        Debug.Assert(cvb.MemberCount == 1);
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
         return documentBuilder;
     }
@@ -1491,6 +1211,30 @@ public readonly partial struct Installation
     }
 
     /// <summary>
+    /// Creates an empty <see cref="ParsedJsonDocument{T}"/>.
+    /// </summary>
+    /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>An empty <see cref="ParsedJsonDocument{T}"/>. The caller must dispose it.</returns>
+    public static ParsedJsonDocument<Installation> Create(
+        int initialCapacity = 30, int initialValueBufferSize = 8192)
+    {
+        ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
+        try
+        {
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
+            cvb.StartObject();
+            cvb.EndObject();
+            ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
+            return documentBuilder.ToParsedJsonDocument<Installation>();
+        }
+        finally
+        {
+            documentBuilder.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Creates a new <see cref="ParsedJsonDocument{T}"/> from a value.
     /// </summary>
     /// <param name="value">The value with which to initialize the document.</param>
@@ -1498,13 +1242,13 @@ public readonly partial struct Installation
     /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
     public static ParsedJsonDocument<Installation> Create(
-        scoped in Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
+        scoped in Crm.Client.Models.InstallationPending.Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
         try
         {
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-            var source = new Source(value);
+            var source = new Crm.Client.Models.InstallationPending.Source(value);
             source.AddAsItem(ref cvb);
             Debug.Assert(cvb.MemberCount == 1);
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1526,7 +1270,7 @@ public readonly partial struct Installation
     /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
     public static ParsedJsonDocument<Installation> Create<TContext>(
-        scoped in TContext context, scoped in Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
+        scoped in TContext context, scoped in Crm.Client.Models.InstallationPending.Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1535,7 +1279,7 @@ public readonly partial struct Installation
         try
         {
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-            var source = new Source<TContext>(context, value);
+            var source = new Crm.Client.Models.InstallationPending.Source<TContext>(context, value);
             source.AddAsItem(ref cvb);
             Debug.Assert(cvb.MemberCount == 1);
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1548,29 +1292,22 @@ public readonly partial struct Installation
     }
 
     /// <summary>
-    /// Creates a new <see cref="ParsedJsonDocument{T}"/> from the given property values.
+    /// Creates a new <see cref="ParsedJsonDocument{T}"/> from a value.
     /// </summary>
-    /// <param name="grantedScopes">The value of the property.</param>
-    /// <param name="id">The value of the property.</param>
-    /// <param name="lastHealthAt">The value of the property.</param>
-    /// <param name="manifestHash">The value of the property.</param>
-    /// <param name="moduleId">The value of the property.</param>
-    /// <param name="requestedScopes">The value of the property.</param>
-    /// <param name="state">The value of the property.</param>
-    /// <param name="version">The value of the property.</param>
+    /// <param name="value">The value with which to initialize the document.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
-    /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<Installation> Create(in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.JsonUuid.Source id, in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.JsonString.Source moduleId, in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source requestedScopes, in Crm.Client.Models.Installation.StateEntity.Source state, in Crm.Client.Models.JsonString.Source version, int initialCapacity = 30)
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
+    public static ParsedJsonDocument<Installation> Create(
+        scoped in Crm.Client.Models.InstallationVerified.Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
     {
-        ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
+        ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
         try
         {
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-            cvb.StartObject();
-            Builder ovb = new(cvb);
-            ovb.Create(grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-            cvb = ovb._builder;
-            cvb.EndObject();
+            var source = new Crm.Client.Models.InstallationVerified.Source(value);
+            source.AddAsItem(ref cvb);
+            Debug.Assert(cvb.MemberCount == 1);
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
             return documentBuilder.ToParsedJsonDocument<Installation>();
         }
@@ -1581,34 +1318,27 @@ public readonly partial struct Installation
     }
 
     /// <summary>
-    /// Creates a new <see cref="ParsedJsonDocument{T}"/> from the given property values.
+    /// Creates a new <see cref="ParsedJsonDocument{T}"/> from a value.
     /// </summary>
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
-    /// <param name="context">The value of the property.</param>
-    /// <param name="grantedScopes">The value of the property.</param>
-    /// <param name="id">The value of the property.</param>
-    /// <param name="lastHealthAt">The value of the property.</param>
-    /// <param name="manifestHash">The value of the property.</param>
-    /// <param name="moduleId">The value of the property.</param>
-    /// <param name="requestedScopes">The value of the property.</param>
-    /// <param name="state">The value of the property.</param>
-    /// <param name="version">The value of the property.</param>
+    /// <param name="context">The context to pass to the builder.</param>
+    /// <param name="value">The value with which to initialize the document.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
-    /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<Installation> Create<TContext>(in TContext context, in Crm.Client.Models.Installation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.JsonUuid.Source id, in Crm.Client.Models.Installation.LastHealthAtEntity.Source lastHealthAt, in Crm.Client.Models.Installation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.JsonString.Source moduleId, in Crm.Client.Models.Installation.RequestedScopesEntityArray.Source<TContext> requestedScopes, in Crm.Client.Models.Installation.StateEntity.Source state, in Crm.Client.Models.JsonString.Source version, int initialCapacity = 30)
+    /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
+    /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
+    public static ParsedJsonDocument<Installation> Create<TContext>(
+        scoped in TContext context, scoped in Crm.Client.Models.InstallationVerified.Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
     {
-        ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
+        ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
         try
         {
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
-            cvb.StartObject();
-            Builder ovb = new(cvb);
-            ovb.Create(context, grantedScopes, id, lastHealthAt, manifestHash, moduleId, requestedScopes, state, version);
-            cvb = ovb._builder;
-            cvb.EndObject();
+            var source = new Crm.Client.Models.InstallationVerified.Source<TContext>(context, value);
+            source.AddAsItem(ref cvb);
+            Debug.Assert(cvb.MemberCount == 1);
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
             return documentBuilder.ToParsedJsonDocument<Installation>();
         }

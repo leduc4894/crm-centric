@@ -21,6 +21,8 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
 {
     private IAsyncDisposable? owner;
     private IDisposable? parsedDocument;
+    private IResponseHeaders? responseHeaders;
+    private JsonWorkspace workspace;
 
     /// <inheritdoc/>
     public int StatusCode { get; private set; }
@@ -31,7 +33,7 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// <summary>
     /// Gets the 202 response body.
     /// </summary>
-    public Crm.Client.Models.Installation AcceptedBody { get; private set; }
+    public Crm.Client.Models.InstallationReceipt AcceptedBody { get; private set; }
 
     /// <summary>
     /// Gets the 400 response body.
@@ -83,6 +85,40 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// </summary>
     public Crm.Client.Models.Problem DefaultBody { get; private set; }
 
+    /// <summary>
+    /// Gets the value of the <c>Location</c> response header,
+    /// or <see langword="null"/> if the header was not present.
+    /// </summary>
+    private Crm.Client.Models.JsonUriReference locationHeaderValue;
+    private bool locationHeaderParsed;
+
+    /// <summary>
+    /// Gets the parsed value of the <c>Location</c> response header,
+    /// or <see langword="default"/> (undefined) if not present.
+    /// Use <c>IsUndefined()</c> to check for absence.
+    /// </summary>
+    public Crm.Client.Models.JsonUriReference LocationHeader
+    {
+        get
+        {
+            if (this.locationHeaderParsed)
+            {
+                return this.locationHeaderValue;
+            }
+
+            this.locationHeaderParsed = true;
+
+            if (this.responseHeaders is not null
+                && this.responseHeaders.TryGetValue("Location", out string? rawValue)
+                && rawValue is not null)
+            {
+                this.locationHeaderValue = Corvus.Text.Json.OpenApi.HeaderValueParser.ParseString<Crm.Client.Models.JsonUriReference>(rawValue, this.workspace);
+            }
+
+            return this.locationHeaderValue;
+        }
+    }
+
     /// <inheritdoc/>
     public static async ValueTask<InstallModuleResponse> CreateAsync(
         int statusCode,
@@ -97,9 +133,12 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
         response.StatusCode = statusCode;
         response.owner = owner;
 
+        response.responseHeaders = responseHeaders;
+        response.workspace = JsonWorkspace.CreateUnrented();
+
         if (statusCode == 202)
         {
-            var acceptedDoc = await ParsedJsonDocument<Crm.Client.Models.Installation>.ParseAsync(contentStream, default, cancellationToken).ConfigureAwait(false);
+            var acceptedDoc = await ParsedJsonDocument<Crm.Client.Models.InstallationReceipt>.ParseAsync(contentStream, default, cancellationToken).ConfigureAwait(false);
             response.parsedDocument = acceptedDoc;
             response.AcceptedBody = acceptedDoc.RootElement;
             return response;
@@ -188,7 +227,7 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// </summary>
     /// <param name="result">The typed response body if the status matches.</param>
     /// <returns><see langword="true"/> if the status code is 202.</returns>
-    public bool TryGetAccepted(out Crm.Client.Models.Installation result)
+    public bool TryGetAccepted(out Crm.Client.Models.InstallationReceipt result)
     {
         if (this.StatusCode == 202)
         {
@@ -388,7 +427,7 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// <param name="matchDefault">Handler for a default response.</param>
     /// <returns>The result of calling the matched handler.</returns>
     public TResult MatchResult<TResult>(
-        ResponseMatcher<Crm.Client.Models.Installation, TResult> matchAccepted,
+        ResponseMatcher<Crm.Client.Models.InstallationReceipt, TResult> matchAccepted,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchBadRequest,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchUnauthorized,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchForbidden,
@@ -474,7 +513,7 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// <returns>The result of calling the matched handler.</returns>
     public TResult MatchResult<TContext, TResult>(
         in TContext context,
-        ResponseMatcher<Crm.Client.Models.Installation, TContext, TResult> matchAccepted,
+        ResponseMatcher<Crm.Client.Models.InstallationReceipt, TContext, TResult> matchAccepted,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchBadRequest,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchUnauthorized,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchForbidden,
@@ -723,6 +762,7 @@ public struct InstallModuleResponse : IApiResponse<InstallModuleResponse>
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
+        this.workspace.Dispose();
         this.parsedDocument?.Dispose();
         if (this.owner is not null)
         {

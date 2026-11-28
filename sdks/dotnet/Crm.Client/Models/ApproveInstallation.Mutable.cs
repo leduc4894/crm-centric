@@ -115,6 +115,30 @@ public readonly partial struct ApproveInstallation
         }
 
         /// <summary>
+        /// Gets the <c>approvedOrigins</c> property.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
+        /// </para>
+        /// <para>
+        /// Canonical HTTPS origins; see ADR-023 for semantic URI and address checks.
+        /// </para>
+        /// </remarks>
+        public Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Mutable ApprovedOrigins
+        {
+            get
+            {
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ApprovedOriginsUtf8, out Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Mutable value))
+                {
+                    return value;
+                }
+
+                return default;
+            }
+        }
+
+        /// <summary>
         /// Gets the <c>grantedScopes</c> property.
         /// </summary>
         /// <remarks>
@@ -156,6 +180,27 @@ public readonly partial struct ApproveInstallation
             }
         }
 
+        /// <summary>
+        /// Gets the <c>schemaHashes</c> property.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
+        /// </para>
+        /// </remarks>
+        public Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Mutable SchemaHashes
+        {
+            get
+            {
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SchemaHashesUtf8, out Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Mutable value))
+                {
+                    return value;
+                }
+
+                return default;
+            }
+        }
+
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.GetPropertyCount()"/>
         public int GetPropertyCount()
         {
@@ -176,6 +221,71 @@ public readonly partial struct ApproveInstallation
             where T : struct, IJsonElement
         {
             return JsonElementHelpers.DeepEquals(this, other);
+        }
+
+        /// <summary>
+        /// Set the <c>approvedOrigins</c> property.
+        /// </summary>
+        /// <param name="value">The value of the property to add.</param>
+        public void SetApprovedOrigins(scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source value)
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("approvedOrigins");
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ApprovedOriginsUtf8, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ApprovedOrigins, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <summary>
+        /// Set the <c>approvedOrigins</c> property.
+        /// </summary>
+        /// <param name="value">The value of the property to add.</param>
+        public void SetApprovedOrigins<TContext>(in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> value)
+#if NET9_0_OR_GREATER
+            where TContext : allows ref struct
+#endif
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("approvedOrigins");
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ApprovedOriginsUtf8, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ApprovedOrigins, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
         }
 
         /// <summary>
@@ -267,6 +377,71 @@ public readonly partial struct ApproveInstallation
             {
                 // We are going to insert the new value
                 value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <summary>
+        /// Set the <c>schemaHashes</c> property.
+        /// </summary>
+        /// <param name="value">The value of the property to add.</param>
+        public void SetSchemaHashes(scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source value)
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("schemaHashes");
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SchemaHashesUtf8, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.SchemaHashes, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <summary>
+        /// Set the <c>schemaHashes</c> property.
+        /// </summary>
+        /// <param name="value">The value of the property to add.</param>
+        public void SetSchemaHashes<TContext>(in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> value)
+#if NET9_0_OR_GREATER
+            where TContext : allows ref struct
+#endif
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                CodeGenThrowHelper.ThrowInvalidOperationException_SetRequiredPropertyToUndefined("schemaHashes");
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SchemaHashesUtf8, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.SchemaHashes, ref cvb);
                 int endIndex = _idx + _parent.GetDbSize(_idx, false);
                 _parent.InsertAndDispose(_idx, endIndex, ref cvb);
             }
@@ -421,8 +596,10 @@ public readonly partial struct ApproveInstallation
         private readonly Kind _kind;
         private readonly JsonElement _jsonElement;
         private readonly Builder.Build? _objectBuilder;
-        private readonly Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source _createArg1;
-        private readonly Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source _createArg2;
+        private readonly Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source _createArg1;
+        private readonly Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source _createArg2;
+        private readonly Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source _createArg3;
+        private readonly Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source _createArg4;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -435,10 +612,12 @@ public readonly partial struct ApproveInstallation
 
         internal Source(Crm.Client.Models.ApproveInstallation.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source arg1, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg2)
+        internal Source(scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source arg1, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source arg2, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg3, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source arg4)
         {
             _createArg1 = arg1;
             _createArg2 = arg2;
+            _createArg3 = arg3;
+            _createArg4 = arg4;
             _kind = Kind.Create;
         }
 
@@ -459,7 +638,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(utf8Name, escapeName, nameRequiresUnescaping);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -484,7 +663,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartPrebakedProperty(prebakedPropertyName);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -509,7 +688,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -534,7 +713,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -559,7 +738,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartItem();
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndItem(handle);
                         break;
                     }
@@ -587,8 +766,10 @@ public readonly partial struct ApproveInstallation
         TContext _context;
         Source _source;
         private readonly Builder.Build<TContext>? _objectBuilder;
-        private readonly Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> _createArg1;
-        private readonly Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source _createArg2;
+        private readonly Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> _createArg1;
+        private readonly Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> _createArg2;
+        private readonly Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source _createArg3;
+        private readonly Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> _createArg4;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -599,11 +780,13 @@ public readonly partial struct ApproveInstallation
 
         internal Source(scoped in TContext context, Crm.Client.Models.ApproveInstallation.Builder.Build<TContext> value) {_context = context; _objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg2)
+        internal Source(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> arg2, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg3, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> arg4)
         {
             _context = context;
             _createArg1 = arg1;
             _createArg2 = arg2;
+            _createArg3 = arg3;
+            _createArg4 = arg4;
             _kind = Kind.Create;
         }
 
@@ -622,7 +805,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(utf8Name, escapeName, nameRequiresUnescaping);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -647,7 +830,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartPrebakedProperty(prebakedPropertyName);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -672,7 +855,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -697,7 +880,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -722,7 +905,7 @@ public readonly partial struct ApproveInstallation
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartItem();
-                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_context, _createArg1, _createArg2, _createArg3, _createArg4, ref valueBuilder);
                         valueBuilder.EndItem(handle);
                         break;
                     }
@@ -753,32 +936,44 @@ public readonly partial struct ApproveInstallation
 
         internal static void Create(
             ref ComplexValueBuilder builder,
+            in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source approvedOrigins,
             in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes,
-            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash,
+            in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source schemaHashes)
         {
+            approvedOrigins.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ApprovedOrigins, ref builder);
             grantedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref builder);
             manifestHash.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref builder);
+            schemaHashes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.SchemaHashes, ref builder);
         }
 
         /// <summary>
         /// Creates an instance of a <see cref="ApproveInstallation"/>.
         /// </summary>
-        public void Create(in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+        public void Create(
+            in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source approvedOrigins,
+            in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes,
+            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash,
+            in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source schemaHashes)
         {
-            Create(ref _builder, grantedScopes, manifestHash);
+            Create(ref _builder, approvedOrigins, grantedScopes, manifestHash, schemaHashes);
         }
 
         internal static void Create<TContext>(
             in TContext context,
             ref ComplexValueBuilder builder,
+            in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> approvedOrigins,
             in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes,
-            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash,
+            in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> schemaHashes)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
         {
+            approvedOrigins.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ApprovedOrigins, ref builder);
             grantedScopes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.GrantedScopes, ref builder);
             manifestHash.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ManifestHash, ref builder);
+            schemaHashes.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.SchemaHashes, ref builder);
         }
 
         /// <summary>
@@ -786,13 +981,15 @@ public readonly partial struct ApproveInstallation
         /// </summary>
         public void Create<TContext>(
             in TContext context,
+            in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> approvedOrigins,
             in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes,
-            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+            in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash,
+            in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> schemaHashes)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
         {
-            Create(context, ref _builder, grantedScopes, manifestHash);
+            Create(context, ref _builder, approvedOrigins, grantedScopes, manifestHash, schemaHashes);
         }
 
         internal static void BuildValue(Build value, ref ComplexValueBuilder o)
@@ -818,20 +1015,20 @@ public readonly partial struct ApproveInstallation
             o.EndObject();
         }
 
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source arg1, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg2, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue(scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source arg1, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source arg2, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg3, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source arg4, ref ComplexValueBuilder o)
         {
             o.StartObject();
-            Create(ref o, arg1, arg2);
+            Create(ref o, arg1, arg2, arg3, arg4);
             o.EndObject();
         }
 
-        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg2, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> arg1, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> arg2, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source arg3, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> arg4, ref ComplexValueBuilder o)
 #if NET9_0_OR_GREATER
             where TContext : allows ref struct
 #endif
         {
             o.StartObject();
-            Create(context, ref o, arg1, arg2);
+            Create(context, ref o, arg1, arg2, arg3, arg4);
             o.EndObject();
         }
     }
@@ -868,12 +1065,14 @@ public readonly partial struct ApproveInstallation
     /// <summary>
     /// Build an instance of the value directly from its property values.
     /// </summary>
+    /// <param name="approvedOrigins">The value of the <c>"approvedOrigins"</c> property.</param>
     /// <param name="grantedScopes">The value of the <c>"grantedScopes"</c> property.</param>
     /// <param name="manifestHash">The value of the <c>"manifestHash"</c> property.</param>
+    /// <param name="schemaHashes">The value of the <c>"schemaHashes"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+    public static Source Build(scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source approvedOrigins, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source schemaHashes)
     {
-        return new Source(grantedScopes, manifestHash);
+        return new Source(approvedOrigins, grantedScopes, manifestHash, schemaHashes);
     }
 
     /// <summary>
@@ -881,15 +1080,17 @@ public readonly partial struct ApproveInstallation
     /// </summary>
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
     /// <param name="context">The context to pass to the builder.</param>
+    /// <param name="approvedOrigins">The value of the <c>"approvedOrigins"</c> property.</param>
     /// <param name="grantedScopes">The value of the <c>"grantedScopes"</c> property.</param>
     /// <param name="manifestHash">The value of the <c>"manifestHash"</c> property.</param>
+    /// <param name="schemaHashes">The value of the <c>"schemaHashes"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash)
+    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> approvedOrigins, scoped in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, scoped in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, scoped in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> schemaHashes)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
     {
-        return new Source<TContext>(context, grantedScopes, manifestHash);
+        return new Source<TContext>(context, approvedOrigins, grantedScopes, manifestHash, schemaHashes);
     }
 
     /// <summary>
@@ -985,17 +1186,19 @@ public readonly partial struct ApproveInstallation
     /// Creates and initializes a mutable document from the given property values.
     /// </summary>
     /// <param name="workspace">The JSON workspace.</param>
+    /// <param name="approvedOrigins">The value of the property.</param>
     /// <param name="grantedScopes">The value of the property.</param>
     /// <param name="manifestHash">The value of the property.</param>
+    /// <param name="schemaHashes">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source approvedOrigins, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source schemaHashes, int initialCapacity = 30)
     {
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
         cvb.StartObject();
         Builder ovb = new(cvb);
-        ovb.Create(grantedScopes, manifestHash);
+        ovb.Create(approvedOrigins, grantedScopes, manifestHash, schemaHashes);
         cvb = ovb._builder;
         cvb.EndObject();
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1008,11 +1211,13 @@ public readonly partial struct ApproveInstallation
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
     /// <param name="workspace">The JSON workspace.</param>
     /// <param name="context">The value of the property.</param>
+    /// <param name="approvedOrigins">The value of the property.</param>
     /// <param name="grantedScopes">The value of the property.</param>
     /// <param name="manifestHash">The value of the property.</param>
+    /// <param name="schemaHashes">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> approvedOrigins, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> schemaHashes, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1021,7 +1226,7 @@ public readonly partial struct ApproveInstallation
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
         cvb.StartObject();
         Builder ovb = new(cvb);
-        ovb.Create(context, grantedScopes, manifestHash);
+        ovb.Create(context, approvedOrigins, grantedScopes, manifestHash, schemaHashes);
         cvb = ovb._builder;
         cvb.EndObject();
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1118,11 +1323,13 @@ public readonly partial struct ApproveInstallation
     /// <summary>
     /// Creates a new <see cref="ParsedJsonDocument{T}"/> from the given property values.
     /// </summary>
+    /// <param name="approvedOrigins">The value of the property.</param>
     /// <param name="grantedScopes">The value of the property.</param>
     /// <param name="manifestHash">The value of the property.</param>
+    /// <param name="schemaHashes">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<ApproveInstallation> Create(in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, int initialCapacity = 30)
+    public static ParsedJsonDocument<ApproveInstallation> Create(in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source approvedOrigins, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source schemaHashes, int initialCapacity = 30)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
         try
@@ -1130,7 +1337,7 @@ public readonly partial struct ApproveInstallation
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
             cvb.StartObject();
             Builder ovb = new(cvb);
-            ovb.Create(grantedScopes, manifestHash);
+            ovb.Create(approvedOrigins, grantedScopes, manifestHash, schemaHashes);
             cvb = ovb._builder;
             cvb.EndObject();
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1147,11 +1354,13 @@ public readonly partial struct ApproveInstallation
     /// </summary>
     /// <typeparam name="TContext">The type of the context to pass to the builder.</typeparam>
     /// <param name="context">The value of the property.</param>
+    /// <param name="approvedOrigins">The value of the property.</param>
     /// <param name="grantedScopes">The value of the property.</param>
     /// <param name="manifestHash">The value of the property.</param>
+    /// <param name="schemaHashes">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<ApproveInstallation> Create<TContext>(in TContext context, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, int initialCapacity = 30)
+    public static ParsedJsonDocument<ApproveInstallation> Create<TContext>(in TContext context, in Crm.Client.Models.ApproveInstallation.ApprovedOriginsEntityArray.Source<TContext> approvedOrigins, in Crm.Client.Models.ApproveInstallation.GrantedScopesEntityArray.Source<TContext> grantedScopes, in Crm.Client.Models.ApproveInstallation.ManifestHashEntity.Source manifestHash, in Crm.Client.Models.ApproveInstallation.SchemaHashesEntityArray.Source<TContext> schemaHashes, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1162,7 +1371,7 @@ public readonly partial struct ApproveInstallation
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
             cvb.StartObject();
             Builder ovb = new(cvb);
-            ovb.Create(context, grantedScopes, manifestHash);
+            ovb.Create(context, approvedOrigins, grantedScopes, manifestHash, schemaHashes);
             cvb = ovb._builder;
             cvb.EndObject();
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);

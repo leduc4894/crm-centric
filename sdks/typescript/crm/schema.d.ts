@@ -407,6 +407,23 @@ export interface paths {
         patch: operations["changeInstallationState"];
         trace?: never;
     };
+    "/api/v1/integrations/installations/{id}/egress-consents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Approve schema origins for this verified manifest and revision before cross-origin fetch. Approval does not grant scopes or activate credentials. */
+        post: operations["consentInstallationEgress"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/installations/{id}/approvals": {
         parameters: {
             query?: never;
@@ -421,6 +438,23 @@ export interface paths {
          * @description Bind approval to immutable manifest hash and scopes; reject stale snapshot or unrequested scopes.
          */
         post: operations["approveInstallation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/authorization-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Receiver authenticates with mutually authenticated TLS and supplies the original access token for independent validation. A receiver must bind checkId, actionRunId and the hash of the exact request bytes to its own subsequent effect. Unknown identity, inactive binding, unavailable trust or ambiguous mapping deny access; no token or request body may be logged. Runtime receiver enforcement is required. */
+        post: operations["checkInstallationAuthorization"];
         delete?: never;
         options?: never;
         head?: never;
@@ -859,22 +893,104 @@ export interface components {
             /** Format: uri */
             manifestUrl: string;
         };
-        Installation: {
+        /** @description Only the authenticated receiver supplies a fresh check ID and exact request hash; body fields cannot assert a tenant or installation. */
+        InstallationAuthorizationCheck: {
+            /** Format: uuid */
+            checkId: string;
+            /** Format: uuid */
+            actionRunId: string;
+            /** @description Signed snapshot action descriptor identifier; the authenticated receiver must match it to the actual endpoint and request, and the gate checks current grants. */
+            actionId: string;
+            /**
+             * Format: uri
+             * @description Receiver's actual endpoint, checked against the pinned descriptor; it is not an authorization assertion by itself.
+             */
+            actionEndpoint: string;
+            requestHash: string;
+            token: string;
+        };
+        InstallationAuthorizationDecision: {
+            /** Format: uuid */
+            checkId: string;
+            /** @enum {string} */
+            decision: "allow" | "deny";
+            expiresAt: number;
+            /** @constant */
+            reason?: "INTEGRATION_AUTH_DENIED";
+            /** Format: uuid */
+            correlationId?: string;
+        } & unknown;
+        /** @description Immutable durable acceptance receipt; GET statusUrl for current state. */
+        InstallationReceipt: {
+            /** Format: uuid */
+            installationId: string;
+            /** @constant */
+            status: "accepted";
+            /**
+             * Format: uri-reference
+             * @description Must contain the same installationId; follows tenant authorization on GET.
+             */
+            statusUrl: string;
+            /** Format: uuid */
+            correlationId: string;
+        };
+        Installation: components["schemas"]["InstallationPending"] | components["schemas"]["InstallationVerified"];
+        InstallationPending: {
             /** Format: uuid */
             id: string;
+            /** @enum {string} */
+            phase: "pending_manifest" | "failed" | "uninstalled";
+            revision: number;
+            reason?: string;
+            /** Format: uuid */
+            correlationId?: string;
+            retryable?: boolean;
+        } & unknown;
+        InstallationVerified: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            phase: "awaiting_egress_consent" | "fetching_schemas" | "pending_approval" | "activating" | "active" | "degraded" | "disabled" | "uninstalled" | "failed";
+            revision: number;
             moduleId: string;
             version: string;
             manifestHash: string;
-            /** @enum {string} */
-            state: "discovered" | "validated" | "pending_approval" | "active" | "degraded" | "disabled" | "uninstalled";
             requestedScopes: string[];
-            grantedScopes: string[];
-            /** Format: date-time */
+            requestedSchemaOrigins: string[];
+            /** @description All distinct signed manifest origins for navigation, health, panel, action and schema references; not all grant schema-fetch consent. */
+            requestedOrigins: string[];
+            approvedOrigins?: string[];
+            schemas?: components["schemas"]["InstallationSchemaReference"][];
+            /** @description For verified-manifest tombstones, distinguishes schemas never verified from the retained verified schema snapshot. */
+            schemasVerified?: boolean;
+            /**
+             * Format: date-time
+             * @description Time of the last health result, or null when no health check has completed.
+             */
             lastHealthAt: string | null;
+            grantedScopes?: string[];
+            reason?: string;
+            /** Format: uuid */
+            correlationId?: string;
+            retryable?: boolean;
+        } & (unknown & unknown & unknown & unknown & unknown);
+        InstallationSchemaReference: {
+            /** Format: uri */
+            uri: string;
+            version: string;
+            sha256: string;
+        };
+        InstallationEgressConsent: {
+            manifestHash: string;
+            /** @description Canonical HTTPS origins; see ADR-023 for semantic URI and address checks. */
+            approvedOrigins: string[];
         };
         ApproveInstallation: {
             manifestHash: string;
+            schemaHashes: string[];
             grantedScopes: string[];
+            /** @description Canonical HTTPS origins; see ADR-023 for semantic URI and address checks. */
+            approvedOrigins: string[];
         };
         ChangeInstallation: {
             /** @enum {string} */
@@ -1157,6 +1273,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Canonical UUID; same authenticated tenant and actor with the same URL returns the same acceptance receipt, different URL conflicts. */
+        InstallationIdempotencyKey: string;
         /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
         TenantContext: string;
         Limit: number;
@@ -2299,6 +2417,8 @@ export interface operations {
             header: {
                 /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
                 "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Canonical UUID; same authenticated tenant and actor with the same URL returns the same acceptance receipt, different URL conflicts. */
+                "Idempotency-Key": components["parameters"]["InstallationIdempotencyKey"];
             };
             path?: never;
             cookie?: never;
@@ -2312,10 +2432,11 @@ export interface operations {
             /** @description Durably accepted or idempotently scheduled */
             202: {
                 headers: {
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Installation"];
+                    "application/json": components["schemas"]["InstallationReceipt"];
                 };
             };
             400: components["responses"]["Problem"];
@@ -2449,6 +2570,47 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    consentInstallationEgress: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallationEgressConsent"];
+            };
+        };
+        responses: {
+            /** @description Consent and schema-fetch work durably recorded. */
+            202: {
+                headers: {
+                    /** @description Strong optimistic concurrency token. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Installation"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
     approveInstallation: {
         parameters: {
             query?: never;
@@ -2492,6 +2654,36 @@ export interface operations {
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
+        };
+    };
+    checkInstallationAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallationAuthorizationCheck"];
+            };
+        };
+        responses: {
+            /** @description Short-lived authorization decision; fail closed on timeout or error. */
+            200: {
+                headers: {
+                    /** @description Must be no-store. */
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallationAuthorizationDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     listExternalLinks: {

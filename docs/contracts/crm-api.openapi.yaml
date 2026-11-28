@@ -1408,7 +1408,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Installation'
+                $ref: '#/components/schemas/InstallationReceipt'
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
         '400':
           $ref: '#/components/responses/Problem'
         '401':
@@ -1435,6 +1440,7 @@ paths:
       - integrations.install
       parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/InstallationIdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1589,6 +1595,56 @@ paths:
           type: string
           format: uuid
       - $ref: '#/components/parameters/IfMatch'
+  /api/v1/integrations/installations/{id}/egress-consents:
+    post:
+      operationId: consentInstallationEgress
+      description: Approve schema origins for this verified manifest and revision before cross-origin fetch. Approval does not grant scopes or activate credentials.
+      x-required-scopes:
+      - integrations.install
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstallationEgressConsent'
+      responses:
+        '202':
+          description: Consent and schema-fetch work durably recorded.
+          headers:
+            ETag:
+              description: Strong optimistic concurrency token.
+              schema:
+                type: string
+                pattern: ^"v[1-9][0-9]*"$
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Installation'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '428':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
   /api/v1/integrations/installations/{id}/approvals:
     post:
       operationId: approveInstallation
@@ -1648,6 +1704,44 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ApproveInstallation'
+  /api/v1/integrations/authorization-checks:
+    post:
+      operationId: checkInstallationAuthorization
+      description: >-
+        Receiver authenticates with mutually authenticated TLS and supplies the original
+        access token for independent validation. A receiver must bind checkId, actionRunId
+        and the hash of the exact request bytes to its own subsequent effect. Unknown
+        identity, inactive binding, unavailable trust or ambiguous mapping deny access;
+        no token or request body may be logged. Runtime receiver enforcement is required.
+      security:
+      - integrationReceiverMTLS: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstallationAuthorizationCheck'
+      responses:
+        '200':
+          description: Short-lived authorization decision; fail closed on timeout or error.
+          headers:
+            Cache-Control:
+              description: Must be no-store.
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallationAuthorizationDecision'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
   /api/v1/integrations/external-links:
     get:
       operationId: listExternalLinks
@@ -2447,6 +2541,9 @@ paths:
       - $ref: '#/components/parameters/Cursor'
 components:
   securitySchemes:
+    integrationReceiverMTLS:
+      type: mutualTLS
+      description: Operator-registered receiver service identity, verified against the token binding.
     bearerAuth:
       type: http
       scheme: bearer
@@ -2462,6 +2559,15 @@ components:
       in: header
       name: X-Event-Signature
   parameters:
+    InstallationIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Canonical UUID; same authenticated tenant and actor with the same URL returns the same acceptance receipt, different URL conflicts.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     TenantContext:
       name: X-Tenant-Id
       in: header
@@ -2980,70 +3086,303 @@ components:
           maxLength: 2048
       required:
       - manifestUrl
+    InstallationAuthorizationCheck:
+      type: object
+      additionalProperties: false
+      description: Only the authenticated receiver supplies a fresh check ID and exact request hash; body fields cannot assert a tenant or installation.
+      properties:
+        checkId:
+          type: string
+          format: uuid
+        actionRunId:
+          type: string
+          format: uuid
+        actionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[a-z][a-zA-Z0-9.-]*\.v[1-9][0-9]*$'
+          description: >-
+            Signed snapshot action descriptor identifier; the authenticated receiver must
+            match it to the actual endpoint and request, and the gate checks current grants.
+        actionEndpoint:
+          type: string
+          format: uri
+          pattern: '^https://'
+          maxLength: 2048
+          description: Receiver's actual endpoint, checked against the pinned descriptor; it is not an authorization assertion by itself.
+        requestHash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        token:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          writeOnly: true
+      required: [checkId, actionRunId, actionId, actionEndpoint, requestHash, token]
+    InstallationAuthorizationDecision:
+      type: object
+      additionalProperties: false
+      properties:
+        checkId:
+          type: string
+          format: uuid
+        decision:
+          type: string
+          enum: [allow, deny]
+        expiresAt:
+          type: integer
+          minimum: 1
+        reason:
+          const: INTEGRATION_AUTH_DENIED
+        correlationId:
+          type: string
+          format: uuid
+      required: [checkId, decision, expiresAt]
+      allOf:
+      - if:
+          properties:
+            decision:
+              const: deny
+        then:
+          required: [reason, correlationId]
+        else:
+          not:
+            anyOf:
+            - required: [reason]
+            - required: [correlationId]
+    InstallationReceipt:
+      type: object
+      additionalProperties: false
+      description: Immutable durable acceptance receipt; GET statusUrl for current state.
+      properties:
+        installationId:
+          type: string
+          format: uuid
+        status:
+          const: accepted
+        statusUrl:
+          type: string
+          format: uri-reference
+          pattern: '^/api/v1/integrations/installations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: Must contain the same installationId; follows tenant authorization on GET.
+        correlationId:
+          type: string
+          format: uuid
+      required: [installationId, status, statusUrl, correlationId]
     Installation:
+      oneOf:
+      - $ref: '#/components/schemas/InstallationPending'
+      - $ref: '#/components/schemas/InstallationVerified'
+    InstallationPending:
       type: object
       additionalProperties: false
       properties:
         id:
           type: string
           format: uuid
+        phase:
+          type: string
+          enum: [pending_manifest, failed, uninstalled]
+        revision:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+        correlationId:
+          type: string
+          format: uuid
+        retryable:
+          type: boolean
+      required: [id, phase, revision]
+      allOf:
+      - if:
+          properties:
+            phase:
+              const: failed
+        then:
+          required: [reason, correlationId, retryable]
+        else:
+          not:
+            anyOf:
+            - required: [reason]
+            - required: [correlationId]
+            - required: [retryable]
+    InstallationVerified:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        phase:
+          type: string
+          enum: [awaiting_egress_consent, fetching_schemas, pending_approval, activating, active, degraded, disabled, uninstalled, failed]
+        revision:
+          type: integer
+          minimum: 1
         moduleId:
           type: string
         version:
           type: string
         manifestHash:
           type: string
-          pattern: ^[a-f0-9]{64}$
-        state:
-          type: string
-          enum:
-          - discovered
-          - validated
-          - pending_approval
-          - active
-          - degraded
-          - disabled
-          - uninstalled
+          pattern: '^[a-f0-9]{64}$'
         requestedScopes:
           type: array
+          uniqueItems: true
           items:
             type: string
-            pattern: ^[a-z][a-zA-Z0-9.-]{0,127}$
-        grantedScopes:
+        requestedSchemaOrigins:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uri
+        requestedOrigins:
+          type: array
+          uniqueItems: true
+          description: All distinct signed manifest origins for navigation, health, panel, action and schema references; not all grant schema-fetch consent.
+          items:
+            type: string
+            format: uri
+        approvedOrigins:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uri
+        schemas:
           type: array
           items:
-            type: string
-            pattern: ^[a-z][a-zA-Z0-9.-]{0,127}$
+            $ref: '#/components/schemas/InstallationSchemaReference'
+        schemasVerified:
+          type: boolean
+          description: For verified-manifest tombstones, distinguishes schemas never verified from the retained verified schema snapshot.
         lastHealthAt:
-          type:
-          - string
-          - 'null'
+          type: [string, 'null']
           format: date-time
-      required:
-      - id
-      - moduleId
-      - version
-      - manifestHash
-      - state
-      - requestedScopes
-      - grantedScopes
-      - lastHealthAt
+          description: Time of the last health result, or null when no health check has completed.
+        grantedScopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+        reason:
+          type: string
+        correlationId:
+          type: string
+          format: uuid
+        retryable:
+          type: boolean
+      required: [id, phase, revision, moduleId, version, manifestHash, requestedScopes, requestedSchemaOrigins, requestedOrigins, lastHealthAt]
+      allOf:
+      - if:
+          properties:
+            phase:
+              enum: [awaiting_egress_consent, fetching_schemas]
+        then:
+          not:
+            required: [schemas]
+      - if:
+          properties:
+            phase:
+              enum: [pending_approval, activating, active, degraded, disabled]
+        then:
+          required: [schemas]
+      - if:
+          properties:
+            phase:
+              enum: [active, degraded]
+        then:
+          required: [grantedScopes]
+          properties:
+            lastHealthAt:
+              type: string
+              format: date-time
+      - if:
+          properties:
+            phase:
+              const: uninstalled
+        then:
+          required: [schemasVerified]
+          allOf:
+          - if:
+              properties:
+                schemasVerified:
+                  const: true
+              required: [schemasVerified]
+            then:
+              required: [schemas]
+            else:
+              not:
+                required: [schemas]
+        else:
+          not:
+            required: [schemasVerified]
+      - if:
+          properties:
+            phase:
+              const: failed
+        then:
+          required: [reason, correlationId, retryable]
+    InstallationSchemaReference:
+      type: object
+      additionalProperties: false
+      properties:
+        uri:
+          type: string
+          format: uri
+        version:
+          type: string
+        sha256:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+      required: [uri, version, sha256]
+    InstallationEgressConsent:
+      type: object
+      additionalProperties: false
+      properties:
+        manifestHash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        approvedOrigins:
+          type: array
+          uniqueItems: true
+          description: Canonical HTTPS origins; see ADR-023 for semantic URI and address checks.
+          items:
+            type: string
+            format: uri
+            pattern: '^https://([a-z0-9]([a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(:[0-9]{1,5})?$'
+      required: [manifestHash, approvedOrigins]
     ApproveInstallation:
       type: object
       additionalProperties: false
       properties:
         manifestHash:
           type: string
-          pattern: ^[a-f0-9]{64}$
-        grantedScopes:
+          pattern: '^[a-f0-9]{64}$'
+        schemaHashes:
           type: array
+          uniqueItems: true
           items:
             type: string
-            pattern: ^[a-z][a-zA-Z0-9.-]{0,127}$
+            pattern: '^[a-f0-9]{64}$'
+        grantedScopes:
+          type: array
           uniqueItems: true
-      required:
-      - manifestHash
-      - grantedScopes
+          items:
+            type: string
+            pattern: '^[a-z][a-zA-Z0-9.-]{0,127}$'
+        approvedOrigins:
+          type: array
+          uniqueItems: true
+          description: Canonical HTTPS origins; see ADR-023 for semantic URI and address checks.
+          items:
+            type: string
+            format: uri
+            pattern: '^https://([a-z0-9]([a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(:[0-9]{1,5})?$'
+      required: [manifestHash, schemaHashes, grantedScopes, approvedOrigins]
     ChangeInstallation:
       type: object
       additionalProperties: false
