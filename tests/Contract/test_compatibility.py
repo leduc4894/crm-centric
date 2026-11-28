@@ -187,13 +187,56 @@ class CompatibilityTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertNotEqual(report['reason'], 'CONTRACT_COMPATIBLE')
 
-    def test_added_schema_requires_review_without_fixture_proof(self):
+    def test_valid_new_schema_is_additive_and_checks_continue(self):
+        path = self.repo / 'docs/contracts/extra.schema.json'
+        (self.repo / 'docs/contracts/extra-defs.json').write_text('{"type":"string"}')
+        path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema', '$ref':'extra-defs.json'}))
+        self.assert_reason('CONTRACT_COMPATIBLE')
+
+    def test_new_schema_does_not_hide_security_change_or_breaking_diff(self):
         path = self.repo / 'docs/contracts/extra.schema.json'
         path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema', 'type':'string'}))
-        try:
-            self.assert_reason('SCHEMA_COMPATIBILITY_REVIEW_REQUIRED')
-        finally:
-            path.unlink()
+        value = copy.deepcopy(self.base)
+        value['paths']['/things']['get']['security'] = []
+        self.save(value)
+        self.assert_reason('SECURITY_REVIEW_REQUIRED')
+        value = copy.deepcopy(self.base)
+        del value['paths']['/things']['get']
+        self.save(value)
+        self.assert_reason('CONTRACT_BREAKING')
+
+    def test_new_schema_pointer_profile_rejects_unsupported_scopes(self):
+        from scripts.contracts.compatibility import validate_new_schema_pointers
+        path = self.repo / 'docs/contracts/pointer.schema.json'
+        valid = {'$schema':'https://json-schema.org/draft/2020-12/schema',
+                 '$defs': {'a/b': {'type':'string'}}, '$ref':'#/$defs/a~1b'}
+        path.write_text(json.dumps(valid))
+        validate_new_schema_pointers([path])
+        for extra in ({'$id':'https://example.invalid/base'}, {'$anchor':'named'},
+                      {'$dynamicRef':'#named'}, {'$ref':'#named'}, {'$ref':'#/$defs/a~2b'}):
+            with self.subTest(extra=extra):
+                path.write_text(json.dumps(valid | extra))
+                with self.assertRaises(ValueError):
+                    validate_new_schema_pointers([path])
+
+    def test_new_schema_missing_local_pointer_fails_closed(self):
+        path = self.repo / 'docs/contracts/extra.schema.json'
+        path.write_text(json.dumps({'$schema': 'https://json-schema.org/draft/2020-12/schema',
+                                   '$ref': '#/$defs/missing', '$defs': {}}))
+        code, report = self.gate()
+        self.assertNotEqual(code, 0)
+        self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
+
+    def test_invalid_new_schema_and_remote_ref_fail_closed(self):
+        path = self.repo / 'docs/contracts/extra.schema.json'
+        for value in ({'$schema': 'https://json-schema.org/draft/2020-12/schema', 'type':'not-a-type'},
+                      {'$schema': 'https://json-schema.org/draft/2020-12/schema', '$ref':'https://example.invalid/schema.json'},
+                      {'$schema': 'https://json-schema.org/draft/2020-12/schema', '$ref':'missing.json'}):
+            with self.subTest(value=value):
+                path.write_text(json.dumps(value))
+                code, report = self.gate()
+                self.assertNotEqual(code, 0)
+                self.assertEqual('CONTRACT_INPUT_INVALID', report['reason'])
 
     def test_local_refs_can_be_compared_without_network(self):
         value = copy.deepcopy(self.base)
@@ -390,6 +433,8 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(report['sdkBaseline'], 'historical-toolchain')
 
     def test_operation_id_rename_is_sdk_surface_incompatible(self):
+        (self.repo / 'docs/contracts/extra.schema.json').write_text(json.dumps(
+            {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'type': 'string'}))
         value = copy.deepcopy(self.base)
         value['paths']['/things']['get']['operationId'] = 'renamedListThings'
         self.save(value)

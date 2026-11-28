@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 from pathlib import Path
+from urllib.parse import unquote_to_bytes, urlsplit
 import subprocess
 import tarfile
 import tempfile
@@ -471,6 +472,54 @@ def contact_consumers_passed(returncode, output):
                 b'SDK_PACKAGE_BOUNDARY_OK', b'PACKAGED_CONSUMERS_OK')
     return all(lines.count(marker) == 1 for marker in required) and lines.count(b'DOTNET_WIRE_OK') == 2
 
+def validate_new_schema_pointers(files):
+    """Validate local JSON Pointer targets; reject unsupported scoped references."""
+    import yaml
+    documents = {Path(path).resolve(): yaml.safe_load(Path(path).read_text()) for path in files}
+    visited = set()
+
+    def walk(value, current):
+        if not isinstance(value, (dict, list)):
+            return
+        identity = id(value)
+        if identity in visited:
+            return
+        visited.add(identity)
+        if isinstance(value, dict):
+            if any(key in value for key in ('$id', '$anchor', '$dynamicAnchor', '$dynamicRef', '$recursiveRef')):
+                raise ValueError('unsupported schema reference scope')
+            if '$ref' in value:
+                raw = value['$ref']
+                if not isinstance(raw, str) or re.search(r'%(?![0-9a-fA-F]{2})', raw):
+                    raise ValueError('invalid schema reference')
+                ref = urlsplit(raw)
+                target = (current.parent / ref.path).resolve() if ref.path else current
+                if target not in documents:
+                    raise ValueError('missing schema reference')
+                fragment = unquote_to_bytes(ref.fragment).decode('utf-8')
+                if fragment and not fragment.startswith('/'):
+                    raise ValueError('unsupported schema anchor')
+                node = documents[target]
+                for token in fragment.split('/')[1:] if fragment else ():
+                    if re.search(r'~(?![01])', token):
+                        raise ValueError('invalid JSON pointer')
+                    token = token.replace('~1', '/').replace('~0', '~')
+                    if isinstance(node, dict) and token in node:
+                        node = node[token]
+                    elif isinstance(node, list) and re.fullmatch(r'0|[1-9][0-9]*', token) and int(token) < len(node):
+                        node = node[int(token)]
+                    else:
+                        raise ValueError('missing JSON pointer')
+            for item in value.values():
+                walk(item, current)
+        else:
+            for item in value:
+                walk(item, current)
+
+    for path, document in documents.items():
+        walk(document, path)
+
+
 def schema_contents(value):
     if not isinstance(value, dict):
         return value
@@ -722,8 +771,9 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 new_closure = {p.relative_to(newroot).as_posix(): sha(p) for p in new_refs}
                 hashes['current'].update(new_closure)
                 if path not in base_inputs:
-                    if not (contact_review and path == 'docs/contracts/contact-event-intent.schema.json'):
-                        schema_requires_review = True
+                    # A new schema is additive only after its complete local
+                    # reference closure and JSON Pointer targets are valid.
+                    validate_new_schema_pointers(new_refs)
                     continue
                 if path in base_inputs:
                     old = json.loads((oldroot / path).read_text())
