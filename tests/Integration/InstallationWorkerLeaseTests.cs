@@ -62,19 +62,50 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
         var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
-        await using var worker = new NpgsqlConnection(connectionString); await worker.OpenAsync();
+        await using var worker = NpgsqlDataSource.Create(connectionString);
         var claims = new List<(Guid Tenant, Guid Work, long Token)>();
-        Task Handle(Guid selected, Guid item, long claim, CancellationToken ct) { claims.Add((selected, item, claim)); return Task.CompletedTask; }
-        var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 1, Handle, default);
+        async Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct) { Assert.NotEqual(Guid.Empty, correlation); Assert.Equal("leased", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", selected, item)); claims.Add((selected, item, claim)); }
+        var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 1, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.NotNull(cursor);
-        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.NotNull(cursor);
-        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.Null(cursor);
-        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, default);
+        cursor = await InstallationWorkerScan.ScanAsync(worker, cursor, 1, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.NotNull(cursor);
         var claim = Assert.Single(claims);
         Assert.Equal(tenant, claim.Tenant); Assert.Equal(work, claim.Work); Assert.True(claim.Token > 0);
+    }
+    [Fact]
+    public async Task Worker_scan_retries_failed_tenant_and_continues_page()
+    {
+        await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
+        await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", other.ToString());
+        var installation = Guid.NewGuid(); var otherWork = Guid.NewGuid();
+        await Exec(owner, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", other, installation, Guid.NewGuid(), Guid.NewGuid());
+        await Exec(owner, "INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)", other, otherWork, installation);
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var worker = NpgsqlDataSource.Create(connectionString);
+        var seen = new List<Guid>();
+        Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct) { seen.Add(selected); if (seen.Count == 1) throw new IOException("secret-not-for-log"); return Task.CompletedTask; }
+        var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 100, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
+        Assert.NotNull(cursor); Assert.Equal(2, seen.Count);
+        await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", seen[0].ToString());
+        Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", seen[0]));
+    }
+    [Fact]
+    public async Task Worker_scan_never_invokes_callback_when_claim_commit_fails()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await Exec(owner, "CREATE FUNCTION platform.test_claim_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='leased' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Exec(owner, "CREATE CONSTRAINT TRIGGER test_claim_commit_failure AFTER UPDATE ON platform.installation_work DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_claim_commit_failure()");
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var worker = NpgsqlDataSource.Create(connectionString); var called = false;
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationWorkerScan.ScanAsync(worker, null, 100, (_, _, _, _, _) => { called = true; return Task.CompletedTask; }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason); Assert.NotEqual(Guid.Empty, error.CorrelationId);
+        Assert.False(called);
+        Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", tenant));
     }
     [Fact]
     public async Task Capability_client_discards_secret_after_unknown_consume_and_never_reuses_object()

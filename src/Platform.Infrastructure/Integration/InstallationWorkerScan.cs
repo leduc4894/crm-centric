@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Platform.Infrastructure.Integration;
@@ -5,11 +7,14 @@ namespace Platform.Infrastructure.Integration;
 // Internal scheduling primitive only. No production scheduler or network is registered.
 internal static class InstallationWorkerScan
 {
-    internal static async Task<Guid?> ScanAsync(NpgsqlConnection connection, Guid? after, int limit,
-        Func<Guid, Guid, long, CancellationToken, Task> process, CancellationToken ct)
+    internal static async Task<Guid?> ScanAsync(NpgsqlDataSource source, Guid? after, int limit,
+        Func<Guid, Guid, long, Guid, CancellationToken, Task> process, ILogger logger, CancellationToken ct)
     {
         if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        if (System.Transactions.Transaction.Current is not null)
+            throw new BootstrapProcessingException("INSTALL_TRANSACTION_INVALID", Guid.NewGuid(), new InvalidOperationException("ambient transaction"));
         var tenants = new List<Guid>();
+        await using var connection = await source.OpenConnectionAsync(ct);
         await using (var command = new NpgsqlCommand("SELECT tenant_id FROM platform.list_installation_work_tenants(@after,@limit)", connection))
         {
             command.Parameters.AddWithValue("after", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)after ?? DBNull.Value);
@@ -20,20 +25,38 @@ internal static class InstallationWorkerScan
         foreach (var tenant in tenants)
         {
             ct.ThrowIfCancellationRequested();
-            await using (var expire = new NpgsqlCommand("SELECT platform.expire_installation_work(@tenant)", connection))
+            Guid work = default; long token = 0;
+            var correlation = Guid.NewGuid();
+            await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
             {
-                expire.Parameters.AddWithValue("tenant", tenant);
-                await expire.ExecuteScalarAsync(ct);
+                await using (var expire = new NpgsqlCommand("SELECT platform.expire_installation_work(@tenant)", connection, transaction))
+                {
+                    expire.Parameters.AddWithValue("tenant", tenant);
+                    await expire.ExecuteScalarAsync(ct);
+                }
+                await using (var claim = new NpgsqlCommand("SELECT work_id,claim_token FROM platform.claim_installation_work(@tenant)", connection, transaction))
+                {
+                    claim.Parameters.AddWithValue("tenant", tenant);
+                    await using var reader = await claim.ExecuteReaderAsync(ct);
+                    if (await reader.ReadAsync(ct)) { work = reader.GetGuid(0); token = reader.GetInt64(1); }
+                }
+                try { await transaction.CommitAsync(ct); }
+                catch (Exception ex) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN", correlation, ex); }
             }
-            Guid work; long token;
-            await using (var claim = new NpgsqlCommand("SELECT work_id,claim_token FROM platform.claim_installation_work(@tenant)", connection))
+            if (work == Guid.Empty) continue;
+            try { await process(tenant, work, token, correlation, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
             {
-                claim.Parameters.AddWithValue("tenant", tenant);
-                await using var reader = await claim.ExecuteReaderAsync(ct);
-                if (!await reader.ReadAsync(ct)) continue;
-                work = reader.GetGuid(0); token = reader.GetInt64(1);
+                var error = ex as BootstrapProcessingException ?? new BootstrapProcessingException("INSTALL_BOOTSTRAP_FAILED", correlation, ex);
+                BootstrapFailureLogging.Write(logger, error);
+                if (error.Reason is "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED") continue;
+                var reason = error.Reason switch { "INSTALL_PUBLISHER_INVALID" => "INSTALL_SIGNATURE_INVALID", "INSTALL_MANIFEST_INVALID" => "INSTALL_MANIFEST_INVALID", _ => "INSTALL_FETCH_TRANSPORT" };
+                await using var failure = new NpgsqlCommand("SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)", connection);
+                failure.Parameters.AddWithValue("tenant", tenant); failure.Parameters.AddWithValue("work", work);
+                failure.Parameters.AddWithValue("token", token); failure.Parameters.AddWithValue("reason", reason);
+                await failure.ExecuteScalarAsync(ct);
             }
-            await process(tenant, work, token, ct);
         }
         return tenants.Count == 0 ? null : tenants[^1];
     }

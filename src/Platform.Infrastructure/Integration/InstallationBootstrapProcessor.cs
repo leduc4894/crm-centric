@@ -16,7 +16,7 @@ internal static class BootstrapFailureLogging
     {
         var reason = error.Reason switch
         {
-            "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED" or "INSTALL_PUBLISHER_INVALID" or
+            "INSTALL_COMMIT_UNKNOWN" or "INSTALL_TRANSACTION_INVALID" or "INSTALL_GUARD_REJECTED" or "INSTALL_PUBLISHER_INVALID" or
             "INSTALL_MANIFEST_INVALID" or "INSTALL_FETCH_FAILED" => error.Reason,
             _ => "INSTALL_BOOTSTRAP_FAILED"
         };

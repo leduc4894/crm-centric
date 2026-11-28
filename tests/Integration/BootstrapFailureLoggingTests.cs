@@ -42,4 +42,14 @@ public sealed class BootstrapFailureLoggingTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             InstallationBootstrapProcessor.ProcessAsync(null!, null!, null!, Guid.NewGuid(), Guid.NewGuid(), 1, "invalid", Guid.NewGuid(), source.Token));
     }
+
+    [Fact]
+    public async Task Worker_scan_rejects_ambient_transaction_before_opening_connection()
+    {
+        using var scope = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationWorkerScan.ScanAsync(null!, null, 1,
+            (_, _, _, _, _) => Task.CompletedTask, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default));
+        Assert.Equal("INSTALL_TRANSACTION_INVALID", error.Reason);
+        Assert.NotEqual(Guid.Empty, error.CorrelationId);
+    }
 }
