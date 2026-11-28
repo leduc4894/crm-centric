@@ -35,8 +35,13 @@ internal sealed record InstallationManifestProjection(string ModuleId, string Ve
     private static string Origin(Uri uri)
     {
         FetchPolicy.Origin(uri);
-        var source = uri.GetLeftPart(UriPartial.Authority);
-        if (!ManifestUrlIdentity.TryCanonicalize(source, out var canonical)) throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        var raw = uri.OriginalString;
+        var schemeEnd = raw.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0) throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        var authorityStart = schemeEnd + 3;
+        var relativeEnd = raw.AsSpan(authorityStart).IndexOfAny('/', '?', '#');
+        var rawOrigin = relativeEnd < 0 ? raw : raw[..(authorityStart + relativeEnd)];
+        if (!ManifestUrlIdentity.TryCanonicalize(rawOrigin, out var canonical)) throw new ManifestFetchException(FetchFailure.InvalidTarget);
         return canonical[..^1];
     }
 }

@@ -25,6 +25,20 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Installation_projection_rejects_noncanonical_raw_signed_authorities()
+    {
+        foreach (var uri in new[] {
+            "https://127.1/schema.json?x=1", "https://münich.example/schema.json?x=1",
+            "https://[::ffff:192.0.2.1]/schema.json?x=1", "https://example.test./schema.json?x=1" })
+        {
+            var validated = Validate(Demo());
+            var candidate = validated with { SchemaReferences = [validated.SchemaReferences[0] with { Uri = new Uri(uri) }] };
+            var error = Assert.Throws<ManifestFetchException>(() => InstallationManifestProjection.Create(candidate));
+            Assert.Equal(FetchFailure.InvalidTarget, error.Reason);
+        }
+    }
+
+    [Fact]
     public void Installation_projection_distinguishes_schema_consent_from_other_origins()
     {
         var demo = Demo();
