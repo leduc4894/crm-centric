@@ -56,6 +56,7 @@ public sealed class InstallationStoreTests : IAsyncLifetime
         await Execute(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
         Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installations"));
         Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'", tenant));
         var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationStore.CreateAsync(app, tenant, "issuer", "subject", key, "https://module.example/other.json", Guid.NewGuid(), default));
         Assert.Equal("INSTALL_IDEMPOTENCY_CONFLICT", conflict.Message);
     }
@@ -138,6 +139,17 @@ public sealed class InstallationStoreTests : IAsyncLifetime
         await Execute(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
         await Execute(owner, "UPDATE platform.staff_bindings SET status='revoked' WHERE issuer='issuer' AND subject='subject'");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InstallationStore.CreateAsync(app, tenant, "issuer", "subject", Guid.NewGuid(), "https://module.example/manifest.json", Guid.NewGuid(), default));
+        Assert.Equal(0L, await Execute(owner, "SELECT count(*) FROM platform.installations"));
+        Assert.Equal(0L, await Execute(owner, "SELECT count(*) FROM platform.installation_work"));
+    }
+
+    [Fact]
+    public async Task Audit_failure_rolls_back_installation_and_work()
+    {
+        await Execute(owner, "CREATE FUNCTION audit.test_fail_installation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action = 'installation.accepted' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Execute(owner, "CREATE TRIGGER test_fail_installation BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_fail_installation()");
+        await Assert.ThrowsAsync<PostgresException>(() => InstallationStore.CreateAsync(app, tenant, "issuer", "subject", Guid.NewGuid(), "https://module.example/manifest.json", Guid.NewGuid(), default));
+        await Execute(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
         Assert.Equal(0L, await Execute(owner, "SELECT count(*) FROM platform.installations"));
         Assert.Equal(0L, await Execute(owner, "SELECT count(*) FROM platform.installation_work"));
     }

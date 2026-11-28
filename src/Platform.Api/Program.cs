@@ -1,5 +1,6 @@
 using Platform.Api.Operations;
 using Platform.Api.Identity;
+using Platform.Api.Integration;
 using Platform.Api.Crm;
 using Microsoft.EntityFrameworkCore;
 using Platform.Infrastructure.Configuration;
@@ -18,6 +19,7 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
 });
 builder.Services.AddScoped<DatabaseReadiness>();
 builder.Services.AddPlatformAuthentication(builder.Configuration);
+builder.Services.AddScoped<IInstallationAcceptanceStore, InstallationAcceptanceStore>();
 var app = builder.Build();
 
 try
@@ -89,6 +91,7 @@ app.MapContactEndpoints();
 app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
+app.MapInstallationEndpoints();
 app.Run();
 return 0;
 

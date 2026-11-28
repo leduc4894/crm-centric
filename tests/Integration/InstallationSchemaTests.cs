@@ -70,6 +70,13 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Readiness_rejects_disabled_installation_audit_trigger()
+    {
+        await Scalar(owner, "ALTER TABLE platform.installations DISABLE TRIGGER audit_installation_acceptance");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+    }
+
+    [Fact]
     public async Task Readiness_rejects_acceptance_function_public_or_search_path_drift()
     {
         const string signature = "platform.accept_installation(uuid,text,text,uuid,text,uuid)";

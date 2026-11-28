@@ -1,0 +1,216 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Integration.Fixtures;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Platform.Api.Identity;
+using Platform.Api.Integration;
+using Platform.Infrastructure.Integration;
+using Platform.Infrastructure.Persistence;
+using Xunit;
+
+namespace Integration;
+
+public sealed class InstallationEndpointTests : IAsyncLifetime
+{
+    private sealed class VerifiedIssuer : IInstallationIssuerEvidence { public bool IsVerified(string issuer) => true; }
+    private sealed class UnknownCommitStore : IInstallationAcceptanceStore
+    {
+        public Task<InstallationReceipt> CreateAsync(NpgsqlConnection connection, Guid tenantId, string issuer, string subject,
+            Guid idempotencyKey, string canonicalManifestUrl, Guid correlationId, CancellationToken ct) =>
+            throw new InvalidOperationException("INSTALL_COMMIT_UNKNOWN");
+    }
+    private readonly PostgresFixture db = new(durableCommits: true);
+    private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
+    private FakeOidcIssuer issuer = null!;
+    private ApiFactory root = null!;
+    private WebApplicationFactory<Program> factory = null!;
+    private HttpClient client = null!;
+    private NpgsqlConnection owner = null!;
+
+    public async Task InitializeAsync()
+    {
+        await db.InitializeAsync();
+        issuer = await FakeOidcIssuer.StartAsync();
+        owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        await context.Database.MigrateAsync();
+        await Execute("SELECT platform.create_tenant_with_owner($1,'Example',$2,'admin','seed')", tenant, issuer.Issuer.AbsoluteUri);
+        await Execute("SELECT platform.create_tenant_with_owner($1,'Other',$2,'other','seed')", other, issuer.Issuer.AbsoluteUri);
+        await Execute("INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES($1,'admin','active','test'),($1,'agent','active','test'),($1,'other','active','test')", issuer.Issuer.AbsoluteUri);
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        await Execute("INSERT INTO platform.memberships(tenant_id,id,issuer,subject,role,status,version) VALUES($1,$2,$3,'agent','agent','active',1)", tenant, Guid.NewGuid(), issuer.Issuer.AbsoluteUri);
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        root = new ApiFactory(new Dictionary<string, string?> {
+            ["ConnectionStrings:Platform"] = db.ApplicationConnectionString,
+            ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api",
+            ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri,
+            ["Oidc:AllowHttpLoopback"] = "true" });
+        factory = root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<IInstallationIssuerEvidence>(new VerifiedIssuer())));
+        client = factory.CreateClient();
+    }
+
+    public async Task DisposeAsync()
+    {
+        client?.Dispose(); if (factory is not null) await factory.DisposeAsync();
+        if (root is not null) await root.DisposeAsync(); if (owner is not null) await owner.DisposeAsync();
+        if (issuer is not null) await issuer.DisposeAsync(); await db.DisposeAsync();
+    }
+
+    private async Task<object?> Execute(string sql, params object[] values)
+    {
+        await using var command = new NpgsqlCommand(sql, owner);
+        foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
+        return await command.ExecuteScalarAsync();
+    }
+
+    private async Task<HttpResponseMessage> Post(string body, Guid? key = null, Guid? selected = null, string subject = "admin", string? scope = "integrations.install", bool duplicateKey = false)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/integrations/installations");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Scope = scope }));
+        request.Headers.TryAddWithoutValidation("X-Tenant-Id", (selected ?? tenant).ToString());
+        request.Headers.TryAddWithoutValidation("Idempotency-Key", duplicateKey ? new[] { (key ?? Guid.NewGuid()).ToString(), Guid.NewGuid().ToString() } : new[] { (key ?? Guid.NewGuid()).ToString() });
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        return await client.SendAsync(request);
+    }
+
+    private async Task<HttpResponseMessage> Get(Guid id, Guid selected, string subject = "admin", string? scope = "integrations.install")
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/integrations/installations/{id:D}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Scope = scope }));
+        request.Headers.Add("X-Tenant-Id", selected.ToString());
+        return await client.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Accepted_receipt_is_stable_and_installation_work_and_audit_commit_once()
+    {
+        var key = Guid.NewGuid();
+        using var first = await Post("{\"manifestUrl\":\"https://EXAMPLE.test:443/path%2Fmanifest\"}", key);
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        using var firstJson = JsonDocument.Parse(await first.Content.ReadAsStringAsync());
+        var receipt = firstJson.RootElement.Clone();
+        var id = receipt.GetProperty("installationId").GetGuid();
+        Assert.Equal("accepted", receipt.GetProperty("status").GetString());
+        Assert.Equal($"/api/v1/integrations/installations/{id:D}", receipt.GetProperty("statusUrl").GetString());
+        Assert.Equal(receipt.GetProperty("statusUrl").GetString(), first.Headers.Location?.OriginalString);
+        using var status = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        Assert.Equal("\"v1\"", status.Headers.ETag?.ToString());
+        using var statusJson = JsonDocument.Parse(await status.Content.ReadAsStringAsync());
+        Assert.Equal(id, statusJson.RootElement.GetProperty("id").GetGuid());
+        Assert.Equal("pending_manifest", statusJson.RootElement.GetProperty("phase").GetString());
+        Assert.Equal(1, statusJson.RootElement.GetProperty("revision").GetInt32());
+        using var crossTenant = await Get(id, other, "other");
+        Assert.Equal(HttpStatusCode.NotFound, crossTenant.StatusCode);
+        using var noScope = await Get(id, tenant, scope:"other");
+        Assert.Equal(HttpStatusCode.Forbidden, noScope.StatusCode);
+        using var retry = await Post("{\"manifestUrl\":\"https://example.test/path%2Fmanifest\"}", key);
+        Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode);
+        using var retryJson = JsonDocument.Parse(await retry.Content.ReadAsStringAsync());
+        Assert.Equal(receipt.ToString(), retryJson.RootElement.ToString());
+        using var conflict = await Post("{\"manifestUrl\":\"https://example.test/other\"}", key);
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(1L, await Execute("SELECT count(*) FROM platform.installations"));
+        Assert.Equal(1L, await Execute("SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(1L, await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'", tenant));
+        await Execute("UPDATE platform.installations SET phase='failed' WHERE id=$1", id);
+        using var failed = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+        using var failedJson = JsonDocument.Parse(await failed.Content.ReadAsStringAsync());
+        Assert.Equal("INSTALL_STATE_UNAVAILABLE", failedJson.RootElement.GetProperty("reasonToken").GetString());
+        using var anonymous = await client.GetAsync($"/api/v1/integrations/installations/{id:D}");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+    }
+
+    [Fact]
+    public async Task Invalid_scope_identity_tenant_and_inputs_fail_without_writes()
+    {
+        foreach (var response in new[] {
+            await Post("{\"manifestUrl\":\"https://example.test/a\"}", scope: "other"),
+            await Post("{\"manifestUrl\":\"https://example.test/a\"}", subject: "agent"),
+            await Post("{\"manifestUrl\":\"https://example.test/a\"}", selected: other) })
+        { using (response) Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode); }
+        foreach (var response in new[] {
+            await Post("{\"manifestUrl\":\"https://example.test/a\",\"tenantId\":\"x\"}"),
+            await Post("{\"manifestUrl\":\"https://example.test/a\",\"manifestUrl\":\"https://example.test/b\"}"),
+            await Post("{\"manifestUrl\":\"https://example.test/a?\"}"),
+            await Post("{\"manifestUrl\":\"https://example.test/a\"}", duplicateKey:true) })
+        { using (response) Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode); }
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM platform.installations"));
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'", tenant));
+    }
+
+    [Fact]
+    public async Task Audit_failure_returns_503_and_leaves_no_partial_acceptance()
+    {
+        await Execute("CREATE FUNCTION audit.test_post_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.accepted' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Execute("CREATE TRIGGER test_post_failure BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_post_failure()");
+        using var response = await Post("{\"manifestUrl\":\"https://example.test/a\"}");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM platform.installations"));
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(0L, await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'", tenant));
+    }
+
+    [Fact]
+    public async Task Unknown_commit_is_not_reported_as_acceptance()
+    {
+        await using var uncertainFactory = root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IInstallationIssuerEvidence>(new VerifiedIssuer());
+            services.AddSingleton<IInstallationAcceptanceStore>(new UnknownCommitStore());
+        }));
+        using var uncertainClient = uncertainFactory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/integrations/installations");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject="admin", Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id", tenant.ToString());
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        request.Content = new StringContent("{\"manifestUrl\":\"https://example.test/a\"}", Encoding.UTF8, "application/json");
+        using var response = await uncertainClient.SendAsync(request);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN", json.RootElement.GetProperty("reasonToken").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("correlationId").GetString()));
+        Assert.False(response.Headers.Contains("Location"));
+    }
+
+    [Fact]
+    public async Task Oversized_body_and_wrong_content_type_are_closed()
+    {
+        using var large = await Post("{\"manifestUrl\":\"https://example.test/" + new string('a', 17000) + "\"}");
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, large.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/integrations/installations");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject="admin", Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id", tenant.ToString());
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        request.Content = new StringContent("{}", Encoding.UTF8, "text/plain");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Missing_real_issuer_evidence_denies_by_default()
+    {
+        using var defaultClient = root.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/integrations/installations");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject="admin", Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id", tenant.ToString());
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        request.Content = new StringContent("{\"manifestUrl\":\"https://example.test/a\"}", Encoding.UTF8, "application/json");
+        using var response = await defaultClient.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+}
