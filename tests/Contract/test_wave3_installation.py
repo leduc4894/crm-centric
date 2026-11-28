@@ -31,6 +31,11 @@ class InstallationContractTests(unittest.TestCase):
             "Bootstrap permits do not establish publisher trust or authorize activation",
             "current publisher key, namespace and origin after signature verification",
             "If the operator egress authority is unavailable, bootstrap fails closed",
+            "Bootstrap permit issuance holds the current operator policy head lock",
+            "A policy revoke committed before issuance is observed",
+            "After DNS and immediately before connecting, atomically consume the bootstrap permit",
+            "recheck its expiry and all resolved IP addresses",
+            "No network request is made inside the database transaction",
         ):
             self.assertIn(requirement, adr)
 
