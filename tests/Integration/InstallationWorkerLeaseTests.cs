@@ -82,12 +82,77 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Capability_rejects_unsafe_parameter_logging_before_nonce_bind()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        var opened=0;
+        await using var client = new BootstrapCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }), (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); });
+        var attempt=await client.IssueAsync(tenant,work,token,"manifest","https://module.example/manifest.json",Guid.NewGuid(),default);
+        await using var privileged=new NpgsqlConnection(db.AdminConnectionString); await privileged.OpenAsync();
+        await Exec(privileged,$"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='-1'");
+        var error=await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync(attempt,default));
+        Assert.Equal("INSTALL_PERMIT_CONFIGURATION_UNSAFE",error.Message);
+        Assert.True(attempt.SecretDiscarded);
+        Assert.Equal(0,opened);
+        Assert.Equal(DBNull.Value,await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,attempt.PermitId));
+    }
+
+    [Fact]
+    public async Task Independent_issuer_exit_loses_nonce_and_new_process_cannot_reuse_permit()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var correlation=Guid.NewGuid();
+        const string script="""
+import os, secrets, hashlib, subprocess, sys
+mode=os.environ['CASE_MODE']
+if mode == 'issue':
+    digest=hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+    sql="SELECT platform.issue_installation_bootstrap_capability('%s','%s',%s,'manifest','https://module.example/manifest.json','%s',decode('%s','hex'));" % (os.environ['TENANT_ID'],os.environ['WORK_ID'],os.environ['TOKEN_ID'],os.environ['CORR_ID'],digest)
+else:
+    sql="SELECT count(*) FROM platform.consume_installation_bootstrap_capability('%s','%s','%s',%s,'manifest','https://module.example/manifest.json','%s',decode(repeat('00',32),'hex'));" % (os.environ['TENANT_ID'],os.environ['PERMIT_ID'],os.environ['WORK_ID'],os.environ['TOKEN_ID'],os.environ['CORR_ID'])
+args=['docker','exec','-i','-e','PGPASSWORD',os.environ['CONTAINER_ID'],'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-U',os.environ['WORKER_ROLE'],'-d',os.environ['DATABASE_NAME']]
+r=subprocess.run(args,input=sql,text=True,capture_output=True,timeout=20)
+if r.returncode: sys.exit(1)
+print(r.stdout.strip())
+""";
+        async Task<string> Run(string mode,string permit="")
+        {
+            var start=new System.Diagnostics.ProcessStartInfo("python3") { RedirectStandardOutput=true, RedirectStandardError=true, UseShellExecute=false };
+            start.ArgumentList.Add("-c"); start.ArgumentList.Add(script);
+            start.Environment["CASE_MODE"]=mode; start.Environment["TENANT_ID"]=tenant.ToString(); start.Environment["WORK_ID"]=work.ToString();
+            start.Environment["TOKEN_ID"]=token.ToString(System.Globalization.CultureInfo.InvariantCulture); start.Environment["CORR_ID"]=correlation.ToString();
+            start.Environment["PERMIT_ID"]=permit; start.Environment["CONTAINER_ID"]=db.Container.Id; start.Environment["WORKER_ROLE"]=workerRole;
+            start.Environment["DATABASE_NAME"]=db.DatabaseName; start.Environment["PGPASSWORD"]=workerPassword;
+            using var process=System.Diagnostics.Process.Start(start)!;
+            var output=process.StandardOutput.ReadToEndAsync(); var errors=process.StandardError.ReadToEndAsync();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try { await process.WaitForExitAsync(timeout.Token); } catch { process.Kill(true); throw; }
+            Assert.Equal(0,process.ExitCode); _=await errors;
+            return (await output).Trim();
+        }
+        var id=Guid.Parse(await Run("issue"));
+        Assert.Equal("0",await Run("restart",id.ToString()));
+        Assert.Equal(DBNull.Value,await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,id));
+    }
+
+    [Fact]
     public async Task Bootstrap_capability_persists_only_nonce_hash_and_rejects_missing_or_wrong_secret()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
         await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
         await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
-        await Exec(admin, "SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+        await Exec(admin, "SET log_statement='all'; SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
         await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
         var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
         var secret=RandomNumberGenerator.GetBytes(32); var digest=SHA256.HashData(secret); var correlation=Guid.NewGuid();
@@ -102,6 +167,11 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         }
         Assert.Equal(DBNull.Value,await Exec(owner,"SELECT consumed_at FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,id));
         Assert.NotNull(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_bootstrap_capability($1,$2,$3,$4,'manifest','https://module.example/manifest.json',$5,$6)",tenant,id,work,token,correlation,secret));
+        var (stdout,stderr)=await db.Container.GetLogsAsync();
+        var logs=stdout+stderr;
+        Assert.Contains("consume_installation_bootstrap_capability",logs,StringComparison.Ordinal);
+        Assert.False(logs.Contains(Convert.ToHexString(secret),StringComparison.OrdinalIgnoreCase));
+        Assert.False(logs.Contains(Convert.ToBase64String(secret),StringComparison.Ordinal));
         CryptographicOperations.ZeroMemory(secret);
     }
 
