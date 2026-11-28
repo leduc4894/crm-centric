@@ -37,6 +37,43 @@ class InstallationSecurityContractTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(model.token_allowed(claim, policy | change, now=100))
 
+    def test_management_access_token_and_tenant_membership_profile(self):
+        model = consumer()
+        claim = {'iss':'https://issuer.example', 'aud':['crm.example'], 'typ':'Bearer',
+                 'sub':'user-1', 'exp':200, 'scopes':['integrations.install']}
+        policy = {'issuer':'https://issuer.example', 'audience':'crm.example', 'signature_valid':True,
+                  'algorithm_allowed':True, 'issuer_typ_reserved':True, 'duplicate_claims':False}
+        membership = {'tenant':'tenant-a', 'sub':'user-1', 'active':True, 'role':'admin'}
+        self.assertTrue(model.management_allowed(claim, policy, 'tenant-a', membership, now=100))
+        for change in ({'iss':'https://wrong.example'}, {'aud':['other']}, {'typ':'ID'},
+                       {'exp':100}, {'scopes':[]}, {'sub':'other'}):
+            self.assertFalse(model.management_allowed(claim | change, policy, 'tenant-a', membership, now=100))
+        for change in ({'duplicate_claims':True}, {'issuer_typ_reserved':False}, {'signature_valid':False}):
+            self.assertFalse(model.management_allowed(claim, policy | change, 'tenant-a', membership, now=100))
+        self.assertFalse(model.management_allowed(claim | {'sub':None}, policy, 'tenant-a', membership | {'sub':None}, now=100))
+        self.assertFalse(model.management_allowed(claim, policy, 'tenant-b', membership, now=100))
+        self.assertFalse(model.management_allowed(claim, policy, 'tenant-a', membership | {'active':False}, now=100))
+        self.assertFalse(model.management_allowed(claim, policy, 'tenant-a', membership | {'role':'agent'}, now=100))
+
+    def test_management_openapi_requires_bearer_scope_tenant_and_preconditions(self):
+        import yaml
+        api = yaml.safe_load((ROOT / 'docs/contracts/crm-api.openapi.yaml').read_text())
+        base = '/api/v1/integrations/installations'
+        operations = [(base,'get'), (base,'post'), (base+'/{id}','get'), (base+'/{id}','patch'),
+                      (base+'/{id}','delete'), (base+'/{id}/approvals','post'),
+                      (base+'/{id}/egress-consents','post')]
+        for path, method in operations:
+            with self.subTest(path=path, method=method):
+                op = api['paths'][path][method]
+                effective = op.get('security', api.get('security', []))
+                self.assertTrue(effective)
+                self.assertTrue(all(isinstance(option, dict) and 'bearerAuth' in option and option
+                                    for option in effective))
+                self.assertIn('integrations.install', op.get('x-required-scopes', []))
+                self.assertIn({'$ref':'#/components/parameters/TenantContext'}, op.get('parameters', []))
+                if method in ('patch','delete') or path.endswith(('/approvals','/egress-consents')):
+                    self.assertIn({'$ref':'#/components/parameters/IfMatch'}, op.get('parameters', []))
+
     def test_replay_claim_is_atomic_and_unknown_commit_never_allows(self):
         model = consumer()
         store = model.SingleUseChecks()
@@ -59,10 +96,17 @@ class InstallationSecurityContractTests(unittest.TestCase):
         self.assertFalse(store.prune(now=100))  # trusted clock moved backwards
         self.assertFalse(store.prune(now=200000 + 86400, clock_trusted=False))
         self.assertTrue(store.prune(now=200000 + 86400))
+        self.assertFalse(store.claim('receiver-a', check_id, now=200000 + 86400, token_exp=200000, decision_exp=286405))
         self.assertTrue(store.claim('receiver-a', check_id, now=200000 + 86400, token_exp=300000, decision_exp=286405))
         self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=None, decision_exp=300005))
         self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=300100, decision_exp=None))
         self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=300100, decision_exp=300005, clock_trusted=False))
+
+    def test_replay_reuse_wording_matches_reservation_retention(self):
+        callbacks = (ROOT / 'docs/contracts/MODULE-CALLBACKS.md').read_text()
+        self.assertNotIn('Any reuse is denied', callbacks)
+        self.assertIn('While the reservation is retained, reuse is denied', callbacks)
+        self.assertIn('after safe pruning, a new valid token', callbacks)
 
     def test_decision_freshness_binds_check_and_limits_lifetime(self):
         model = consumer()

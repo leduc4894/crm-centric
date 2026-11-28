@@ -100,3 +100,16 @@ def gate_request_ok(content_type, body):
 
 def gate_response_ok(cache_control, body):
     return cache_control.lower().strip() == 'no-store' and len(body) <= 4096
+
+
+def management_allowed(claim, policy, selected_tenant, membership, now):
+    """Model only: policy flags represent independent validation evidence."""
+    return (policy.get('signature_valid') is True and policy.get('algorithm_allowed') is True
+            and policy.get('issuer_typ_reserved') is True and policy.get('duplicate_claims') is False
+            and claim.get('iss') == policy.get('issuer')
+            and isinstance(claim.get('aud'), list) and policy.get('audience') in claim['aud']
+            and claim.get('typ') == 'Bearer' and type(claim.get('exp')) is int and claim['exp'] > now
+            and isinstance(claim.get('scopes'), list) and 'integrations.install' in claim['scopes']
+            and isinstance(claim.get('sub'), str) and bool(claim['sub'])
+            and membership.get('tenant') == selected_tenant and membership.get('sub') == claim.get('sub')
+            and membership.get('active') is True and membership.get('role') in ('owner', 'admin'))
