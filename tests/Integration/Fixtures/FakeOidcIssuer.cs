@@ -24,6 +24,7 @@ public sealed record FakeTokenOptions
     public string? Scope { get; init; }
     public object? PayloadType { get; init; } = "Bearer";
     public bool DuplicatePayloadType { get; init; }
+    public string? DuplicateClaim { get; init; }
     public bool IncludeVerifiedEmail { get; init; }
     public bool DuplicateEmail { get; init; }
     public bool DuplicateVerification { get; init; }
@@ -127,7 +128,7 @@ public sealed class FakeOidcIssuer : IAsyncDisposable
                 Expires = options.OmitExpiration ? null : (options.Expires ?? now.AddMinutes(5)).UtcDateTime,
                 SigningCredentials = new SigningCredentials(signingKeys[^1].SecurityKey, SecurityAlgorithms.RsaSha256)
             });
-            if (!options.DuplicateEmail && !options.DuplicateVerification && !options.DuplicatePayloadType) return encoded;
+            if (!options.DuplicateEmail && !options.DuplicateVerification && !options.DuplicatePayloadType && options.DuplicateClaim is null) return encoded;
 
             var token = new JsonWebToken(encoded);
             using var payload = JsonDocument.Parse(Base64UrlEncoder.DecodeBytes(token.EncodedPayload));
@@ -138,7 +139,8 @@ public sealed class FakeOidcIssuer : IAsyncDisposable
                 foreach (var claim in payload.RootElement.EnumerateObject())
                 {
                     claim.WriteTo(writer);
-                    if ((options.DuplicatePayloadType && claim.NameEquals("typ")) ||
+                    if ((options.DuplicateClaim is not null && claim.NameEquals(options.DuplicateClaim)) ||
+                        (options.DuplicatePayloadType && claim.NameEquals("typ")) ||
                         (options.DuplicateEmail && claim.NameEquals("email")) ||
                         (options.DuplicateVerification && claim.NameEquals("email_verified")))
                         claim.WriteTo(writer);

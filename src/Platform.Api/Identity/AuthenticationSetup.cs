@@ -48,9 +48,20 @@ public static class AuthenticationSetup
                         if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("iss")?.Value) ||
                             string.IsNullOrWhiteSpace(context.Principal?.FindFirst("sub")?.Value))
                             context.Fail("Missing identity claims.");
-                        else if (!AccessTokenEvidence.ValidatePurposeAndFilterEmail(context.Principal!, context.SecurityToken) &&
-                            context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<RequireAccessToken>() is not null)
-                            context.Fail("Invalid access token purpose.");
+                        else
+                        {
+                            var purpose = AccessTokenEvidence.ValidatePurposeAndFilterEmail(context.Principal!, context.SecurityToken);
+                            var endpoint = context.HttpContext.GetEndpoint();
+                            if (endpoint?.Metadata.GetMetadata<RequireInstallationAccessToken>() is not null)
+                            {
+                                var evidence = context.HttpContext.RequestServices.GetService<IInstallationIssuerEvidence>();
+                                if (!purpose || evidence is null || !evidence.IsVerified(oidc.Issuer) ||
+                                    !AccessTokenEvidence.ValidateInstallationClaims(context.Principal!, context.SecurityToken, oidc.Issuer, oidc.Audience))
+                                    context.Fail("Invalid installation access token profile.");
+                            }
+                            else if (!purpose && endpoint?.Metadata.GetMetadata<RequireAccessToken>() is not null)
+                                context.Fail("Invalid access token purpose.");
+                        }
                         return Task.CompletedTask;
                     },
                     OnChallenge = async context =>
