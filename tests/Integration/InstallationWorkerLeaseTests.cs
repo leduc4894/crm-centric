@@ -821,19 +821,31 @@ print(r.stdout.strip())
         var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
         await using var capability = new BootstrapCapabilityClient(connectionString, (_, _) => Task.FromResult(new[] { address }));
         var fetch = new SafeFetchClient((_, _) => Task.FromResult(new[] { address }), certificate);
+        var processingCorrelation = Guid.NewGuid();
         if (scenario == "trust-revoked")
-            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
+        {
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default));
+            Assert.Equal("INSTALL_PUBLISHER_INVALID", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
+            Assert.IsType<PublisherVerificationException>(error.InnerException);
+        }
         else if (scenario is "actor-revoked" or "lease-expired")
-            Assert.False(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
+        {
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default));
+            Assert.Equal("INSTALL_GUARD_REJECTED", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
+        }
         else if (scenario == "commit-failure")
         {
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
-            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Message);
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default));
+            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
         }
         else if (scenario == "commit-unknown")
         {
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default, () => throw new IOException("simulated lost commit acknowledgement")));
-            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Message);
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default, () => throw new IOException("simulated lost commit acknowledgement")));
+            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
         }
         else
             Assert.True(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
