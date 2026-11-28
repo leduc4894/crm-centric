@@ -266,10 +266,12 @@ print(r.stdout.strip())
         builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
         await using var server = builder.Build();
         var observedCommitted = false; var received = 0; Guid permitId = default;
+        var body = "fixture"u8.ToArray(); string? rawTarget = null;
         server.Run(async http => {
             Interlocked.Increment(ref received);
+            rawTarget = http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget;
             observedCommitted = await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,permitId) is true;
-            await http.Response.Body.WriteAsync("fixture"u8.ToArray());
+            await http.Response.Body.WriteAsync(body);
         });
         await server.StartAsync();
         var uri = new Uri(new UriBuilder(server.Urls.Single()) { Host="module.example", Path="/manifest.json" }.Uri.AbsoluteUri);
@@ -301,6 +303,32 @@ print(r.stdout.strip())
         Assert.Equal(FetchFailure.Transport, failure.Reason);
         Assert.Equal(1, received);
         Assert.Equal(true, await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,badAttempt.PermitId));
+        foreach (var path in new[] { "/", "/%7e/%2F" })
+        {
+            var source = origin + path;
+            await Exec(owner,"UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,source);
+            var sidecar = await capability.IssueAsync(tenant,work,token,"sidecar",source + ".sig.json",Guid.NewGuid(),default);
+            permitId = sidecar.PermitId;
+            body = new byte[4096];
+            Assert.Equal(4096, (await client.FetchBootstrapAsync(4096,sidecar,capability,default)).Bytes.Length);
+            Assert.Equal(path + ".sig.json",rawTarget);
+            Assert.True(observedCommitted);
+            var oversized = await capability.IssueAsync(tenant,work,token,"sidecar",source + ".sig.json",Guid.NewGuid(),default);
+            permitId = oversized.PermitId;
+            body = new byte[4097];
+            var limit = await Assert.ThrowsAsync<ManifestFetchException>(() => client.FetchBootstrapAsync(4096,oversized,capability,default));
+            Assert.Equal(FetchFailure.TooLarge,limit.Reason);
+        }
+        var wrongHostOrigin = origin.Replace("module.example","wrong.example",StringComparison.Ordinal);
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { wrongHostOrigin },operatorNetworks,Guid.NewGuid(),1L);
+        var wrongHost = wrongHostOrigin + "/manifest.json";
+        await Exec(owner,"UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,wrongHost);
+        var mismatch = await capability.IssueAsync(tenant,work,token,"manifest",wrongHost,Guid.NewGuid(),default);
+        permitId = mismatch.PermitId;
+        var beforeMismatch = received;
+        var hostnameFailure = await Assert.ThrowsAsync<ManifestFetchException>(() => client.FetchBootstrapAsync(1024,mismatch,capability,default));
+        Assert.Equal(FetchFailure.Transport,hostnameFailure.Reason);
+        Assert.Equal(beforeMismatch,received);
     }
 
     [Fact]
