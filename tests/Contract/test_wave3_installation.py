@@ -22,6 +22,18 @@ class InstallationContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.api = yaml.safe_load(API.read_text(encoding="utf-8"))
 
+    def test_bootstrap_permit_contract_separates_unknown_publisher_and_schema_consent(self):
+        adr = (ROOT / "docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md").read_text(encoding="utf-8")
+        for requirement in (
+            "Bootstrap manifest and sidecar permits do not require a publisher key, namespace or schema consent",
+            "current operator egress policy, active actor and lease",
+            "same exact canonical origin",
+            "Bootstrap permits do not establish publisher trust or authorize activation",
+            "current publisher key, namespace and origin after signature verification",
+            "If the operator egress authority is unavailable, bootstrap fails closed",
+        ):
+            self.assertIn(requirement, adr)
+
     def validate_body(self, operation, status, value):
         response = operation["responses"][status]
         schema = response["content"]["application/json"]["schema"]
