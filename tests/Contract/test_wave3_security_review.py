@@ -35,8 +35,19 @@ class Wave3SecurityReviewTests(unittest.TestCase):
         return compatibility.reviewed_security_change(base, OPENAPI, old or self.old,
                                                        new or self.new, self.repo, enabled, now=now)
 
-    def test_exact_review_only(self):
-        self.assertTrue(self.reviewed())
+    def test_mutable_workspace_cannot_provide_review_authority(self):
+        # A live worktree is not the snapshot consumed by oasdiff and can be
+        # swapped back after review; absent a protected owner it must fail closed.
+        self.assertFalse(self.reviewed())
+
+    def test_role_policy_change_invalidates_review(self):
+        path = self.repo / 'docs/architecture/07-P0-ACCESS-AND-STATE.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((ROOT / 'docs/architecture/07-P0-ACCESS-AND-STATE.md').read_bytes() + b' ')
+        self.assertFalse(self.reviewed())
+
+    def test_exact_review_remains_unavailable_without_protected_snapshot(self):
+        self.assertFalse(self.reviewed())
         self.assertFalse(self.reviewed(enabled=False))
         self.assertFalse(self.reviewed(base='0' * 40))
         self.assertFalse(self.reviewed(now=1802304000))
