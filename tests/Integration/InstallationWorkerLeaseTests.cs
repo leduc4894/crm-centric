@@ -7,6 +7,8 @@ using Npgsql;
 using Platform.Infrastructure.Integration;
 using System.Text;
 using System.Security.Cryptography;
+using System.Text.Json;
+using NSec.Cryptography;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -44,12 +46,114 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Signed_adapter_verifies_current_trust_url_sidecar_and_rolls_back_atomically()
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
+        var body = await File.ReadAllBytesAsync(Path.Combine(fixture, "manifest.json"));
+        var signature = await File.ReadAllBytesAsync(Path.Combine(fixture, "manifest.json.sig.json"));
+        var key = PublicKey.Import(SignatureAlgorithm.Ed25519, await File.ReadAllBytesAsync(Path.Combine(fixture, "public.pem")), KeyBlobFormat.PkixPublicKeyText).Export(KeyBlobFormat.RawPublicKey);
+        byte[] Snapshot(string status) => JsonSerializer.SerializeToUtf8Bytes(new { publishers = new[] { new { moduleId="com.example.demo", keyId="fixture-publisher-1", publicKey=Convert.ToBase64String(key), status, allowedOrigins=new[] { "https://demo.example.net" } } }, namespaces=new[] { new { moduleId="com.example.demo", prefix="demo." } } });
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "UPDATE platform.installations SET manifest_url='https://demo.example.net/manifest.json' WHERE tenant_id=$1", tenant);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("revoked"), Guid.NewGuid(), 0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var manifest = new FetchResult([.. body], new Uri("https://demo.example.net/manifest.json"));
+        var sidecar = new FetchResult([.. signature], new Uri("https://demo.example.net/manifest.json.sig.json"));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, manifest, sidecar, default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("active"), Guid.NewGuid(), 1L);
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, manifest, sidecar, default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var changed = manifest with { Bytes = [.. body, (byte)' '] };
+            var failure = await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, changed, sidecar, default));
+            Assert.Equal(PublisherFailure.InvalidSignature, failure.Reason);
+            await tx.RollbackAsync();
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var wrong = sidecar with { FinalUri = new Uri("https://demo.example.net/other.sig.json") };
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, manifest, wrong, default));
+            await tx.RollbackAsync();
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var wrongUrl = manifest with { FinalUri = new Uri("https://demo.example.net/other.json") };
+            var matchingSidecar = sidecar with { FinalUri = new Uri("https://demo.example.net/other.json.sig.json") };
+            Assert.False(await InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, wrongUrl, matchingSidecar, default));
+            await tx.RollbackAsync();
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.True(await InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, manifest, sidecar, default));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal(0L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots"));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.True(await InstallationSignedManifestStore.StoreAsync(admin, tx, tenant, work, token, manifest, sidecar, default));
+            var revoke = Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("revoked"), Guid.NewGuid(), 2L);
+            Assert.NotSame(revoke, await Task.WhenAny(revoke, Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal(3L, await revoke.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
+        Assert.Equal("fixture-publisher-1", await Exec(owner, "SELECT publisher_key_id FROM platform.installation_manifest_snapshots"));
+        Assert.Equal(signature, (byte[])(await Exec(owner, "SELECT sidecar_bytes FROM platform.installation_manifest_snapshots"))!);
+    }
+
+    [Fact]
+    public async Task Manifest_storage_requires_exact_requested_url_and_durable_sidecar_identity()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var bytes = "fixture-not-signature-proof"u8.ToArray();
+        var sidecar = "signature-fixture"u8.ToArray();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        async Task<object?> Store(string source, string sibling) => await Exec(admin,
+            "SELECT platform.store_installation_signed_manifest($1,$2,$3,1::bigint,$4,'com.example.demo','1.0.0',$5,$6,$7,$8,$9,$10,$11,$12)",
+            tenant, work, token, bytes, hash, Array.Empty<string>(), new[] { "https://module.example" }, Array.Empty<string>(), source, sidecar, "fixture-key", sibling);
+        Assert.Equal(false, await Store("https://module.example/other.json", "https://module.example/other.json.sig.json"));
+        Assert.Equal(false, await Store("https://module.example/manifest.json", "https://module.example/other.json.sig.json"));
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var snapshotTx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await Exec(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_manifest_snapshots"));
+        Assert.Equal(true, await Store("https://module.example/manifest.json", "https://module.example/manifest.json.sig.json"));
+        Assert.Equal(sidecar, (byte[])(await Exec(owner, "SELECT sidecar_bytes FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant))!);
+        Assert.Equal("fixture-key", await Exec(owner, "SELECT publisher_key_id FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+        Assert.Equal("https://module.example/manifest.json.sig.json", await Exec(owner, "SELECT sidecar_url FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128100000_InstallationSignedArtifacts", "20261128090000_InstallationManifestSnapshots", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql, snapshot, snapshotTx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await snapshotTx.RollbackAsync();
+        var populated = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128090000_InstallationManifestSnapshots"));
+        Assert.Contains("forward fix", populated.MessageText);
+    }
+
+    [Fact]
     public async Task Readiness_rejects_unforced_manifest_snapshot_rls()
     {
         await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
         await Exec(owner, "ALTER TABLE platform.installation_manifest_snapshots NO FORCE ROW LEVEL SECURITY");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Exec(owner, "DROP TABLE platform.installation_manifest_snapshots");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, "DROP FUNCTION platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
     }
 
