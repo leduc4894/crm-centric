@@ -15,14 +15,14 @@ namespace Crm.Client.Models;
 /// Generated from JSON Schema.
 /// </summary>
 [DebuggerDisplay("{DebuggerDisplay,nq}")]
-public readonly partial struct Schema6
+public readonly partial struct InstallationIdempotencyKey
 #if NET8_0_OR_GREATER
-    : IJsonElement<Schema6>,
+    : IJsonElement<InstallationIdempotencyKey>,
       IFormattable,
       ISpanFormattable,
       IUtf8SpanFormattable
 #else
-    : IJsonElement<Schema6>,
+    : IJsonElement<InstallationIdempotencyKey>,
       IFormattable
 #endif
 {
@@ -31,7 +31,7 @@ public readonly partial struct Schema6
     private readonly int _idx;
 
     #pragma warning restore CS8618 // JsonDocument nullability
-    internal Schema6(IJsonDocument parent, int idx)
+    internal InstallationIdempotencyKey(IJsonDocument parent, int idx)
     {
         Debug.Assert(idx >= 0);
         _parent = parent;
@@ -41,7 +41,10 @@ public readonly partial struct Schema6
     /// <summary>
     /// Gets the default instance.
     /// </summary>
-    public static Schema6 DefaultInstance { get; }
+    public static InstallationIdempotencyKey DefaultInstance { get; }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetValue(out Guid value) { CheckValidInstance(); return _parent.TryGetValue(_idx, out value); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(out string? value) { CheckValidInstance(); return _parent.TryGetString(_idx, JsonTokenType.String, out value); }
@@ -62,28 +65,31 @@ public readonly partial struct Schema6
     private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static explicit operator string(Schema6 value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
+    public static implicit operator Guid(InstallationIdempotencyKey value) => value._parent.TryGetValue(value._idx, out Guid result) ? result : throw new FormatException();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static explicit operator string(InstallationIdempotencyKey value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-    public static bool operator ==(in Schema6 left, in Schema6 right)
+    public static bool operator ==(in InstallationIdempotencyKey left, in InstallationIdempotencyKey right)
     {
         return left.Equals(right);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-    public static bool operator !=(in Schema6 left, in Schema6 right)
+    public static bool operator !=(in InstallationIdempotencyKey left, in InstallationIdempotencyKey right)
     {
         return !left.Equals(right);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-    public static bool operator ==(in Schema6 left, in JsonElement right)
+    public static bool operator ==(in InstallationIdempotencyKey left, in JsonElement right)
     {
         return left.Equals(right);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-    public static bool operator !=(in Schema6 left, in JsonElement right)
+    public static bool operator !=(in InstallationIdempotencyKey left, in JsonElement right)
     {
         return !left.Equals(right);
     }
@@ -94,7 +100,7 @@ public readonly partial struct Schema6
     /// <param name="instance">The instance of this type.</param>
     /// <returns>An instance of JsonElement, initialized from the <see cref="IJsonElement{T}"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static implicit operator JsonElement(Schema6 instance)
+    public static implicit operator JsonElement(InstallationIdempotencyKey instance)
     {
         return JsonElement.From(instance);
     }
@@ -105,14 +111,14 @@ public readonly partial struct Schema6
     /// <param name="instance">The instance of this type as a JsonElement.</param>
     /// <returns>An instance of the type, initialized from the <see cref="JsonElement"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static implicit operator Schema6(JsonElement instance)
+    public static implicit operator InstallationIdempotencyKey(JsonElement instance)
     {
-        return Schema6.From(instance);
+        return InstallationIdempotencyKey.From(instance);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.From{T}(in T)"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Schema6 From<T>(in T instance)
+    public static InstallationIdempotencyKey From<T>(in T instance)
         where T : struct, IJsonElement<T>
     {
         return new(instance.ParentDocument, instance.ParentDocumentIndex);
@@ -121,53 +127,53 @@ public readonly partial struct Schema6
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{byte}, JsonDocumentOptions)"/>
     [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Schema6 ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
+    public static InstallationIdempotencyKey ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
     {
         #pragma warning disable CS0618 // Type or member is obsolete
-        return JsonElementHelpers.ParseValue<Schema6>(utf8Json, options);
+        return JsonElementHelpers.ParseValue<InstallationIdempotencyKey>(utf8Json, options);
         #pragma warning restore CS0618
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{char}, JsonDocumentOptions)"/>
     [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Schema6 ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
+    public static InstallationIdempotencyKey ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
     {
         #pragma warning disable CS0618 // Type or member is obsolete
-        return JsonElementHelpers.ParseValue<Schema6>(json, options);
+        return JsonElementHelpers.ParseValue<InstallationIdempotencyKey>(json, options);
         #pragma warning restore CS0618
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(string, JsonDocumentOptions)"/>
     [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Schema6 ParseValue(string json, JsonDocumentOptions options = default)
+    public static InstallationIdempotencyKey ParseValue(string json, JsonDocumentOptions options = default)
     {
         #pragma warning disable CS0618 // Type or member is obsolete
-        return JsonElementHelpers.ParseValue<Schema6>(json, options);
+        return JsonElementHelpers.ParseValue<InstallationIdempotencyKey>(json, options);
         #pragma warning restore CS0618
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ref Utf8JsonReader)"/>
     [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
-    public static Schema6 ParseValue(ref Utf8JsonReader reader)
+    public static InstallationIdempotencyKey ParseValue(ref Utf8JsonReader reader)
     {
         #pragma warning disable CS0618 // Type or member is obsolete
-        return JsonElementHelpers.ParseValue<Schema6>(ref reader);
+        return JsonElementHelpers.ParseValue<InstallationIdempotencyKey>(ref reader);
         #pragma warning restore CS0618
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryParseValue(ref Utf8JsonReader, out JsonElement?)"/>
-    public static bool TryParseValue(ref Utf8JsonReader reader, out Schema6? result)
+    public static bool TryParseValue(ref Utf8JsonReader reader, out InstallationIdempotencyKey? result)
     {
-        return JsonElementHelpers.TryParseValue<Schema6>(ref reader, out result);
+        return JsonElementHelpers.TryParseValue<InstallationIdempotencyKey>(ref reader, out result);
     }
 
     /// <inheritdoc/>
     public override bool Equals(object? obj)
     {
         return
-            (obj is IJsonElement value && Equals(new Schema6(value.ParentDocument, value.ParentDocumentIndex))) ||
+            (obj is IJsonElement value && Equals(new InstallationIdempotencyKey(value.ParentDocument, value.ParentDocumentIndex))) ||
             (obj is null && this.IsNull());
     }
 
@@ -236,26 +242,67 @@ public readonly partial struct Schema6
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// When a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.ToString(string?, IFormatProvider?)"/>, which accepts
+    /// standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+    /// This behaviour is identical on all target frameworks.
+    /// </para>
+    /// <para>
+    /// When <paramref name="format"/> is <see langword="null"/> or empty, the canonical
+    /// JSON string representation is returned.
+    /// </para>
+    /// </remarks>
     public string ToString(string? format, IFormatProvider? formatProvider)
     {
         CheckValidInstance();
-
+        if (!string.IsNullOrEmpty(format) && TryGetValue(out Guid value))
+            return value.ToString(format, formatProvider);
         return _parent.ToString(_idx, format, formatProvider);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.TryFormat(Span{char}, out int, ReadOnlySpan{char})"/>,
+    /// which accepts standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+    /// </para>
+    /// <para>
+    /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+    /// JSON string representation is written instead.
+    /// </para>
+    /// </remarks>
     public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
     {
         CheckValidInstance();
-
+    #if NET
+        if (!format.IsEmpty && TryGetValue(out Guid value))
+            return value.TryFormat(destination, out charsWritten, format);
+    #endif
         return _parent.TryFormat(_idx, destination, out charsWritten, format, provider);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+    /// <see cref="System.Guid.TryFormat(Span{byte}, out int, ReadOnlySpan{char})"/>,
+    /// which accepts standard .NET GUID format strings and writes UTF-8 encoded output.
+    /// </para>
+    /// <para>
+    /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+    /// JSON string representation is written as UTF-8 instead.
+    /// </para>
+    /// </remarks>
     public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
     {
         CheckValidInstance();
-
+    #if NET
+        if (!format.IsEmpty && TryGetValue(out Guid value))
+            return value.TryFormat(utf8Destination, out bytesWritten, format);
+    #endif
         return _parent.TryFormat(_idx, utf8Destination, out bytesWritten, format, provider);
     }
     /// <inheritdoc/>
@@ -288,11 +335,11 @@ public readonly partial struct Schema6
     void IJsonElement.CheckValidInstance() => CheckValidInstance();
 
 #if NET
-    static Schema6 IJsonElement<Schema6>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
+    static InstallationIdempotencyKey IJsonElement<InstallationIdempotencyKey>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
 #endif
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-    private string DebuggerDisplay => $"Schema6: ValueKind = {ValueKind} : \"{ToString()}\"";
+    private string DebuggerDisplay => $"InstallationIdempotencyKey: ValueKind = {ValueKind} : \"{ToString()}\"";
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
     IJsonDocument IJsonElement.ParentDocument => _parent;
@@ -307,7 +354,7 @@ public readonly partial struct Schema6
     JsonValueKind IJsonElement.ValueKind => ValueKind;
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Clone()"/>
-    public Schema6 Clone()
+    public InstallationIdempotencyKey Clone()
     {
         CheckValidInstance();
         if (!_parent.IsDisposable)
@@ -316,16 +363,16 @@ public readonly partial struct Schema6
             return this;
         }
 
-        return _parent.CloneElement<Schema6>(_idx);
+        return _parent.CloneElement<InstallationIdempotencyKey>(_idx);
     }
 
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Freeze()"/>
-    public Schema6 Freeze()
+    public InstallationIdempotencyKey Freeze()
     {
         CheckValidInstance();
         if (_parent is global::Corvus.Text.Json.Internal.IMutableJsonDocument mutable)
         {
-            return mutable.FreezeElement<Schema6>(_idx);
+            return mutable.FreezeElement<InstallationIdempotencyKey>(_idx);
         }
 
         return this;

@@ -741,6 +741,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Format: uuid */
+        InstallationIdempotencyKey: string;
         Problem: {
             /** Format: uri */
             type: string;
@@ -1274,7 +1276,7 @@ export interface components {
     };
     parameters: {
         /** @description Canonical UUID; same authenticated tenant and actor with the same URL returns the same acceptance receipt, different URL conflicts. */
-        InstallationIdempotencyKey: string;
+        InstallationIdempotencyKey: components["schemas"]["InstallationIdempotencyKey"];
         /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
         TenantContext: string;
         Limit: number;

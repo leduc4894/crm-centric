@@ -520,7 +520,7 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema3.Source idempotencyKey, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+    ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallationIdempotencyKey.Source idempotencyKey, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
 
     /// <summary>
     /// installModule
@@ -531,7 +531,7 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema3.Source idempotencyKey, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallationIdempotencyKey.Source idempotencyKey, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     #if NET9_0_OR_GREATER
         where TContext : allows ref struct
     #endif
@@ -782,7 +782,7 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema4.Source xWebhookKeyId, Crm.Client.Models.Schema5.Source xEventId, Crm.Client.Models.Schema6.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+    ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema3.Source xWebhookKeyId, Crm.Client.Models.Schema4.Source xEventId, Crm.Client.Models.Schema5.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
 
     /// <summary>
     /// ingestIntegrationEvent
@@ -795,7 +795,7 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync<TContext>(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema4.Source xWebhookKeyId, Crm.Client.Models.Schema5.Source xEventId, Crm.Client.Models.Schema6.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    ValueTask<IngestIntegrationEventResponse> IngestIntegrationEventAsync<TContext>(Crm.Client.Models.JsonUuid.Source xInstallationId, Crm.Client.Models.Schema3.Source xWebhookKeyId, Crm.Client.Models.Schema4.Source xEventId, Crm.Client.Models.Schema5.Source xEventTimestamp, Crm.Client.Models.CloudEvent.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     #if NET9_0_OR_GREATER
         where TContext : allows ref struct
     #endif

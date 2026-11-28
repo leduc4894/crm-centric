@@ -11,25 +11,25 @@ using global::Corvus.Text.Json;
 using global::Corvus.Text.Json.Internal;
 
 namespace Crm.Client.Models;
-public readonly partial struct Schema6
-    : IJsonElement<Schema6>
+public readonly partial struct InstallationIdempotencyKey
+    : IJsonElement<InstallationIdempotencyKey>
 {
     public static partial class JsonSchema
     {
         /// <summary>
         /// Gets a provider for the schema location from which this type was generated.
         /// </summary>
-        public static readonly JsonSchemaPathProvider SchemaLocationProvider = static (buffer, out written) => JsonSchemaEvaluation.TryCopyMessage("/components/parameters/EventTimestamp/schema"u8, buffer, out written);
+        public static readonly JsonSchemaPathProvider SchemaLocationProvider = static (buffer, out written) => JsonSchemaEvaluation.TryCopyMessage("/components/schemas/InstallationIdempotencyKey"u8, buffer, out written);
 
         /// <summary>
         /// Gets the schema location from which this type was generated, as a JSON Pointer within <see cref="SchemaDocument"/>.
         /// </summary>
-        public const string SchemaLocation = "/components/parameters/EventTimestamp/schema";
+        public const string SchemaLocation = "/components/schemas/InstallationIdempotencyKey";
 
         /// <summary>
         /// Gets the schema location from which this type was generated as a UTF-8 string.
         /// </summary>
-        public static ReadOnlySpan<byte> SchemaLocationUtf8 => "/components/parameters/EventTimestamp/schema"u8;
+        public static ReadOnlySpan<byte> SchemaLocationUtf8 => "/components/schemas/InstallationIdempotencyKey"u8;
 
         /// <summary>
         /// Gets the schema document from which this type was generated, relative to the base location for generation.
@@ -45,7 +45,7 @@ public readonly partial struct Schema6
         /// </summary>
         public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "crm-api.openapi.yaml"u8;
 
-        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(11);
+        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(155);
 
         internal static bool Evaluate(
             IJsonDocument parentDocument,

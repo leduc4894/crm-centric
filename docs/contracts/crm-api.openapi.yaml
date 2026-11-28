@@ -2565,9 +2565,7 @@ components:
       required: true
       description: Canonical UUID; same authenticated tenant and actor with the same URL returns the same acceptance receipt, different URL conflicts.
       schema:
-        type: string
-        format: uuid
-        pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        $ref: '#/components/schemas/InstallationIdempotencyKey'
     TenantContext:
       name: X-Tenant-Id
       in: header
@@ -2637,6 +2635,10 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    InstallationIdempotencyKey:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     Problem:
       type: object
       additionalProperties: false

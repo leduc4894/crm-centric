@@ -143,7 +143,9 @@ class InstallationContractTests(unittest.TestCase):
 
     def test_header_contract_rejects_bad_retry_and_preconditions(self):
         params = self.api["components"]["parameters"]
-        idem = Draft202012Validator(params["InstallationIdempotencyKey"]["schema"], format_checker=FormatChecker())
+        idem_ref = params["InstallationIdempotencyKey"]["schema"]
+        self.assertEqual(idem_ref, {"$ref": "#/components/schemas/InstallationIdempotencyKey"})
+        idem = Draft202012Validator(self.api["components"]["schemas"]["InstallationIdempotencyKey"], format_checker=FormatChecker())
         etag = Draft202012Validator(params["IfMatch"]["schema"])
         self.assertTrue(idem.is_valid(INSTALL_ID))
         for value in (INSTALL_ID.upper(), "not-a-uuid", ""):

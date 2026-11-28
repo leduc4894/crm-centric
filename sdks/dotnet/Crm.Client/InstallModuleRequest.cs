@@ -29,14 +29,14 @@ public readonly struct InstallModuleRequest : IApiRequest<InstallModuleRequest>
     /// <summary>
     /// Gets the Idempotency-Key parameter.
     /// </summary>
-    public Crm.Client.Models.Schema3 IdempotencyKey { get; init; }
+    public Crm.Client.Models.InstallationIdempotencyKey IdempotencyKey { get; init; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InstallModuleRequest"/> struct.
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
     /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
-    public InstallModuleRequest(Crm.Client.Models.JsonUuid xTenantId, Crm.Client.Models.Schema3 idempotencyKey)
+    public InstallModuleRequest(Crm.Client.Models.JsonUuid xTenantId, Crm.Client.Models.InstallationIdempotencyKey idempotencyKey)
     {
         this.XTenantId = xTenantId;
         this.IdempotencyKey = idempotencyKey;

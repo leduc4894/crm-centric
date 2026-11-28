@@ -11,7 +11,7 @@ using global::Corvus.Text.Json;
 using global::Corvus.Text.Json.Internal;
 
 namespace Crm.Client.Models;
-public readonly partial struct Schema6
+public readonly partial struct InstallationIdempotencyKey
 {
     public partial struct Mutable
 #if NET8_0_OR_GREATER
@@ -42,6 +42,9 @@ public readonly partial struct Schema6
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Guid(Mutable value) => value._parent.TryGetValue(value._idx, out Guid result) ? result : throw new FormatException();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static explicit operator string(Mutable value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
@@ -87,7 +90,7 @@ public readonly partial struct Schema6
         /// <param name="instance">The instance of this type.</param>
         /// <returns>A mutable instance.</returns>
         /// <exception cref="FormatException">Thrown if the instance is not backed by a mutable document.</exception>
-        public static explicit operator Mutable(Schema6 instance)
+        public static explicit operator Mutable(InstallationIdempotencyKey instance)
         {
             if (instance._parent is not IMutableJsonDocument doc)
             {
@@ -102,9 +105,9 @@ public readonly partial struct Schema6
         /// Converts to an immutable instance of the <see cref="Mutable"/> type.
         /// </summary>
         /// <param name="instance">The <see cref="Mutable"/> instance.</param>
-        /// <returns>An immutable instance of a <see cref="Schema6"/>, initialized from the <see cref="Mutable"/> value.</returns>
+        /// <returns>An immutable instance of a <see cref="InstallationIdempotencyKey"/>, initialized from the <see cref="Mutable"/> value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static implicit operator Schema6(Mutable instance)
+        public static implicit operator InstallationIdempotencyKey(Mutable instance)
         {
             return new(instance._parent, instance._idx);
         }
@@ -116,6 +119,9 @@ public readonly partial struct Schema6
         {
             return new(instance.ParentDocument, instance.ParentDocumentIndex);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out Guid value) { CheckValidInstance(); return _parent.TryGetValue(_idx, out value); }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryGetValue(out string? value) { CheckValidInstance(); return _parent.TryGetString(_idx, JsonTokenType.String, out value); }
@@ -133,7 +139,7 @@ public readonly partial struct Schema6
         public override bool Equals(object? obj)
         {
             return
-                (obj is IJsonElement value && Equals(new Schema6(value.ParentDocument, value.ParentDocumentIndex))) ||
+                (obj is IJsonElement value && Equals(new InstallationIdempotencyKey(value.ParentDocument, value.ParentDocumentIndex))) ||
                 (obj is null && this.IsNull());
         }
 
@@ -202,26 +208,67 @@ public readonly partial struct Schema6
         }
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// <para>
+        /// When a non-empty <paramref name="format"/> is provided, this delegates to
+        /// <see cref="System.Guid.ToString(string?, IFormatProvider?)"/>, which accepts
+        /// standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+        /// This behaviour is identical on all target frameworks.
+        /// </para>
+        /// <para>
+        /// When <paramref name="format"/> is <see langword="null"/> or empty, the canonical
+        /// JSON string representation is returned.
+        /// </para>
+        /// </remarks>
         public string ToString(string? format, IFormatProvider? formatProvider)
         {
             CheckValidInstance();
-
+            if (!string.IsNullOrEmpty(format) && TryGetValue(out Guid value))
+                return value.ToString(format, formatProvider);
             return _parent.ToString(_idx, format, formatProvider);
         }
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// <para>
+        /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+        /// <see cref="System.Guid.TryFormat(Span{char}, out int, ReadOnlySpan{char})"/>,
+        /// which accepts standard .NET GUID format strings (<c>"D"</c>, <c>"N"</c>, <c>"B"</c>, <c>"P"</c>, <c>"X"</c>).
+        /// </para>
+        /// <para>
+        /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+        /// JSON string representation is written instead.
+        /// </para>
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
             CheckValidInstance();
-
+        #if NET
+            if (!format.IsEmpty && TryGetValue(out Guid value))
+                return value.TryFormat(destination, out charsWritten, format);
+        #endif
             return _parent.TryFormat(_idx, destination, out charsWritten, format, provider);
         }
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// <para>
+        /// On .NET, when a non-empty <paramref name="format"/> is provided, this delegates to
+        /// <see cref="System.Guid.TryFormat(Span{byte}, out int, ReadOnlySpan{char})"/>,
+        /// which accepts standard .NET GUID format strings and writes UTF-8 encoded output.
+        /// </para>
+        /// <para>
+        /// On netstandard2.0, or when <paramref name="format"/> is empty, the canonical
+        /// JSON string representation is written as UTF-8 instead.
+        /// </para>
+        /// </remarks>
         public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
             CheckValidInstance();
-
+        #if NET
+            if (!format.IsEmpty && TryGetValue(out Guid value))
+                return value.TryFormat(utf8Destination, out bytesWritten, format);
+        #endif
             return _parent.TryFormat(_idx, utf8Destination, out bytesWritten, format, provider);
         }
         /// <inheritdoc/>
@@ -263,7 +310,7 @@ public readonly partial struct Schema6
 #endif
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-        private string DebuggerDisplay => $"Schema6.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
+        private string DebuggerDisplay => $"InstallationIdempotencyKey.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         IJsonDocument IJsonElement.ParentDocument => _parent;
@@ -278,17 +325,17 @@ public readonly partial struct Schema6
         JsonValueKind IJsonElement.ValueKind => ValueKind;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Clone()"/>
-        public readonly Schema6 Clone()
+        public readonly InstallationIdempotencyKey Clone()
         {
             CheckValidInstance();
-            return _parent.CloneElement<Schema6>(_idx);
+            return _parent.CloneElement<InstallationIdempotencyKey>(_idx);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Freeze()"/>
-        public readonly Schema6 Freeze()
+        public readonly InstallationIdempotencyKey Freeze()
         {
             CheckValidInstance();
-            return _parent.FreezeElement<Schema6>(_idx);
+            return _parent.FreezeElement<InstallationIdempotencyKey>(_idx);
         }
     }
 
@@ -298,6 +345,7 @@ public readonly partial struct Schema6
         {
             Unknown,
             JsonElement,
+            StringSimpleType,
             RawUtf8StringRequiresUnescaping,
             RawUtf8StringNotRequiresUnescaping,
             Utf8String,
@@ -308,6 +356,7 @@ public readonly partial struct Schema6
         private readonly JsonElement _jsonElement;
         private readonly ReadOnlySpan<byte> _utf8Backing;
         private readonly ReadOnlySpan<char> _utf16Backing;
+        private readonly SimpleTypesBacking _simpleTypeBacking;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -336,7 +385,9 @@ public readonly partial struct Schema6
             _kind = requiresUnescaping ? Kind.RawUtf8StringRequiresUnescaping : Kind.RawUtf8StringNotRequiresUnescaping;
         }
 
-        public static implicit operator Source(Schema6 instance) => new(JsonElement.From(instance));
+        private Source(Guid value) { SimpleTypesBacking.Initialize(ref _simpleTypeBacking, value, static (v, buffer, out written) => Utf8Formatter.TryFormat(v, buffer, out written)); _kind = Kind.StringSimpleType; }
+
+        public static implicit operator Source(InstallationIdempotencyKey instance) => new(JsonElement.From(instance));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator Source(ReadOnlySpan<byte> value) => new (value);
@@ -346,6 +397,9 @@ public readonly partial struct Schema6
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator Source(string value) => new (value.AsSpan());
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static implicit operator Source(Guid value) => new (value);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Source RawString(ReadOnlySpan<byte> value, bool requiresUnescaping) => new(value, requiresUnescaping);
@@ -370,6 +424,9 @@ public readonly partial struct Schema6
                     break;
                 case Kind.Utf16String:
                     valueBuilder.AddProperty(utf8Name, _utf16Backing, escapeName, nameRequiresUnescaping);
+                    break;
+                case Kind.StringSimpleType:
+                    valueBuilder.AddProperty(utf8Name, _simpleTypeBacking.Span(), escapeName, escapeValue: false, nameRequiresUnescaping, valueRequiresUnescaping: false);
                     break;
                 default:
                     Debug.Fail("Unexpected Kind");
@@ -398,6 +455,9 @@ public readonly partial struct Schema6
                 case Kind.Utf16String:
                     valueBuilder.AddPrebakedProperty(prebakedPropertyName, _utf16Backing);
                     break;
+                case Kind.StringSimpleType:
+                    valueBuilder.AddPrebakedProperty(prebakedPropertyName, _simpleTypeBacking.Span(), escapeValue: false, valueRequiresUnescaping: false);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -424,6 +484,9 @@ public readonly partial struct Schema6
                     break;
                 case Kind.Utf16String:
                     valueBuilder.AddProperty(name, _utf16Backing);
+                    break;
+                case Kind.StringSimpleType:
+                    valueBuilder.AddProperty(name, _simpleTypeBacking.Span(), escapeValue: false, valueRequiresUnescaping: false);
                     break;
                 default:
                     Debug.Fail("Unexpected Kind");
@@ -452,6 +515,9 @@ public readonly partial struct Schema6
                 case Kind.Utf16String:
                     valueBuilder.AddProperty(name, _utf16Backing);
                     break;
+                case Kind.StringSimpleType:
+                    valueBuilder.AddProperty(name, _simpleTypeBacking.Span(), escapeValue: false, valueRequiresUnescaping: false);
+                    break;
                 default:
                     Debug.Fail("Unexpected Kind");
                     break;
@@ -478,6 +544,9 @@ public readonly partial struct Schema6
                     break;
                 case Kind.Utf16String:
                     valueBuilder.AddItem(_utf16Backing);
+                    break;
+                case Kind.StringSimpleType:
+                    valueBuilder.AddItem(_simpleTypeBacking.Span(), escapeValue: false, requiresUnescaping: false);
                     break;
                 default:
                     Debug.Fail("Unexpected Kind");
@@ -508,7 +577,7 @@ public readonly partial struct Schema6
     /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.CreateBuilder(JsonWorkspace)"/>
     public JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace)
     {
-        return workspace.CreateBuilder<Schema6, Mutable>(this);
+        return workspace.CreateBuilder<InstallationIdempotencyKey, Mutable>(this);
     }
 
     /// <summary>
@@ -517,7 +586,7 @@ public readonly partial struct Schema6
     /// <param name="value">The value with which to initialize the document.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<Schema6> Create(
+    public static ParsedJsonDocument<InstallationIdempotencyKey> Create(
         scoped in Source value, int initialCapacity = 1)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
@@ -527,7 +596,7 @@ public readonly partial struct Schema6
             value.AddAsItem(ref cvb);
             Debug.Assert(cvb.MemberCount == 1);
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-            return documentBuilder.ToParsedJsonDocument<Schema6>();
+            return documentBuilder.ToParsedJsonDocument<InstallationIdempotencyKey>();
         }
         finally
         {

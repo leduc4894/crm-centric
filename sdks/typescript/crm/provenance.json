@@ -1,9 +1,9 @@
 {
   "configurationSha256": "19388964bf3aebf79eb782086da407aaec8ac8fc5b3983a1cba2131df3639b11",
-  "contractSha256": "3703e0f4a553dee064f6e48cb06c2f2a8c7056e73b4f577606629686589de4af",
+  "contractSha256": "f53bb1c357bc915d0aec9afbcdda2e07ccff820a83baef386dc6843e324a404b",
   "corvusPackageSha256": "b023226e7cffe4b58578ed51c460424cfadfbfe4b223abae020b6e5960a68051",
   "inputHashes": {
-    "crm-api.openapi.yaml": "3703e0f4a553dee064f6e48cb06c2f2a8c7056e73b4f577606629686589de4af"
+    "crm-api.openapi.yaml": "f53bb1c357bc915d0aec9afbcdda2e07ccff820a83baef386dc6843e324a404b"
   },
   "openapiTypescript": "7.13.0"
 }
