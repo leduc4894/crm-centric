@@ -1,12 +1,15 @@
+using System.Data;
 using Npgsql;
 
 namespace Platform.Infrastructure.Identity;
 
 public static class VerifiedTenantTransaction
 {
-    public static async Task<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection, string issuer, string subject, Guid tenantId, CancellationToken ct)
+    public static async Task<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection, string issuer, string subject, Guid tenantId, CancellationToken ct, IsolationLevel? isolation = null)
     {
-        var transaction = await connection.BeginTransactionAsync(ct);
+        var transaction = isolation is { } level
+            ? await connection.BeginTransactionAsync(level, ct)
+            : await connection.BeginTransactionAsync(ct);
         try
         {
             await VerifyAsync(connection, transaction, issuer, subject, tenantId, ct);

@@ -70,6 +70,67 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Readiness_rejects_acceptance_function_public_or_search_path_drift()
+    {
+        const string signature = "platform.accept_installation(uuid,text,text,uuid,text,uuid)";
+        await Scalar(owner, $"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+        await Scalar(owner, $"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
+        await Scalar(owner, $"ALTER FUNCTION {signature} SET search_path=public");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+    }
+
+    [Fact]
+    public async Task Readiness_rejects_work_access_through_set_role()
+    {
+        var elevated = "installation_extra_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync();
+        await Scalar(admin, $"CREATE ROLE {PostgresFixture.Quote(elevated)} NOLOGIN");
+        await Scalar(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(elevated)}");
+        await Scalar(admin, $"GRANT {PostgresFixture.Quote(elevated)} TO {PostgresFixture.Quote(db.ApplicationRole)} WITH INHERIT FALSE, SET TRUE");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
+    }
+
+    [Fact]
+    public async Task Acceptance_downgrade_empty_succeeds_and_populated_is_rejected()
+    {
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128020000_InstallationStorage");
+        Assert.Equal(DBNull.Value, await Scalar(owner, "SELECT to_regprocedure('platform.accept_installation(uuid,text,text,uuid,text,uuid)')::text"));
+        await migrator.MigrateAsync();
+        await Scalar(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        await Scalar(owner, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261128020000_InstallationStorage"));
+        Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM platform.installations"));
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.RepeatableRead)]
+    [InlineData(IsolationLevel.Serializable)]
+    public async Task Acceptance_downgrade_rejects_stale_snapshot_and_preserves_concurrent_insert(IsolationLevel level)
+    {
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString);
+        await snapshot.OpenAsync();
+        await using var tx = await snapshot.BeginTransactionAsync(level);
+        await Scalar(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Scalar(snapshot, "SELECT count(*) FROM platform.installations"));
+        await using (var writer = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await writer.OpenAsync();
+            await Scalar(writer, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+            await Scalar(writer, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", tenant, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        }
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128030000_InstallationAcceptance", "20261128020000_InstallationStorage", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql, snapshot, tx);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", error.MessageText, StringComparison.OrdinalIgnoreCase);
+        await tx.RollbackAsync();
+        await Scalar(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM platform.installations"));
+    }
+
+    [Fact]
     public async Task App_cannot_mutate_store_and_work_cannot_cross_tenants()
     {
         var installation = Guid.NewGuid();

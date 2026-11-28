@@ -1,3 +1,4 @@
+using System.Data;
 using Npgsql;
 using Platform.Infrastructure.Identity;
 
@@ -12,7 +13,7 @@ public static class InstallationStore
     public static async Task<InstallationReceipt> CreateAsync(NpgsqlConnection connection, Guid tenantId, string issuer,
         string subject, Guid idempotencyKey, string canonicalManifestUrl, Guid correlationId, CancellationToken ct)
     {
-        await using var transaction = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenantId, ct);
+        await using var transaction = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenantId, ct, IsolationLevel.ReadCommitted);
         InstallationReceipt receipt;
         try
         {

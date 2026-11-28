@@ -43,6 +43,20 @@ public sealed class InstallationAcceptance : Migration
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $body$ BEGIN
+            IF current_setting('transaction_isolation') <> 'read committed' THEN
+                RAISE EXCEPTION 'installation acceptance downgrade requires read committed isolation';
+            END IF;
+        END $body$;
+        LOCK TABLE platform.installations, platform.installation_work IN ACCESS EXCLUSIVE MODE;
+        DO $body$ DECLARE tenant_row record; BEGIN
+            FOR tenant_row IN SELECT id FROM platform.tenants LOOP
+                PERFORM set_config('crm.tenant_id',tenant_row.id::text,true);
+                IF EXISTS(SELECT FROM platform.installations) OR EXISTS(SELECT FROM platform.installation_work) THEN
+                    RAISE EXCEPTION 'installation data exists; back up and use a forward fix';
+                END IF;
+            END LOOP;
+        END $body$;
         DROP FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid);
         """);
 }

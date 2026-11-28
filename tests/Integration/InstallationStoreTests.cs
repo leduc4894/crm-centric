@@ -70,6 +70,17 @@ public sealed class InstallationStoreTests : IAsyncLifetime
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InstallationStore.CreateAsync(app, tenant, "issuer", "other", key, "https://module.example/manifest.json", Guid.NewGuid(), default));
     }
 
+    [Theory]
+    [InlineData("repeatable read")]
+    [InlineData("serializable")]
+    public async Task Acceptance_uses_read_committed_even_when_session_default_is_stricter(string isolation)
+    {
+        await Execute(owner, "CREATE FUNCTION platform.test_check_acceptance_isolation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'wrong isolation'; END IF; RETURN NEW; END $$");
+        await Execute(owner, "CREATE TRIGGER test_check_acceptance_isolation BEFORE INSERT ON platform.installation_work FOR EACH ROW EXECUTE FUNCTION platform.test_check_acceptance_isolation()");
+        await Execute(app, $"SET default_transaction_isolation = '{isolation}'");
+        await InstallationStore.CreateAsync(app, tenant, "issuer", "subject", Guid.NewGuid(), "https://module.example/manifest.json", Guid.NewGuid(), default);
+    }
+
     [Fact]
     public async Task Concurrent_retries_share_one_receipt_and_work()
     {
@@ -78,11 +89,38 @@ public sealed class InstallationStoreTests : IAsyncLifetime
         {
             await using var connection = new NpgsqlConnection(db.ApplicationConnectionString);
             await connection.OpenAsync();
+            await Execute(connection, "SET default_transaction_isolation = 'repeatable read'");
             return await InstallationStore.CreateAsync(connection, tenant, "issuer", "subject", key,
                 "https://module.example/manifest.json", Guid.NewGuid(), default);
         }
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Submit()));
         Assert.All(results, receipt => Assert.Equal(results[0], receipt));
+        await Execute(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installations"));
+        Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installation_work"));
+    }
+
+    [Fact]
+    public async Task Concurrent_same_key_different_urls_has_one_winner()
+    {
+        var key = Guid.NewGuid();
+        async Task<(string Url, InstallationReceipt? Receipt, Exception? Error)> Submit(string url)
+        {
+            await using var connection = new NpgsqlConnection(db.ApplicationConnectionString);
+            await connection.OpenAsync();
+            await Execute(connection, "SET default_transaction_isolation = 'serializable'");
+            try { return (url, await InstallationStore.CreateAsync(connection, tenant, "issuer", "subject", key, url, Guid.NewGuid(), default), null); }
+            catch (Exception ex) { return (url, null, ex); }
+        }
+        var results = await Task.WhenAll(Submit("https://module.example/a.json"), Submit("https://module.example/a.json"),
+            Submit("https://module.example/b.json"), Submit("https://module.example/b.json"));
+        var accepted = results.Where(r => r.Receipt is not null).ToArray();
+        var rejected = results.Where(r => r.Error is not null).ToArray();
+        Assert.Equal(2, accepted.Length);
+        Assert.Equal(2, rejected.Length);
+        Assert.All(accepted, r => Assert.Equal(accepted[0].Receipt, r.Receipt));
+        Assert.All(rejected, r => Assert.Equal("INSTALL_IDEMPOTENCY_CONFLICT", Assert.IsType<InvalidOperationException>(r.Error).Message));
+        Assert.All(rejected, r => Assert.NotEqual(accepted[0].Url, r.Url));
         await Execute(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
         Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installations"));
         Assert.Equal(1L, await Execute(owner, "SELECT count(*) FROM platform.installation_work"));
