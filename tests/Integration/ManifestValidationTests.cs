@@ -25,6 +25,28 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Installation_projection_distinguishes_schema_consent_from_other_origins()
+    {
+        var demo = Demo();
+        demo["actions"]![0]!["endpoint"] = "https://actions.example.net/run";
+        demo["healthUrl"] = "https://health.example.net/health";
+        var sameSchema = InstallationManifestProjection.Create(Validate(demo));
+        Assert.Empty(sameSchema.CrossOriginSchemaOrigins);
+        Assert.Equal(new[] { "https://actions.example.net", "https://demo.example.net", "https://health.example.net" }, sameSchema.RequestedOrigins);
+        demo["actions"]![0]!["inputSchema"]!["uri"] = "https://schemas.example.net/input.json";
+        var crossSchema = InstallationManifestProjection.Create(Validate(demo));
+        Assert.Equal(new[] { "https://schemas.example.net" }, crossSchema.CrossOriginSchemaOrigins);
+        Assert.Contains("https://schemas.example.net", crossSchema.RequestedOrigins);
+        Assert.Equal("1.0.0", crossSchema.Version);
+        Assert.Equal(new[] { "demo.actions.invoke", "demo.events.publish", "demo.panel.read" }, crossSchema.RequestedScopes);
+        demo["actions"]![0]!["inputSchema"]!["uri"] = "https://schemas.example.net:8443/input.json?rev=2";
+        demo["healthUrl"] = "https://schemas.example.net:8443/health";
+        var shared = InstallationManifestProjection.Create(Validate(demo));
+        Assert.Equal(new[] { "https://schemas.example.net:8443" }, shared.CrossOriginSchemaOrigins);
+        Assert.Equal(1, shared.RequestedOrigins.Count(origin => origin == "https://schemas.example.net:8443"));
+    }
+
+    [Fact]
     public async Task SignedDemoUsesExactPinnedSchemas()
     {
         var entry = new PublisherTrustEntry(Module, "fixture-publisher-1",
