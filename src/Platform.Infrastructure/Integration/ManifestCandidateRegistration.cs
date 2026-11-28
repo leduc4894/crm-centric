@@ -14,7 +14,7 @@ internal sealed class ManifestCandidateRegistration(SafeFetchClient client, Mani
     public async Task<RegistryResult> RegisterAsync(Uri manifestUrl, FetchPolicy policy, PublisherTrustSnapshot trust,
         Guid correlationId, CancellationToken ct)
     {
-        var candidate = await VerifyManifestAsync(manifestUrl, policy, trust, correlationId, ct);
+        var candidate = await VerifyManifestCoreAsync(manifestUrl, policy, trust, correlationId, ct, exact: false);
         var stage = CandidateStage.Schemas;
         try
         {
@@ -28,16 +28,28 @@ internal sealed class ManifestCandidateRegistration(SafeFetchClient client, Mani
     }
 
     public async Task<ValidatedManifest> VerifyManifestAsync(Uri manifestUrl, FetchPolicy policy, PublisherTrustSnapshot trust,
-        Guid correlationId, CancellationToken ct)
+        Guid correlationId, CancellationToken ct) =>
+        await VerifyManifestCoreAsync(manifestUrl, policy, trust, correlationId, ct, exact: true);
+
+    private async Task<ValidatedManifest> VerifyManifestCoreAsync(Uri manifestUrl, FetchPolicy policy, PublisherTrustSnapshot trust,
+        Guid correlationId, CancellationToken ct, bool exact)
     {
         var stage = CandidateStage.ManifestFetch;
         try
         {
-            var manifest = await client.FetchAsync(manifestUrl, policy, SafeFetchClient.ManifestLimit, ct);
+            var fetchUri = manifestUrl;
+            if (exact)
+            {
+                if (!ManifestUrlIdentity.TryCanonicalize(manifestUrl.OriginalString, out var canonical))
+                    throw new ManifestFetchException(FetchFailure.InvalidTarget);
+                fetchUri = new Uri(canonical, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
+            }
+            var manifest = await client.FetchAsync(fetchUri, policy, SafeFetchClient.ManifestLimit, ct);
             stage = CandidateStage.SidecarFetch;
-            var sidecar = await client.FetchAsync(SafeFetchClient.SidecarUri(manifestUrl), policy, SafeFetchClient.SidecarLimit, ct);
+            var sidecarUri = exact ? SafeFetchClient.ExactSidecarUri(fetchUri) : SafeFetchClient.SidecarUri(fetchUri);
+            var sidecar = await client.FetchAsync(sidecarUri, policy, SafeFetchClient.SidecarLimit, ct);
             stage = CandidateStage.Publisher;
-            var publisher = PublisherVerifier.Verify(manifest, sidecar, trust);
+            var publisher = PublisherVerifier.Verify(manifest, sidecar, trust, exactSidecar: exact);
             stage = CandidateStage.ManifestValidation;
             return ManifestValidator.Validate(manifest.Bytes.AsMemory(), publisher);
         }

@@ -24,6 +24,16 @@ public class PublisherVerifierTests
         => PublisherVerifier.Verify(body ?? manifest, sig ?? sidecar, new(1, [trust ?? entry]));
 
     [Fact]
+    public void Exact_sidecar_rejects_different_escape_spelling()
+    {
+        var options = new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true };
+        var body = manifest with { FinalUri = new Uri("https://publisher.test/%7e.json", options) };
+        var altered = sidecar with { FinalUri = new Uri("https://publisher.test/%7E.json.sig.json", options) };
+        var failure = Assert.Throws<PublisherVerificationException>(() => PublisherVerifier.Verify(body, altered, new(1, [entry]), exactSidecar:true));
+        Assert.Equal(PublisherFailure.InvalidSidecar, failure.Reason);
+    }
+
+    [Fact]
     public void KnownAnswer()
     {
         Assert.Equal(new VerifiedPublisher(Module, KeyId, 1, "82478c0cc6aa2e468f3fe87f73a13f4b2e482bdeb764e5947bf8b9e5083d1c52", null, entry.AllowedOrigins), Verify());

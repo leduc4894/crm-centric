@@ -11,6 +11,7 @@ using Integration.Fixtures;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using NSec.Cryptography;
 using Platform.Infrastructure.Integration;
@@ -23,6 +24,12 @@ public sealed partial class ManifestRegistryTests
     [Theory]
     [InlineData("exact", null, null, 6)]
     [InlineData("manifest-only", null, null, 2)]
+    [InlineData("escaped-lower", null, null, 2)]
+    [InlineData("escaped-upper", null, null, 2)]
+    [InlineData("escaped-slash", null, null, 2)]
+    [InlineData("root-manifest", null, null, 2)]
+    [InlineData("invalid-query", "ManifestFetch", FetchFailure.InvalidTarget, 0)]
+    [InlineData("invalid-dot", "ManifestFetch", FetchFailure.InvalidTarget, 0)]
     [InlineData("manifest-size", "ManifestFetch", FetchFailure.TooLarge, 1)]
     [InlineData("sidecar-size", "SidecarFetch", FetchFailure.TooLarge, 2)]
     [InlineData("changed", "Publisher", PublisherFailure.InvalidSignature, 2)]
@@ -49,7 +56,7 @@ public sealed partial class ManifestRegistryTests
         var bodies = new Dictionary<string, byte[]>();
         server.Run(async http =>
         {
-            string path = http.Request.Path + http.Request.QueryString;
+            string path = http.Features.Get<IHttpRequestFeature>()!.RawTarget!;
             paths.Enqueue(path);
             if (bodies.TryGetValue(path, out var bytes))
                 await http.Response.Body.WriteAsync(bytes);
@@ -62,6 +69,8 @@ public sealed partial class ManifestRegistryTests
             "/catalog/releases/demo.json", "/catalog/releases/demo.json.sig.json", "/schemas/demo-event.schema.json",
             "/schemas/demo-echo-input.schema.json", "/schemas/demo-echo-output.schema.json", "/schemas/demo-panel.schema.json"
         ];
+        expectedPaths[0] = scenario switch { "escaped-lower" => "/catalog/%7e.json", "escaped-upper" => "/catalog/%7E.json", "escaped-slash" => "/catalog/%2F.json", "root-manifest" => "/", "invalid-query" => "/catalog/demo.json?x=1", "invalid-dot" => "/catalog/%2e%2e/demo.json", _ => expectedPaths[0] };
+        expectedPaths[1] = expectedPaths[0] + ".sig.json";
         var json = Encoding.UTF8.GetString(Read("manifest.json")).Replace("https://demo.example.net", origin.GetLeftPart(UriPartial.Authority));
         var manifest = Encoding.UTF8.GetBytes(json.PadRight(scenario == "manifest-size" ? 262145 : 262144));
         using var signingKey = Key.Create(SignatureAlgorithm.Ed25519);
@@ -84,11 +93,17 @@ public sealed partial class ManifestRegistryTests
         var client = new SafeFetchClient((_, _) => Task.FromResult(new[] { address }), cert);
         var operation = new ManifestCandidateRegistration(client, registry);
         Task<RegistryResult> Register() => operation.RegisterAsync(new Uri(origin, expectedPaths[0]), policy, trust, correlationId, default);
-        if (scenario == "manifest-only")
+        if (scenario is "manifest-only" or "escaped-lower" or "escaped-upper" or "escaped-slash" or "root-manifest")
         {
             await operation.VerifyManifestAsync(new Uri(origin, expectedPaths[0]), policy, trust, correlationId, default);
             Assert.Equal(0L, await Scalar("SELECT count(*) FROM platform.manifest_candidates"));
             Assert.Equal(0L, await Scalar("SELECT count(*) FROM platform.manifest_schemas"));
+        }
+        else if (scenario is "invalid-query" or "invalid-dot")
+        {
+            var error = await Assert.ThrowsAsync<CandidateRegistrationException>(() => operation.VerifyManifestAsync(new Uri(origin, expectedPaths[0]), policy, trust, correlationId, default));
+            Assert.Equal(CandidateStage.ManifestFetch, error.Stage);
+            Assert.Equal(FetchFailure.InvalidTarget, error.Reason);
         }
         else if (failedStage is null)
         {

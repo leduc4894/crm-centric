@@ -30,6 +30,15 @@ internal sealed class SafeFetchClient
         return uri;
     }
 
+    internal static Uri ExactSidecarUri(Uri manifestUrl)
+    {
+        FetchPolicy.Origin(manifestUrl);
+        if (!ManifestUrlIdentity.TryCanonicalize(manifestUrl.OriginalString, out var canonical) ||
+            !Uri.TryCreate(canonical + ".sig.json", new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true }, out var uri))
+            throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        return uri;
+    }
+
     public Task<FetchResult> FetchAsync(Uri uri, FetchPolicy policy, int maxBytes, CancellationToken ct)
     {
         policy.Validate(uri);

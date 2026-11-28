@@ -8,7 +8,7 @@ namespace Platform.Infrastructure.Integration;
 
 internal static class PublisherVerifier
 {
-    public static VerifiedPublisher Verify(FetchResult manifest, FetchResult sidecar, PublisherTrustSnapshot trust)
+    public static VerifiedPublisher Verify(FetchResult manifest, FetchResult sidecar, PublisherTrustSnapshot trust, bool exactSidecar = false)
     {
         if (manifest.Bytes.AsSpan().Length > SafeFetchClient.ManifestLimit)
             throw new PublisherVerificationException(PublisherFailure.InvalidManifest);
@@ -38,7 +38,9 @@ internal static class PublisherVerifier
             string origin = FetchPolicy.Origin(manifest.FinalUri);
             if (FetchPolicy.Origin(sidecar.FinalUri) != origin || !entry.AllowedOrigins.Any(u => FetchPolicy.Origin(u) == origin))
                 throw new PublisherVerificationException(PublisherFailure.OriginDenied);
-            if (sidecar.FinalUri != SafeFetchClient.SidecarUri(manifest.FinalUri))
+            if (exactSidecar
+                ? !string.Equals(sidecar.FinalUri.OriginalString, SafeFetchClient.ExactSidecarUri(manifest.FinalUri).OriginalString, StringComparison.Ordinal)
+                : sidecar.FinalUri != SafeFetchClient.SidecarUri(manifest.FinalUri))
                 throw new PublisherVerificationException(PublisherFailure.InvalidSidecar);
         }
         catch (ManifestFetchException)
