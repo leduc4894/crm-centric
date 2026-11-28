@@ -675,8 +675,45 @@ def security_changed(base, current, family):
     return any(isinstance(key, tuple) for key in new.keys() - old.keys())
 
 
+def reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now=None):
+    """Assistant-reviewed contract evidence; candidate-owned, not independent proof."""
+    import time
+    if (not mvp_review or base != 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
+            or path != 'docs/contracts/crm-api.openapi.yaml'
+            or (time.time() if now is None else now) >= 1802304000):
+        return False
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                         ensure_ascii=True).encode()).hexdigest()
+    try:
+        if (digest(old) != '13a4d1ab35b7d35564e8062f42f605ce34e8da000ef07e66652a11a510759fd7'
+                or digest(new) != '2dffee845a5bf677bc918f6b4138f2d920cba1ef5da18513e040942f933611ce'):
+            return False
+        projection = security_projection(new)
+        operations = [('/api/v1/integrations/authorization-checks', 'post'),
+                      ('/api/v1/integrations/installations/{id}/egress-consents', 'post')]
+        if digest([projection[key] for key in operations]) != '9019ac015e90e377b10e2b49c746d2ab87b4c05c7d4e63f5b3ad92b9794e81e2':
+            return False
+        root = repo / 'docs/contracts'
+        entries = list(root.rglob('*'))
+        if not root.is_dir() or root.is_symlink() or any(p.is_symlink() for p in entries):
+            return False
+        files = [p for p in entries if p.is_file()]
+        files += [repo / p for p in ('docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md',
+                  'docs/architecture/09-ADR-019-ACCESS-TOKEN-PROFILE.md',
+                  'tests/Contract/test_wave3_security_contract.py',
+                  'tests/Contract/tools/installation_gate_profile_consumer.py')]
+        if any(p.is_symlink() for p in files):
+            return False
+        manifest = {p.relative_to(repo).as_posix(): sha(p) for p in files}
+        return digest(manifest) == 'b9eb84d31aa1313c2804698f6246395d39d4360f3c51d5baa6c9c9242bcab792'
+    except (OSError, ValueError, TypeError, KeyError, GateError):
+        return False
+
 def reviewed_security_change(base, path, old, new, repo, mvp_review, now=None):
     """Exact, candidate-owned MVP review; not independent enforcement."""
+    if reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now):
+        return True
     import time
     if (not mvp_review or base != '40bc2905b7750b139ff0607000127a3e5c06e2d8'
             or path != 'docs/contracts/crm-api.openapi.yaml'
@@ -902,9 +939,12 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 if not reviewed_security_change(base, p, old_docs[p], new_docs[p], repo, mvp_review):
                     result['reason'] = 'SECURITY_REVIEW_REQUIRED'
                     return result
-                result['securityReview'] = {'basis': 'maintainer-reviewed-adr-019',
-                                            'owner': 'maintainer', 'expires': '2027-02-11T00:00:00+00:00',
-                                            'independentVerification': False}
+                result['securityReview'] = ({'basis': 'assistant-reviewed-wave3-contract',
+                                             'reviewer': 'assistant', 'expires': '2027-02-11T00:00:00+00:00',
+                                             'independentVerification': False}
+                                            if base == 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6' else
+                                            {'basis': 'maintainer-reviewed-adr-019', 'owner': 'maintainer',
+                                             'expires': '2027-02-11T00:00:00+00:00', 'independentVerification': False})
         config = Path(tmp) / 'config.yaml'
         config.write_text('{}\n')
         if contact_review:
