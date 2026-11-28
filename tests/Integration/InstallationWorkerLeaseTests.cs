@@ -948,6 +948,10 @@ print(r.stdout.strip())
     [InlineData("commit-cancel-inflight")]
     [InlineData("cycle-success")]
     [InlineData("cycle-trust-revoked")]
+    [InlineData("cycle-lease-expired")]
+    [InlineData("cycle-forged-source")]
+    [InlineData("cycle-commit-unknown")]
+    [InlineData("cycle-fair")]
     public async Task Bootstrap_worker_fetches_two_permitted_artifacts_then_rechecks_current_trust(string scenario)
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
@@ -970,12 +974,21 @@ print(r.stdout.strip())
         var trust = JsonSerializer.SerializeToUtf8Bytes(new { publishers = new[] { new { moduleId = "com.example.demo", keyId = "fixture-publisher-1", publicKey = Convert.ToBase64String(key), status = "active", allowedOrigins = new[] { "https://demo.example.net", origin } } }, namespaces = new[] { new { moduleId = "com.example.demo", prefix = "demo." } } });
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
         await Exec(owner, "UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1", tenant, source);
+        if (scenario == "cycle-fair")
+        {
+            await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
+            await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", other.ToString());
+            var second = Guid.NewGuid();
+            await Exec(owner, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,$3,'issuer','subject',$4,decode(repeat('ab',32),'hex'),$5)", other, second, source, Guid.NewGuid(), Guid.NewGuid());
+            await Exec(owner, "INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)", other, Guid.NewGuid(), second);
+            await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        }
         await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", trust, Guid.NewGuid(), 0L);
         if (scenario is "trust-revoked" or "cycle-trust-revoked")
             revoke = async () => { var revoked = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(trust).Replace("\"active\"", "\"revoked\"", StringComparison.Ordinal)); await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", revoked, Guid.NewGuid(), 1L); };
         if (scenario == "actor-revoked")
             revoke = async () => { await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant); };
-        if (scenario == "lease-expired")
+        if (scenario is "lease-expired" or "cycle-lease-expired")
             revoke = async () => { await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work); };
         if (scenario == "commit-failure")
         {
@@ -1003,8 +1016,21 @@ print(r.stdout.strip())
         if (scenario.StartsWith("cycle-", StringComparison.Ordinal))
         {
             await using var cycleDb = NpgsqlDataSource.Create(connectionString);
+            var log = new WorkerLog(); var cycleSeen = new List<Guid>();
             Assert.NotNull(await InstallationWorkerCycle.RunPageAsync(cycleDb, null, 100, capability, fetch,
-                (_, _, _, _) => Task.FromResult(source), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default, TimeSpan.FromMilliseconds(50)));
+                (selected, _, _, _) => { cycleSeen.Add(selected); if (scenario == "cycle-fair" && cycleSeen.Count == 1) throw new IOException("sensitive-test-value"); return Task.FromResult(scenario == "cycle-forged-source" ? origin + "/forged.json" : source); }, log, default, TimeSpan.FromMilliseconds(50),
+                scenario == "cycle-commit-unknown" ? () => throw new IOException("sensitive-test-value") : null));
+            if (scenario == "cycle-commit-unknown") Assert.Contains(log.Messages, m => m.Contains("INSTALL_COMMIT_UNKNOWN"));
+            Assert.DoesNotContain(log.Messages, m => m.Contains("sensitive-test-value"));
+            if (scenario == "cycle-fair")
+            {
+                Assert.Equal(2, cycleSeen.Count); Assert.Equal(new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
+                await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", cycleSeen[0].ToString());
+                Assert.Equal("failed", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", cycleSeen[0]));
+                await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", cycleSeen[1].ToString());
+                Assert.Equal("fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", cycleSeen[1]));
+                return;
+            }
         }
         else if (scenario == "trust-revoked")
         {
@@ -1046,11 +1072,11 @@ print(r.stdout.strip())
         }
         else
             Assert.True(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
-        Assert.Equal(new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
-        Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND consumed_at IS NOT NULL", tenant));
-        var committed = scenario is "success" or "cycle-success" or "commit-unknown" or "commit-cancel";
+        Assert.Equal(scenario == "cycle-forged-source" ? Array.Empty<string>() : new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
+        Assert.Equal(scenario == "cycle-forged-source" ? 0L : 2L, await Exec(owner, "SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND consumed_at IS NOT NULL", tenant));
+        var committed = scenario is "success" or "cycle-success" or "cycle-commit-unknown" or "commit-unknown" or "commit-cancel";
         Assert.Equal(committed ? 1L : 0L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
-        Assert.Equal(committed ? "fetching_schemas" : scenario == "cycle-trust-revoked" ? "failed" : "pending_manifest", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(committed ? "fetching_schemas" : scenario is "cycle-trust-revoked" or "cycle-forged-source" ? "failed" : "pending_manifest", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
         Assert.Equal(originalCorrelation, await Exec(owner, "SELECT correlation_id FROM platform.installations WHERE tenant_id=$1", tenant));
     }
 
