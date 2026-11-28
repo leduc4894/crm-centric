@@ -24,6 +24,22 @@ public class ManifestValidationTests
         return ManifestValidator.Validate(bytes, Proof(bytes, prefix));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Installation_projection_rejects_noncanonical_schema_even_when_uri_equality_deduplicates_it(bool canonicalFirst)
+    {
+        var demo = Demo();
+        var original = demo["events"]![0]!["schema"]!;
+        original["uri"] = canonicalFirst ? "https://127.0.0.1/shared.json" : "https://127.1/shared.json";
+        var duplicate = original.DeepClone();
+        duplicate["uri"] = canonicalFirst ? "https://127.1/shared.json" : "https://127.0.0.1/shared.json";
+        demo["actions"]![0]!["inputSchema"] = duplicate;
+        var candidate = Validate(demo);
+        var error = Assert.Throws<ManifestFetchException>(() => InstallationManifestProjection.Create(candidate));
+        Assert.Equal(FetchFailure.InvalidTarget, error.Reason);
+    }
+
     [Fact]
     public void Installation_projection_rejects_noncanonical_raw_signed_authorities()
     {

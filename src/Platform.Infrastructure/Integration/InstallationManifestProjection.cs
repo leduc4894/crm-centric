@@ -12,6 +12,14 @@ internal sealed record InstallationManifestProjection(string ModuleId, string Ve
         var all = new HashSet<string>(StringComparer.Ordinal);
         var schemaOrigins = new HashSet<string>(StringComparer.Ordinal);
         string baseOrigin = Origin(manifest.BaseUrl);
+        // Inspect every signed spelling before SchemaReference.Uri equality can
+        // collapse distinct raw authorities during validation.
+        foreach (var kind in new[] { "events", "actions", "panels" })
+            if (manifest.Document.TryGetProperty(kind, out var signedDescriptors))
+                foreach (var descriptor in signedDescriptors.EnumerateArray())
+                    foreach (var field in new[] { "schema", "inputSchema", "outputSchema" })
+                        if (descriptor.TryGetProperty(field, out var schema))
+                            _ = Origin(new Uri(schema.GetProperty("uri").GetString()!, UriKind.Absolute));
         foreach (var schema in manifest.SchemaReferences)
         {
             var origin = Origin(schema.Uri);
