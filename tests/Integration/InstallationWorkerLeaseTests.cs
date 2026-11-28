@@ -36,6 +36,47 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Claim_and_heartbeat_reject_stale_snapshot_isolation()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        foreach (var level in new[] { "repeatable read", "serializable" })
+        {
+            await Exec(admin, $"SET default_transaction_isolation='{level}'");
+            var claim = await Assert.ThrowsAsync<PostgresException>(() => Exec(admin, "SELECT * FROM platform.claim_installation_work($1)", tenant));
+            Assert.Contains("read committed", claim.MessageText);
+            var heartbeat = await Assert.ThrowsAsync<PostgresException>(() => Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, 1L));
+            Assert.Contains("read committed", heartbeat.MessageText);
+        }
+    }
+
+    [Fact]
+    public async Task Claim_skips_installation_locked_by_uninstall()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await using var uninstall = await owner.BeginTransactionAsync();
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Null(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant).WaitAsync(TimeSpan.FromSeconds(4)));
+        await uninstall.CommitAsync();
+        Assert.Null(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
+    }
+
+    [Fact]
+    public async Task Heartbeat_waits_for_uninstall_then_observes_committed_phase()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        await using var uninstall = await owner.BeginTransactionAsync();
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        var heartbeat = Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, token);
+        Assert.NotSame(heartbeat, await Task.WhenAny(heartbeat, Task.Delay(250)));
+        await uninstall.CommitAsync();
+        Assert.Equal(false, await heartbeat.WaitAsync(TimeSpan.FromSeconds(4)));
+    }
+
+    [Fact]
     public async Task Claim_rejects_uninstalled_or_exhausted_work_and_app_cannot_claim()
     {
         await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
