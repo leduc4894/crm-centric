@@ -57,6 +57,39 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Policy_network_upgrade_refuses_history_without_pinned_networks()
+    {
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128180000_InstallationBootstrapDeadline");
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var tx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_egress_policy_history"));
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://module.example" },Guid.NewGuid(),0L));
+        var sql = migrator.GenerateScript("20261128180000_InstallationBootstrapDeadline", "20261128190000_InstallationEgressNetworks", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql,snapshot,tx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await tx.RollbackAsync();
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Contains("reviewed network migration", error.MessageText);
+        Assert.Equal(1L, await Exec(owner,"SELECT count(*) FROM platform.installation_egress_policy_history"));
+    }
+
+    [Fact]
+    public async Task Operator_policy_pins_only_canonical_private_cidrs_in_revision_history()
+    {
+        var origins = new[] { "https://module.example" };
+        var networks = new[] { "10.0.0.0/8", "fd00::/8" };
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",origins,networks,Guid.NewGuid(),0L));
+        Assert.Equal(networks, (string[])(await Exec(owner,"SELECT allowed_private_networks FROM platform.installation_egress_policy_history WHERE revision=1"))!);
+        Assert.Equal(true, await Exec(owner,"SELECT profile_hash=sha256(convert_to(json_build_object('origins',allowed_origins,'privateNetworks',allowed_private_networks)::text,'UTF8')) FROM platform.installation_egress_policy_history WHERE revision=1"));
+        foreach (var invalid in new[] { "0.0.0.0/0", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "10.0.0.1/8", "fc00::/6", "fe80::/10" })
+            await Assert.ThrowsAsync<PostgresException>(() => Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",origins,new[] { invalid },Guid.NewGuid(),1L));
+        Assert.Equal(2L, await Exec(owner,"SELECT platform.replace_installation_egress_policy($1,$2,$3)",origins,Guid.NewGuid(),1L));
+        Assert.Empty((string[])(await Exec(owner,"SELECT allowed_private_networks FROM platform.installation_egress_policy_history WHERE revision=2"))!);
+    }
+
+    [Fact]
     public async Task Bootstrap_https_fetch_reaches_server_only_after_permit_commit()
     {
         var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
