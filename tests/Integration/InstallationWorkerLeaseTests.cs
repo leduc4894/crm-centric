@@ -253,6 +253,57 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Capability_https_fetch_reaches_server_only_after_permit_commit()
+    {
+        var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=module.example",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder(); names.AddDnsName("module.example"); request.CertificateExtensions.Add(names.Build());
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
+        await using var server = builder.Build();
+        var observedCommitted = false; var received = 0; Guid permitId = default;
+        server.Run(async http => {
+            Interlocked.Increment(ref received);
+            observedCommitted = await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,permitId) is true;
+            await http.Response.Body.WriteAsync("fixture"u8.ToArray());
+        });
+        await server.StartAsync();
+        var uri = new Uri(new UriBuilder(server.Urls.Single()) { Host="module.example", Path="/manifest.json" }.Uri.AbsoluteUri);
+        var origin = uri.GetLeftPart(UriPartial.Authority);
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, "UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,uri.OriginalString);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        var privateRanges = new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse);
+        var operatorNetworks = privateRanges.Any(range => range.Contains(address)) ? new[] { address + "/32" } : Array.Empty<string>();
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },operatorNetworks,Guid.NewGuid(),0L);
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await using var capability = new BootstrapCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address }));
+        var attempt = await capability.IssueAsync(tenant,work,token,"manifest",uri.OriginalString,Guid.NewGuid(),default);
+        permitId=attempt.PermitId;
+        var client = new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),certificate);
+        var response = await client.FetchBootstrapAsync(1024,attempt,capability,default);
+        Assert.Equal("fixture",Encoding.UTF8.GetString(response.Bytes.AsSpan()));
+        Assert.True(observedCommitted);
+        Assert.Equal(1, received);
+        using var wrongKey = RSA.Create(2048);
+        var wrongRequest = new CertificateRequest("CN=wrong.example",wrongKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        using var wrongRoot = wrongRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var badAttempt = await capability.IssueAsync(tenant,work,token,"manifest",uri.OriginalString,Guid.NewGuid(),default);
+        var untrusted = new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),wrongRoot);
+        var failure = await Assert.ThrowsAsync<ManifestFetchException>(() => untrusted.FetchBootstrapAsync(1024,badAttempt,capability,default));
+        Assert.Equal(FetchFailure.Transport, failure.Reason);
+        Assert.Equal(1, received);
+        Assert.Equal(true, await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,badAttempt.PermitId));
+    }
+
+    [Fact]
     public async Task Bootstrap_https_fetch_reaches_server_only_after_permit_commit()
     {
         var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)

@@ -76,6 +76,31 @@ internal sealed class SafeFetchClient
         });
     }
 
+    internal Task<FetchResult> FetchBootstrapAsync(int maxBytes, BootstrapCapabilityAttempt permit,
+        BootstrapCapabilityClient capability, CancellationToken ct)
+    {
+        var raw = permit.Destination;
+        var manifest = permit.Kind switch
+        {
+            "manifest" => raw,
+            "sidecar" when raw.EndsWith(".sig.json", StringComparison.Ordinal) => raw[..^9],
+            _ => throw new ManifestFetchException(FetchFailure.InvalidTarget)
+        };
+        if (!ManifestUrlIdentity.TryCanonicalize(manifest, out var canonical) || canonical != manifest)
+            throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        if (maxBytes <= 0 || maxBytes > (permit.Kind == "sidecar" ? SidecarLimit : ManifestLimit))
+            throw new ManifestFetchException(FetchFailure.TooLarge);
+        var uri = new Uri(raw, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
+        var policy = new FetchPolicy(uri);
+        policy.Validate(uri);
+        return FetchValidatedAsync(uri, policy, maxBytes, ct, (endpoint, token) =>
+        {
+            if (!string.Equals(endpoint.Host, uri.IdnHost, StringComparison.OrdinalIgnoreCase) || endpoint.Port != uri.Port)
+                throw new ManifestFetchException(FetchFailure.InvalidTarget);
+            return new ValueTask<Stream>(capability.ConnectAsync(permit, token));
+        });
+    }
+
     private async Task<FetchResult> FetchValidatedAsync(Uri uri, FetchPolicy policy, int maxBytes, CancellationToken ct,
         Func<DnsEndPoint,CancellationToken,ValueTask<Stream>>? connector = null)
     {
