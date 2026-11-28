@@ -14,26 +14,27 @@ internal static class InstallationLeaseHeartbeat
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromSeconds(10)) throw new ArgumentOutOfRangeException(nameof(heartbeatTimeout));
         if (correlation == Guid.Empty) correlation = Guid.NewGuid();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task Renew()
+        {
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+                deadline.CancelAfter(timeout);
+                await using var connection = await source.OpenConnectionAsync(deadline.Token);
+                await using var command = new NpgsqlCommand("SELECT platform.heartbeat_installation_work(@tenant,@work,@token)", connection);
+                command.Parameters.AddWithValue("tenant", tenant); command.Parameters.AddWithValue("work", work); command.Parameters.AddWithValue("token", token);
+                if (await command.ExecuteScalarAsync(deadline.Token) is not true)
+                    throw new BootstrapProcessingException("INSTALL_LEASE_LOST", correlation, new InvalidOperationException("lease unavailable"));
+            }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
+            catch (BootstrapProcessingException) { throw; }
+            catch (Exception ex) { throw new BootstrapProcessingException("INSTALL_LEASE_UNAVAILABLE", correlation, ex); }
+        }
         async Task Monitor()
         {
-            while (true)
-            {
-                await Task.Delay(interval, linked.Token);
-                try
-                {
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
-                    deadline.CancelAfter(timeout);
-                    await using var connection = await source.OpenConnectionAsync(deadline.Token);
-                    await using var command = new NpgsqlCommand("SELECT platform.heartbeat_installation_work(@tenant,@work,@token)", connection);
-                    command.Parameters.AddWithValue("tenant", tenant); command.Parameters.AddWithValue("work", work); command.Parameters.AddWithValue("token", token);
-                    if (await command.ExecuteScalarAsync(deadline.Token) is not true)
-                        throw new BootstrapProcessingException("INSTALL_LEASE_LOST", correlation, new InvalidOperationException("lease unavailable"));
-                }
-                catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
-                catch (BootstrapProcessingException) { throw; }
-                catch (Exception ex) { throw new BootstrapProcessingException("INSTALL_LEASE_UNAVAILABLE", correlation, ex); }
-            }
+            while (true) { await Task.Delay(interval, linked.Token); await Renew(); }
         }
+        await Renew();
         var operation = process(linked.Token);
         var heartbeat = Monitor();
         await Task.WhenAny(operation, heartbeat);

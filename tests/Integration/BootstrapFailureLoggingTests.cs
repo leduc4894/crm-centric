@@ -53,6 +53,15 @@ public sealed class BootstrapFailureLoggingTests
         Assert.NotEqual(Guid.Empty, error.CorrelationId);
     }
 
+    [Fact]
+    public async Task Heartbeat_unreachable_database_never_starts_callback()
+    {
+        await using var source = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=fixture;Database=fixture;Timeout=1;Pooling=false");
+        var called = false; var correlation = Guid.NewGuid();
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationLeaseHeartbeat.RunAsync(source, Guid.NewGuid(), Guid.NewGuid(), 1, correlation, TimeSpan.FromMilliseconds(50), _ => { called = true; return Task.CompletedTask; }, default, TimeSpan.FromMilliseconds(150)).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("INSTALL_LEASE_UNAVAILABLE", error.Reason); Assert.Equal(correlation, error.CorrelationId); Assert.False(called);
+    }
+
     [Theory]
     [InlineData("Timeout", "INSTALL_FETCH_TIMEOUT")]
     [InlineData("Transport", "INSTALL_FETCH_TRANSPORT")]
