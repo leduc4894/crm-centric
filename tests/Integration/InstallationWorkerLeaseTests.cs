@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using System.Data;
 using Npgsql;
+using Platform.Infrastructure.Integration;
+using System.Text;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -40,6 +42,49 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Locked_trust_reader_rejects_wrong_connection_and_stale_snapshot_transaction()
+    {
+        await using (var tx = await admin.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationTrustHeadReader.ReadLockedAsync(admin, tx, default));
+            Assert.Equal("INSTALL_TRUST_TRANSACTION_INVALID", error.Message);
+        }
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationTrustHeadReader.ReadLockedAsync(owner, tx, default));
+            Assert.Equal("INSTALL_TRUST_TRANSACTION_INVALID", error.Message);
+        }
+    }
+
+    [Fact]
+    public async Task Locked_trust_reader_rejects_absent_or_invalid_head_and_keeps_guard_until_commit()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        await using (var empty = await admin.BeginTransactionAsync())
+        {
+            var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationTrustHeadReader.ReadLockedAsync(admin, empty, default));
+            Assert.Equal("INSTALL_TRUST_UNAVAILABLE", unavailable.Message);
+            await empty.RollbackAsync();
+        }
+        const string valid = "{\"publishers\":[],\"namespaces\":[]}";
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Encoding.UTF8.GetBytes(valid), Guid.NewGuid(), 0L));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var trust = await InstallationTrustHeadReader.ReadLockedAsync(admin, tx, default);
+            Assert.Equal(1L, trust.Revision);
+            Assert.Empty(trust.Entries);
+            var replace = Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "invalid"u8.ToArray(), Guid.NewGuid(), 1L);
+            Assert.NotSame(replace, await Task.WhenAny(replace, Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal(2L, await replace.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
+        await using var malformed = await admin.BeginTransactionAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(() => InstallationTrustHeadReader.ReadLockedAsync(admin, malformed, default));
+        await malformed.RollbackAsync();
+    }
+
     [Fact]
     public async Task Trust_downgrade_rejects_stale_snapshot_and_preserves_history()
     {
