@@ -946,6 +946,8 @@ print(r.stdout.strip())
     [InlineData("commit-unknown")]
     [InlineData("commit-cancel")]
     [InlineData("commit-cancel-inflight")]
+    [InlineData("cycle-success")]
+    [InlineData("cycle-trust-revoked")]
     public async Task Bootstrap_worker_fetches_two_permitted_artifacts_then_rechecks_current_trust(string scenario)
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
@@ -969,7 +971,7 @@ print(r.stdout.strip())
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
         await Exec(owner, "UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1", tenant, source);
         await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", trust, Guid.NewGuid(), 0L);
-        if (scenario == "trust-revoked")
+        if (scenario is "trust-revoked" or "cycle-trust-revoked")
             revoke = async () => { var revoked = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(trust).Replace("\"active\"", "\"revoked\"", StringComparison.Ordinal)); await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", revoked, Guid.NewGuid(), 1L); };
         if (scenario == "actor-revoked")
             revoke = async () => { await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant); };
@@ -988,16 +990,23 @@ print(r.stdout.strip())
         }
         var ranges = new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse);
         await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { origin }, ranges.Any(n => n.Contains(address)) ? new[] { address + "/32" } : Array.Empty<string>(), Guid.NewGuid(), 0L);
+        if (scenario.StartsWith("cycle-", StringComparison.Ordinal)) await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
         await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text) TO {PostgresFixture.Quote(workerRole)}");
         await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
         await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
-        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var token = scenario.StartsWith("cycle-", StringComparison.Ordinal) ? 0L : (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
         var originalCorrelation = (Guid)(await Exec(owner, "SELECT correlation_id FROM platform.installations WHERE tenant_id=$1", tenant))!;
         var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
         await using var capability = new BootstrapCapabilityClient(connectionString, (_, _) => Task.FromResult(new[] { address }));
         var fetch = new SafeFetchClient((_, _) => Task.FromResult(new[] { address }), certificate);
         var processingCorrelation = Guid.NewGuid();
-        if (scenario == "trust-revoked")
+        if (scenario.StartsWith("cycle-", StringComparison.Ordinal))
+        {
+            await using var cycleDb = NpgsqlDataSource.Create(connectionString);
+            Assert.NotNull(await InstallationWorkerCycle.RunPageAsync(cycleDb, null, 100, capability, fetch,
+                (_, _, _, _) => Task.FromResult(source), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default, TimeSpan.FromMilliseconds(50)));
+        }
+        else if (scenario == "trust-revoked")
         {
             var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default));
             Assert.Equal("INSTALL_SIGNATURE_INVALID", error.Reason);
@@ -1039,9 +1048,9 @@ print(r.stdout.strip())
             Assert.True(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
         Assert.Equal(new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
         Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND consumed_at IS NOT NULL", tenant));
-        var committed = scenario is "success" or "commit-unknown" or "commit-cancel";
+        var committed = scenario is "success" or "cycle-success" or "commit-unknown" or "commit-cancel";
         Assert.Equal(committed ? 1L : 0L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
-        Assert.Equal(committed ? "fetching_schemas" : "pending_manifest", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(committed ? "fetching_schemas" : scenario == "cycle-trust-revoked" ? "failed" : "pending_manifest", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
         Assert.Equal(originalCorrelation, await Exec(owner, "SELECT correlation_id FROM platform.installations WHERE tenant_id=$1", tenant));
     }
 

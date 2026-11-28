@@ -50,7 +50,7 @@ internal static class InstallationWorkerScan
             {
                 var error = ex as BootstrapProcessingException ?? new BootstrapProcessingException("INSTALL_BOOTSTRAP_FAILED", correlation, ex);
                 BootstrapFailureLogging.Write(logger, error);
-                if (error.Reason is "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED") continue;
+                if (error.Reason is "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED" or "INSTALL_LEASE_LOST" or "INSTALL_LEASE_UNAVAILABLE") continue;
                 var reason = error.Reason switch { "INSTALL_FETCH_TIMEOUT" => "INSTALL_FETCH_TIMEOUT", "INSTALL_FETCH_TRANSPORT" => "INSTALL_FETCH_TRANSPORT", "INSTALL_SIGNATURE_INVALID" => "INSTALL_SIGNATURE_INVALID", "INSTALL_MANIFEST_INVALID" => "INSTALL_MANIFEST_INVALID", _ => "INSTALL_INTERNAL_ERROR" };
                 try
                 {
