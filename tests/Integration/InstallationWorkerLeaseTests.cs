@@ -27,6 +27,14 @@ namespace Integration;
 
 public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
 {
+    private sealed class WorkerLog : ILogger
+    {
+        internal readonly List<string> Messages = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        { Assert.Null(exception); Messages.Add(formatter(state, exception)); }
+    }
     private readonly PostgresFixture db = new(durableCommits: true);
     private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid(), work = Guid.NewGuid();
     private readonly string workerRole = "worker_" + Guid.NewGuid().ToString("N");
@@ -76,8 +84,12 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var claim = Assert.Single(claims);
         Assert.Equal(tenant, claim.Tenant); Assert.Equal(work, claim.Work); Assert.True(claim.Token > 0);
     }
-    [Fact]
-    public async Task Worker_scan_retries_failed_tenant_and_continues_page()
+    [Theory]
+    [InlineData("INSTALL_FETCH_TIMEOUT", "pending")]
+    [InlineData("INSTALL_MANIFEST_INVALID", "failed")]
+    [InlineData("INSTALL_SIGNATURE_INVALID", "failed")]
+    [InlineData("INSTALL_BOOTSTRAP_FAILED", "failed")]
+    public async Task Worker_scan_retries_failed_tenant_and_continues_page(string reason, string expectedState)
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
         await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", other.ToString());
@@ -88,11 +100,11 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
         await using var worker = NpgsqlDataSource.Create(connectionString);
         var seen = new List<Guid>();
-        Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct) { seen.Add(selected); if (seen.Count == 1) throw new IOException("secret-not-for-log"); return Task.CompletedTask; }
+        Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct) { seen.Add(selected); if (seen.Count == 1) throw new BootstrapProcessingException(reason, correlation, new IOException("secret-not-for-log")); return Task.CompletedTask; }
         var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 100, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.NotNull(cursor); Assert.Equal(2, seen.Count);
         await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", seen[0].ToString());
-        Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", seen[0]));
+        Assert.Equal(expectedState, await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", seen[0]));
     }
     [Fact]
     public async Task Worker_scan_never_invokes_callback_when_claim_commit_fails()
@@ -106,6 +118,35 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason); Assert.NotEqual(Guid.Empty, error.CorrelationId);
         Assert.False(called);
         Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", tenant));
+    }
+    [Theory]
+    [InlineData(false, "INSTALL_FAILURE_NOT_RECORDED")]
+    [InlineData(true, "INSTALL_FAILURE_STORE_UNAVAILABLE")]
+    public async Task Worker_scan_reports_failure_recording_errors_and_continues(bool databaseFailure, string expected)
+    {
+        await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
+        await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", other.ToString());
+        var installation = Guid.NewGuid();
+        await Exec(owner, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", other, installation, Guid.NewGuid(), Guid.NewGuid());
+        await Exec(owner, "INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)", other, Guid.NewGuid(), installation);
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        if (databaseFailure)
+        {
+            await Exec(owner, "CREATE FUNCTION platform.test_failure_store_error() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='pending' THEN RAISE EXCEPTION 'sensitive-test-value'; END IF; RETURN NEW; END $$");
+            await Exec(owner, "CREATE TRIGGER test_failure_store_error BEFORE UPDATE ON platform.installation_work FOR EACH ROW EXECUTE FUNCTION platform.test_failure_store_error()");
+        }
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var worker = NpgsqlDataSource.Create(connectionString); var log = new WorkerLog(); var seen = new List<Guid>(); Guid failedCorrelation = default;
+        async Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct)
+        {
+            seen.Add(selected); if (seen.Count != 1) return;
+            failedCorrelation = correlation;
+            if (!databaseFailure) { await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", selected.ToString()); await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", selected, item); }
+            throw new BootstrapProcessingException("INSTALL_FETCH_TIMEOUT", correlation, new IOException("sensitive-test-value"));
+        }
+        Assert.NotNull(await InstallationWorkerScan.ScanAsync(worker, null, 100, Handle, log, default));
+        Assert.Equal(2, seen.Count); Assert.Contains(log.Messages, m => m.Contains(expected) && m.Contains(failedCorrelation.ToString()));
+        Assert.DoesNotContain(log.Messages, m => m.Contains("sensitive-test-value"));
     }
     [Fact]
     public async Task Capability_client_discards_secret_after_unknown_consume_and_never_reuses_object()
@@ -884,7 +925,7 @@ print(r.stdout.strip())
         if (scenario == "trust-revoked")
         {
             var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, default));
-            Assert.Equal("INSTALL_PUBLISHER_INVALID", error.Reason);
+            Assert.Equal("INSTALL_SIGNATURE_INVALID", error.Reason);
             Assert.Equal(processingCorrelation, error.CorrelationId);
             Assert.IsType<PublisherVerificationException>(error.InnerException);
         }

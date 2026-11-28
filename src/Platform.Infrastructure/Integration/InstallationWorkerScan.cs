@@ -51,11 +51,19 @@ internal static class InstallationWorkerScan
                 var error = ex as BootstrapProcessingException ?? new BootstrapProcessingException("INSTALL_BOOTSTRAP_FAILED", correlation, ex);
                 BootstrapFailureLogging.Write(logger, error);
                 if (error.Reason is "INSTALL_COMMIT_UNKNOWN" or "INSTALL_GUARD_REJECTED") continue;
-                var reason = error.Reason switch { "INSTALL_PUBLISHER_INVALID" => "INSTALL_SIGNATURE_INVALID", "INSTALL_MANIFEST_INVALID" => "INSTALL_MANIFEST_INVALID", _ => "INSTALL_FETCH_TRANSPORT" };
-                await using var failure = new NpgsqlCommand("SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)", connection);
-                failure.Parameters.AddWithValue("tenant", tenant); failure.Parameters.AddWithValue("work", work);
-                failure.Parameters.AddWithValue("token", token); failure.Parameters.AddWithValue("reason", reason);
-                await failure.ExecuteScalarAsync(ct);
+                var reason = error.Reason switch { "INSTALL_FETCH_TIMEOUT" => "INSTALL_FETCH_TIMEOUT", "INSTALL_FETCH_TRANSPORT" => "INSTALL_FETCH_TRANSPORT", "INSTALL_SIGNATURE_INVALID" => "INSTALL_SIGNATURE_INVALID", _ => "INSTALL_MANIFEST_INVALID" };
+                try
+                {
+                    await using var failure = new NpgsqlCommand("SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)", connection);
+                    failure.Parameters.AddWithValue("tenant", tenant); failure.Parameters.AddWithValue("work", work);
+                    failure.Parameters.AddWithValue("token", token); failure.Parameters.AddWithValue("reason", reason);
+                    if (await failure.ExecuteScalarAsync(ct) is not true)
+                        BootstrapFailureLogging.Write(logger, new BootstrapProcessingException("INSTALL_FAILURE_NOT_RECORDED", correlation, new InvalidOperationException("guard rejected")));
+                }
+                catch (Exception failure) when (failure is NpgsqlException or TimeoutException)
+                {
+                    BootstrapFailureLogging.Write(logger, new BootstrapProcessingException("INSTALL_FAILURE_STORE_UNAVAILABLE", correlation, failure));
+                }
             }
         }
         return tenants.Count == 0 ? null : tenants[^1];

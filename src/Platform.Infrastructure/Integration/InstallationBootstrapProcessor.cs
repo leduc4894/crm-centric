@@ -16,12 +16,23 @@ internal static class BootstrapFailureLogging
     {
         var reason = error.Reason switch
         {
-            "INSTALL_COMMIT_UNKNOWN" or "INSTALL_TRANSACTION_INVALID" or "INSTALL_GUARD_REJECTED" or "INSTALL_PUBLISHER_INVALID" or
-            "INSTALL_MANIFEST_INVALID" or "INSTALL_FETCH_FAILED" => error.Reason,
+            "INSTALL_COMMIT_UNKNOWN" or "INSTALL_TRANSACTION_INVALID" or "INSTALL_GUARD_REJECTED" or "INSTALL_SIGNATURE_INVALID" or
+            "INSTALL_MANIFEST_INVALID" or "INSTALL_FETCH_TIMEOUT" or "INSTALL_FETCH_TRANSPORT" or "INSTALL_FAILURE_NOT_RECORDED" or "INSTALL_FAILURE_STORE_UNAVAILABLE" => error.Reason,
             _ => "INSTALL_BOOTSTRAP_FAILED"
         };
         logger.LogWarning("Bootstrap failure {Reason} {CorrelationId}", reason, error.CorrelationId);
     }
+}
+
+internal static class BootstrapFailureClassification
+{
+    internal static string Reason(Exception error) => error switch
+    {
+        ManifestFetchException { Reason: FetchFailure.Timeout } => "INSTALL_FETCH_TIMEOUT",
+        ManifestFetchException { Reason: FetchFailure.Transport } => "INSTALL_FETCH_TRANSPORT",
+        PublisherVerificationException => "INSTALL_SIGNATURE_INVALID",
+        _ => "INSTALL_MANIFEST_INVALID"
+    };
 }
 
 // Internal composition only. No production role or scheduler is configured.
@@ -41,10 +52,7 @@ internal static class InstallationBootstrapProcessor
             {
                 InvalidOperationException { Message: "INSTALL_COMMIT_UNKNOWN" } => "INSTALL_COMMIT_UNKNOWN",
                 InvalidOperationException { Message: "INSTALL_GUARD_REJECTED" } => "INSTALL_GUARD_REJECTED",
-                PublisherVerificationException => "INSTALL_PUBLISHER_INVALID",
-                ManifestValidationException => "INSTALL_MANIFEST_INVALID",
-                ManifestFetchException => "INSTALL_FETCH_FAILED",
-                _ => "INSTALL_BOOTSTRAP_FAILED"
+                _ => BootstrapFailureClassification.Reason(ex)
             };
             throw new BootstrapProcessingException(reason, correlation, ex);
         }

@@ -52,4 +52,18 @@ public sealed class BootstrapFailureLoggingTests
         Assert.Equal("INSTALL_TRANSACTION_INVALID", error.Reason);
         Assert.NotEqual(Guid.Empty, error.CorrelationId);
     }
+
+    [Theory]
+    [InlineData("Timeout", "INSTALL_FETCH_TIMEOUT")]
+    [InlineData("Transport", "INSTALL_FETCH_TRANSPORT")]
+    [InlineData("InvalidTarget", "INSTALL_MANIFEST_INVALID")]
+    [InlineData("OriginDenied", "INSTALL_MANIFEST_INVALID")]
+    [InlineData("AddressDenied", "INSTALL_MANIFEST_INVALID")]
+    [InlineData("TooLarge", "INSTALL_MANIFEST_INVALID")]
+    [InlineData("HttpStatus", "INSTALL_MANIFEST_INVALID")]
+    public void Failure_classification_is_explicit_and_fail_closed(string failure, string expected)
+    {
+        Assert.Equal(expected, BootstrapFailureClassification.Reason(new ManifestFetchException(Enum.Parse<FetchFailure>(failure))));
+        Assert.Equal("INSTALL_MANIFEST_INVALID", BootstrapFailureClassification.Reason(new IOException("unknown")));
+    }
 }
