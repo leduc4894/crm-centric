@@ -20,21 +20,40 @@ def token_allowed(claim, policy, now):
 class SingleUseChecks:
     def __init__(self):
         self.lock = threading.Lock()
-        self.seen = set()
+        self.seen = {}
+        self.last_clock = None
 
-    def claim(self, receiver, check_id, commit_known=True):
+    def _clock_ok(self, now, trusted):
+        if trusted is not True or type(now) is not int or (self.last_clock is not None and now < self.last_clock):
+            return False
+        self.last_clock = now
+        return True
+
+    def claim(self, receiver, check_id, commit_known=True, *, now=100, token_exp=200, decision_exp=105, clock_trusted=True):
         try:
             if not isinstance(check_id, str) or str(UUID(check_id)) != check_id:
                 return False
         except ValueError:
             return False
         with self.lock:
+            if (not self._clock_ok(now, clock_trusted) or type(token_exp) is not int or token_exp <= now or
+                    type(decision_exp) is not int or not now < decision_exp <= now + 5):
+                return False
             key = (receiver, check_id)
             if key in self.seen:
                 return False
             # Unknown outcome models the conservative possibility it committed.
-            self.seen.add(key)
+            self.seen[key] = max(now + 86400, max(token_exp, decision_exp) + 86400)
             return commit_known is True
+
+    def prune(self, *, now, clock_trusted=True):
+        with self.lock:
+            if not self._clock_ok(now, clock_trusted):
+                return False
+            expired = [key for key, until in self.seen.items() if now >= until]
+            for key in expired:
+                del self.seen[key]
+            return bool(expired)
 
 
 def decision_fresh(expected, actual, expires, now):

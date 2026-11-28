@@ -48,6 +48,22 @@ class InstallationSecurityContractTests(unittest.TestCase):
         self.assertFalse(store.claim('receiver', '75629fa8-bcb4-47d7-938f-393236a7cc01', commit_known=False))
         self.assertFalse(store.claim('receiver', '75629fa8-bcb4-47d7-938f-393236a7cc01'))
 
+    def test_replay_retention_covers_long_lived_token_and_clock_uncertainty(self):
+        model = consumer()
+        store = model.SingleUseChecks()
+        check_id = 'e731e675-71c1-4bac-9ee7-c30cf3d9156e'
+        self.assertTrue(store.claim('receiver-a', check_id, now=100, token_exp=200000, decision_exp=105))
+        self.assertTrue(store.claim('receiver-b', check_id, now=100, token_exp=200000, decision_exp=105))
+        self.assertFalse(store.claim('receiver-a', check_id, now=86500, token_exp=200000, decision_exp=86505))
+        self.assertFalse(store.prune(now=200000 + 86400 - 1))
+        self.assertFalse(store.prune(now=100))  # trusted clock moved backwards
+        self.assertFalse(store.prune(now=200000 + 86400, clock_trusted=False))
+        self.assertTrue(store.prune(now=200000 + 86400))
+        self.assertTrue(store.claim('receiver-a', check_id, now=200000 + 86400, token_exp=300000, decision_exp=286405))
+        self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=None, decision_exp=300005))
+        self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=300100, decision_exp=None))
+        self.assertFalse(store.claim('receiver-a', '75629fa8-bcb4-47d7-938f-393236a7cc01', now=300000, token_exp=300100, decision_exp=300005, clock_trusted=False))
+
     def test_decision_freshness_binds_check_and_limits_lifetime(self):
         model = consumer()
         self.assertTrue(model.decision_fresh('check', 'check', 105, 100))
