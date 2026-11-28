@@ -1,5 +1,8 @@
 using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using System.Data;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
 using Xunit;
@@ -38,6 +41,86 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Failure_migration_downgrade_rejects_stale_snapshot_and_preserves_terminal_data()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.fail_installation_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var transaction = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await Exec(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installations WHERE failure_reason IS NOT NULL"));
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        Assert.Equal(true, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'INSTALL_SIGNATURE_INVALID')", tenant, work, token));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128060000_InstallationWorkFailures", "20261128050000_InstallationWorkClaims", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command = new NpgsqlCommand(sql, snapshot, transaction);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", error.MessageText);
+        await transaction.RollbackAsync();
+        Assert.Equal("INSTALL_SIGNATURE_INVALID", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128050000_InstallationWorkClaims"));
+        Assert.Contains("forward fix", blocked.MessageText);
+        Assert.Equal("INSTALL_SIGNATURE_INVALID", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
+    public async Task Permanent_failure_is_nonretryable_and_unknown_reason_is_rejected()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.fail_installation_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        Assert.Equal(false, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'untrusted raw error')", tenant, work, token));
+        Assert.Equal(true, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'INSTALL_SIGNATURE_INVALID')", tenant, work, token));
+        Assert.Equal("INSTALL_SIGNATURE_INVALID", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(false, await Exec(owner, "SELECT failure_retryable FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
+    public async Task Expiration_after_24_hours_does_not_override_a_live_lease()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.expire_installation_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "UPDATE platform.installations SET created_at=clock_timestamp()-interval '25 hours' WHERE tenant_id=$1", tenant);
+        await Exec(owner, "UPDATE platform.installation_work SET state='leased',attempt=1,claim_token=1,lease_until=clock_timestamp()+interval '60 seconds' WHERE tenant_id=$1", tenant);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(false, await Exec(admin, "SELECT platform.expire_installation_work($1)", tenant));
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1", tenant);
+        Assert.Equal(true, await Exec(admin, "SELECT platform.expire_installation_work($1)", tenant));
+        Assert.Equal("INSTALL_RETRY_EXHAUSTED", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
+    public async Task Expired_last_lease_is_durably_failed_without_stale_worker_effect()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.expire_installation_work(uuid),platform.fail_installation_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "UPDATE platform.installation_work SET state='leased',attempt=12,claim_token=12,lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(true, await Exec(admin, "SELECT platform.expire_installation_work($1)", tenant));
+        Assert.Equal(false, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,12::bigint,'INSTALL_FETCH_TIMEOUT')", tenant, work));
+        Assert.Equal("failed", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal("INSTALL_RETRY_EXHAUSTED", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(true, await Exec(owner, "SELECT failure_retryable FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
+    public async Task Transient_failures_retry_with_bounded_jitter_then_exhaustion_is_durable()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.fail_installation_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        Assert.Equal(false, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'INSTALL_FETCH_TIMEOUT')", tenant, work, token + 1));
+        Assert.Equal(true, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'INSTALL_FETCH_TIMEOUT')", tenant, work, token));
+        Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work));
+        Assert.Equal(true, await Exec(owner, "SELECT next_attempt_at >= clock_timestamp()-interval '5 seconds' AND next_attempt_at <= clock_timestamp()+interval '1 second' FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work));
+        await Exec(owner, "UPDATE platform.installation_work SET attempt=11,next_attempt_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        var last = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        Assert.Equal(true, await Exec(admin, "SELECT platform.fail_installation_work($1,$2,$3,'INSTALL_FETCH_TIMEOUT')", tenant, work, last));
+        Assert.Equal("failed", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work));
+        Assert.Equal("failed", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal("INSTALL_FETCH_TIMEOUT", await Exec(owner, "SELECT failure_reason FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(true, await Exec(owner, "SELECT failure_retryable FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.NotEqual(DBNull.Value, await Exec(owner, "SELECT correlation_id FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
     public async Task Readiness_rejects_claim_function_overloads_granted_to_worker_or_public()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
@@ -67,6 +150,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await DatabaseRoleGrants.ValidateInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
         await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole, Password=workerPassword }.ConnectionString);
         await worker.OpenAsync();
+        Assert.Equal(true, await Exec(worker, "SELECT has_function_privilege(current_user,'platform.fail_installation_work(uuid,uuid,bigint,text)','EXECUTE') AND has_function_privilege(current_user,'platform.expire_installation_work(uuid)','EXECUTE')"));
         Assert.NotNull(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
         var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(worker, "SELECT * FROM platform.installation_work"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);

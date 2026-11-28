@@ -41,7 +41,7 @@ public static class InstallationEndpoints
         { await Error(context, 404, "NOT_FOUND"); return; }
         await TenantEndpointTransaction.RunAsync(context, configuration, false, async (connection, transaction, tenant, _) =>
         {
-            await using var command = new NpgsqlCommand("SELECT phase, revision FROM platform.installations WHERE tenant_id = @tenant AND id = @id", connection, transaction);
+            await using var command = new NpgsqlCommand("SELECT phase, revision, failure_reason, failure_retryable, correlation_id FROM platform.installations WHERE tenant_id = @tenant AND id = @id", connection, transaction);
             command.Parameters.AddWithValue("tenant", tenant);
             command.Parameters.AddWithValue("id", installationId);
             await using var reader = await command.ExecuteReaderAsync(context.RequestAborted);
@@ -49,6 +49,15 @@ public static class InstallationEndpoints
             { await Error(context, 404, "NOT_FOUND"); return; }
             var phase = reader.GetString(0);
             var revision = reader.GetInt64(1);
+            if (phase == "failed" && !reader.IsDBNull(2) && !reader.IsDBNull(3))
+            {
+                var reason = reader.GetString(2);
+                var retryable = reader.GetBoolean(3);
+                var correlationId = reader.GetGuid(4);
+                context.Response.Headers.ETag = $"\"v{revision}\"";
+                await context.Response.WriteAsJsonAsync(new { id = installationId, phase, revision, reason, correlationId, retryable }, context.RequestAborted);
+                return;
+            }
             if (phase is not ("pending_manifest" or "uninstalled"))
             { await Error(context, 503, "INSTALL_STATE_UNAVAILABLE"); return; }
             context.Response.Headers.ETag = $"\"v{revision}\"";

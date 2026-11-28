@@ -128,6 +128,14 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
         using var failedJson = JsonDocument.Parse(await failed.Content.ReadAsStringAsync());
         Assert.Equal("INSTALL_STATE_UNAVAILABLE", failedJson.RootElement.GetProperty("reasonToken").GetString());
+        await Execute("UPDATE platform.installations SET failure_reason='INSTALL_FETCH_TIMEOUT',failure_retryable=true WHERE id=$1", id);
+        using var knownFailure = await Get(id, tenant);
+        Assert.Equal(HttpStatusCode.OK, knownFailure.StatusCode);
+        using var knownJson = JsonDocument.Parse(await knownFailure.Content.ReadAsStringAsync());
+        Assert.Equal("failed", knownJson.RootElement.GetProperty("phase").GetString());
+        Assert.Equal("INSTALL_FETCH_TIMEOUT", knownJson.RootElement.GetProperty("reason").GetString());
+        Assert.True(knownJson.RootElement.GetProperty("retryable").GetBoolean());
+        Assert.Equal(receipt.GetProperty("correlationId").GetGuid(), knownJson.RootElement.GetProperty("correlationId").GetGuid());
         using var anonymous = await client.GetAsync($"/api/v1/integrations/installations/{id:D}");
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
     }
