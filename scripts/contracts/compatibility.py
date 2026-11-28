@@ -878,8 +878,6 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             materialize_plan3_source(repo, plan3_source, PLAN9_NEXT_REVIEW_COMMIT if plan9_next_review else PLAN9_REVIEW_COMMIT if plan9_review else PLAN3_REVIEW_COMMIT)
         candidate_contracts = plan3_source / 'docs/contracts' if plan3_review else current_root
         wave3_candidate = (mvp_review and base == 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6')
-        if wave3_candidate and not wave3_safe_file(repo, 'docs/contracts/crm-api.openapi.yaml'):
-            raise GateError('SECURITY_REVIEW_REQUIRED')
         shutil.copytree(candidate_contracts, snapshot, symlinks=True)
         if plan3_review and not plan3_contract_snapshot_matches(candidate_contracts, snapshot):
             raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
@@ -894,18 +892,10 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 target_path = oldroot / path
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 target_path.write_bytes(dict(immutable_base)[path] if immutable_base is not None else git(repo, 'show', f'{base}:{path}'))
-        if wave3_candidate:
-            for name in WAVE3_EVIDENCE:
-                if not wave3_safe_file(repo, name):
-                    raise GateError('SECURITY_REVIEW_REQUIRED')
-                dest = newroot / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(repo / name, dest)
+        wave3_applied = False
         def check_wave3_snapshot():
-            if wave3_candidate and (not wave3_snapshot_matches(newroot) or not wave3_base_matches(oldroot)):
+            if wave3_applied and (not wave3_snapshot_matches(newroot) or not wave3_base_matches(oldroot)):
                 raise GateError('SECURITY_REVIEW_REQUIRED')
-        if wave3_candidate:
-            check_wave3_snapshot()
         for path in sorted(base_inputs):
             hashes['base'][path] = sha(oldroot / path)
         for path in sorted(current_inputs):
@@ -984,9 +974,27 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             raise GateError('CONTRACT_INPUT_INVALID') from None
         for p in openapis:
             if security_changed(old_docs[p], new_docs[p], Path(p).name):
+                if wave3_candidate:
+                    if not wave3_safe_file(repo, 'docs/contracts/crm-api.openapi.yaml'):
+                        result['reason'] = 'SECURITY_REVIEW_REQUIRED'
+                        return result
+                    for name in WAVE3_EVIDENCE:
+                        if not wave3_safe_file(repo, name):
+                            result['reason'] = 'SECURITY_REVIEW_REQUIRED'
+                            return result
+                        dest = newroot / name
+                        try:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(repo / name, dest)
+                        except OSError:
+                            result['reason'] = 'SECURITY_REVIEW_REQUIRED'
+                            return result
                 if not reviewed_security_change(base, p, old_docs[p], new_docs[p], newroot if wave3_candidate else repo, mvp_review, snapshot_base=oldroot if wave3_candidate else None):
                     result['reason'] = 'SECURITY_REVIEW_REQUIRED'
                     return result
+                if wave3_candidate:
+                    wave3_applied = True
+                    check_wave3_snapshot()
                 result['securityReview'] = ({'basis': 'assistant-reviewed-wave3-contract',
                                              'reviewer': 'assistant', 'expires': '2027-02-11T00:00:00+00:00',
                                              'independentVerification': False}
@@ -1063,7 +1071,7 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                                        'independentVerification':False}
             result['contactConsumerChecks'] = 'passed'
         check_wave3_snapshot()
-        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if contact_review or ('securityReview' in result and not wave3_candidate) else 'CONTRACT_COMPATIBLE'
+        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if contact_review or ('securityReview' in result and not wave3_applied) else 'CONTRACT_COMPATIBLE'
         return result
 
 def main():

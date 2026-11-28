@@ -36,6 +36,42 @@ class Wave3SecurityReviewTests(unittest.TestCase):
         return compatibility.reviewed_security_change(base, OPENAPI, old or self.old,
                                                        new or self.new, self.repo, enabled, now=now)
 
+    def test_opt_in_unchanged_and_additive_continue_normal_checks(self):
+        from scripts.contracts import sdk_surface
+        contracts = self.repo / 'docs/contracts'
+        shutil.rmtree(contracts)
+        paths = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', BASE, '--', 'docs/contracts'], cwd=ROOT, text=True).splitlines()
+        for name in paths:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(subprocess.check_output(['git', 'show', f'{BASE}:{name}'], cwd=ROOT))
+        actual_git = compatibility.git
+        actual_run = subprocess.run
+        def run(command, *args, **kwargs):
+            if command[:2] == ['docker', 'run'] and '/oasdiff' in command:
+                return subprocess.CompletedProcess(command, 0, b'[]', b'')
+            return actual_run(command, *args, **kwargs)
+        def gate():
+            with patch.object(compatibility, 'git', side_effect=lambda repo, *args: actual_git(ROOT, *args)), \
+                 patch.object(compatibility.subprocess, 'run', side_effect=run), \
+                 patch.object(sdk_surface, 'prepare', return_value=object()), \
+                 patch.object(sdk_surface, 'compare', return_value=True):
+                return compatibility.evaluate_contract_snapshots(BASE, paths, self.repo, {},
+                    {'dockerImage':'fixture', 'breakOn':'WARN'}, ROOT / 'fixture', mvp_review=True)
+        self.assertEqual(gate()['reason'], 'CONTRACT_COMPATIBLE')
+        (contracts / 'additive.schema.json').write_text('{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string"}')
+        self.assertEqual(gate()['reason'], 'CONTRACT_COMPATIBLE')
+        openapi = contracts / 'crm-api.openapi.yaml'
+        original = openapi.read_text()
+        changed = yaml.safe_load(original)
+        changed['components']['securitySchemes']['bearerAuth']['scheme'] = 'basic'
+        openapi.write_text(yaml.safe_dump(changed))
+        self.assertEqual(gate()['reason'], 'SECURITY_REVIEW_REQUIRED')
+        changed = yaml.safe_load(original)
+        del changed['paths']['/api/v1/tenants']['get']['responses']['200']
+        openapi.write_text(yaml.safe_dump(changed))
+        self.assertEqual(gate()['reason'], 'CONTRACT_BREAKING')
+
     def test_mutable_workspace_cannot_provide_review_authority(self):
         # A live worktree is not the snapshot consumed by oasdiff and can be
         # swapped back after review; absent a protected owner it must fail closed.
@@ -98,9 +134,8 @@ class Wave3SecurityReviewTests(unittest.TestCase):
                 path.write_bytes(path.read_bytes() + b' ')
             return result
         with patch.object(compatibility.shutil, 'copytree', side_effect=swapped):
-            with self.assertRaises(compatibility.GateError) as error:
-                compatibility.run(BASE, ROOT, {}, True)
-        self.assertEqual(str(error.exception), 'SECURITY_REVIEW_REQUIRED')
+            result = compatibility.run(BASE, ROOT, {}, True)
+        self.assertEqual(result['reason'], 'SECURITY_REVIEW_REQUIRED')
 
     def test_drift_during_oasdiff_is_rejected_before_verdict(self):
         original = subprocess.run
