@@ -1,0 +1,88 @@
+using Integration.Fixtures;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Platform.Infrastructure.Persistence;
+using Xunit;
+
+namespace Integration;
+
+public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
+{
+    private readonly PostgresFixture db = new(durableCommits: true);
+    private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid(), work = Guid.NewGuid();
+    private readonly string workerRole = "worker_" + Guid.NewGuid().ToString("N");
+    private NpgsqlConnection owner = null!, admin = null!;
+    private PlatformDbContext context = null!;
+    public async Task InitializeAsync()
+    {
+        await db.InitializeAsync();
+        owner = new(db.MigrationConnectionString); await owner.OpenAsync();
+        admin = new(db.AdminConnectionString); await admin.OpenAsync();
+        context = new(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        await context.Database.MigrateAsync();
+        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(workerRole)} NOLOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", tenant);
+        await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        var installation = Guid.NewGuid();
+        await Exec(owner, "INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)", tenant, installation, Guid.NewGuid(), Guid.NewGuid());
+        await Exec(owner, "INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)", tenant, work, installation);
+        await Exec(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(workerRole)}");
+    }
+    public async Task DisposeAsync() { await context.DisposeAsync(); await owner.DisposeAsync(); await admin.DisposeAsync(); await db.DisposeAsync(); }
+    private static async Task<object?> Exec(NpgsqlConnection connection, string sql, params object[] values)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
+        return await command.ExecuteScalarAsync();
+    }
+    [Fact]
+    public async Task Claim_rejects_uninstalled_or_exhausted_work_and_app_cannot_claim()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await using var app = new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        var forbidden = await Assert.ThrowsAsync<PostgresException>(() => Exec(app, "SELECT * FROM platform.claim_installation_work($1)", tenant));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, forbidden.SqlState);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        Assert.Null(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
+        await Exec(owner, "UPDATE platform.installations SET phase='pending_manifest', created_at=clock_timestamp()-interval '25 hours' WHERE tenant_id=$1", tenant);
+        Assert.Null(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant));
+    }
+
+    [Fact]
+    public async Task Readiness_rejects_app_role_claim_grant()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Claims_are_exclusive_tenant_scoped_and_expired_claims_are_fenced()
+    {
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        async Task<long?> Claim(Guid selected)
+        {
+            await using var connection = new NpgsqlConnection(db.AdminConnectionString); await connection.OpenAsync();
+            await Exec(connection, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+            var value = await Exec(connection, "SELECT claim_token FROM platform.claim_installation_work($1)", selected);
+            return value is null or DBNull ? null : (long)value;
+        }
+        Assert.Null(await Claim(other));
+        var results = await Task.WhenAll(Claim(tenant), Claim(tenant));
+        var first = Assert.Single(results.Where(v => v.HasValue))!.Value;
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(true, await Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, first));
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Exec(admin, "SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        await Exec(admin, "RESET ROLE");
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        var second = await Claim(tenant);
+        Assert.True(second > first);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(false, await Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, first));
+        Assert.Equal(true, await Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, second!.Value));
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        Assert.Equal(false, await Exec(admin, "SELECT platform.heartbeat_installation_work($1,$2,$3)", tenant, work, second.Value));
+    }
+}

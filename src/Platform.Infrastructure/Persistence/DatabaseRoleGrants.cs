@@ -83,8 +83,12 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('claim_installation_work','heartbeat_installation_work','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
+                  )
+                  AND NOT EXISTS (
+                    SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
+                      AND p.proname IN ('claim_installation_work','heartbeat_installation_work') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
