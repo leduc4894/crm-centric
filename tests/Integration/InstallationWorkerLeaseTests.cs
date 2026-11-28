@@ -127,6 +127,31 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal("pending", await Exec(owner, "SELECT state FROM platform.installation_work WHERE tenant_id=$1", tenant));
     }
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_heartbeat_renews_live_lease_and_cancels_when_uninstalled(bool uninstall)
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var worker = await source.OpenConnectionAsync();
+        var token = (long)(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var before = (DateTime)(await Exec(owner, "SELECT lease_until FROM platform.installation_work WHERE tenant_id=$1", tenant))!;
+        if (uninstall) await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        async Task Work(CancellationToken ct) { await Task.Delay(350, ct); }
+        if (uninstall)
+        {
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationLeaseHeartbeat.RunAsync(source, tenant, work, token, Guid.NewGuid(), TimeSpan.FromMilliseconds(50), Work, default));
+            Assert.Equal("INSTALL_LEASE_LOST", error.Reason);
+        }
+        else
+        {
+            await InstallationLeaseHeartbeat.RunAsync(source, tenant, work, token, Guid.NewGuid(), TimeSpan.FromMilliseconds(50), Work, default);
+            var after = (DateTime)(await Exec(owner, "SELECT lease_until FROM platform.installation_work WHERE tenant_id=$1", tenant))!;
+            Assert.True(after > before);
+        }
+    }
+    [Theory]
     [InlineData(false, "INSTALL_FAILURE_NOT_RECORDED")]
     [InlineData(true, "INSTALL_FAILURE_STORE_UNAVAILABLE")]
     public async Task Worker_scan_reports_failure_recording_errors_and_continues(bool databaseFailure, string expected)
