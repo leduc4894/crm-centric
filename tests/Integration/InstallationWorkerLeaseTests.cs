@@ -6,6 +6,7 @@ using System.Data;
 using Npgsql;
 using Platform.Infrastructure.Integration;
 using System.Text;
+using System.Security.Cryptography;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -42,6 +43,92 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Readiness_rejects_unforced_manifest_snapshot_rls()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, "ALTER TABLE platform.installation_manifest_snapshots NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, "DROP TABLE platform.installation_manifest_snapshots");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Manifest_store_holds_actor_and_trust_locks_until_guarded_transaction_commits()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[]) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var bytes = "fixture-not-signature-evidence"u8.ToArray();
+        await using var guard = await admin.BeginTransactionAsync();
+        Assert.Equal(true, await Exec(admin, "SELECT platform.store_installation_manifest($1,$2,$3,1::bigint,$4,'com.example.demo','1.0.0',$5,$6,$7,$8)", tenant, work, token, bytes,
+            Convert.ToHexStringLower(SHA256.HashData(bytes)), Array.Empty<string>(), new[] { "https://module.example" }, Array.Empty<string>()));
+        await using var revoker = new NpgsqlConnection(db.MigrationConnectionString); await revoker.OpenAsync();
+        await Exec(revoker, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        var revokeActor = Exec(revoker, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        var revokeTrust = Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "changed"u8.ToArray(), Guid.NewGuid(), 1L);
+        Assert.NotSame(revokeActor, await Task.WhenAny(revokeActor, Task.Delay(250)));
+        Assert.NotSame(revokeTrust, await Task.WhenAny(revokeTrust, Task.Delay(250)));
+        await guard.CommitAsync();
+        await revokeActor.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(2L, await revokeTrust.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.Equal("fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+    }
+
+    [Fact]
+    public async Task Readiness_rejects_app_manifest_snapshot_access_or_store_execution()
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT SELECT(manifest_bytes) ON platform.installation_manifest_snapshots TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, $"REVOKE SELECT(manifest_bytes) ON platform.installation_manifest_snapshots FROM {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[]) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Guarded_manifest_store_requires_current_actor_trust_and_lease_before_consent_state()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[]) TO {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "fixture"u8.ToArray(), Guid.NewGuid(), 0L));
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
+        var bytes = "fixture-not-a-signature-proof"u8.ToArray();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        async Task<object?> Store(long trust, long claim) => await Exec(admin,
+            "SELECT platform.store_installation_manifest($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            tenant, work, claim, trust, bytes, "com.example.demo", "1.0.0", hash,
+            new[] { "demo.action" }, new[] { "https://module.example", "https://schema.example" }, new[] { "https://schema.example" });
+        Assert.Equal(false, await Store(1, token+1));
+        Assert.Equal(2L, await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", "replacement"u8.ToArray(), Guid.NewGuid(), 1L));
+        Assert.Equal(false, await Store(1, token));
+        await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        Assert.Equal(false, await Store(2, token));
+        await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+        Assert.Equal(false, await Exec(admin, "SELECT platform.store_installation_manifest($1,$2,$3,2::bigint,$4,'com.example.demo','1.0.0',$5,$6,$7,$8)", tenant, work, token, bytes, hash,
+            Array.Empty<string>(), new[] { "https://module.example" }, new[] { "https://schema.example" }));
+        await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
+        await using var snapshotTx = await snapshot.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await Exec(snapshot, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
+        Assert.Equal(0L, await Exec(snapshot, "SELECT count(*) FROM platform.installation_manifest_snapshots"));
+        Assert.Equal(true, await Store(2, token));
+        Assert.Equal("awaiting_egress_consent", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(2L, await Exec(owner, "SELECT revision FROM platform.installations WHERE tenant_id=$1", tenant));
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+        Assert.Equal(false, await Store(2, token));
+        var sql = context.GetService<IMigrator>().GenerateScript("20261128090000_InstallationManifestSnapshots", "20261128080000_InstallationTrustHead", MigrationsSqlGenerationOptions.NoTransactions);
+        await using var down = new NpgsqlCommand(sql, snapshot, snapshotTx);
+        var stale = await Assert.ThrowsAsync<PostgresException>(() => down.ExecuteNonQueryAsync());
+        Assert.Contains("read committed", stale.MessageText);
+        await snapshotTx.RollbackAsync();
+        var populated = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128080000_InstallationTrustHead"));
+        Assert.Contains("forward fix", populated.MessageText);
+        Assert.Equal(1L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
+    }
+
     [Fact]
     public async Task Locked_trust_reader_rejects_wrong_connection_and_stale_snapshot_transaction()
     {

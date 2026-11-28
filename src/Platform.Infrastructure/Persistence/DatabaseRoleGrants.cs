@@ -105,6 +105,10 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              to_regprocedure('platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])') IS NULL OR EXISTS (
+                SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_manifest_snapshots')
+                  AND c.relrowsecurity AND c.relforcerowsecurity)
+            ) AND (
               to_regclass('platform.installations') IS NULL OR
               (to_regprocedure('platform.accept_installation(uuid,text,text,uuid,text,uuid)') IS NOT NULL
                AND to_regprocedure('platform.audit_installation_acceptance()') IS NOT NULL
@@ -131,12 +135,12 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
-                      AND p.proname IN ('lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants') AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
@@ -151,7 +155,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )
