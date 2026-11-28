@@ -777,6 +777,8 @@ print(r.stdout.strip())
     [InlineData("lease-expired")]
     [InlineData("commit-failure")]
     [InlineData("commit-unknown")]
+    [InlineData("commit-cancel")]
+    [InlineData("commit-cancel-inflight")]
     public async Task Bootstrap_worker_fetches_two_permitted_artifacts_then_rechecks_current_trust(string scenario)
     {
         var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../Contract/fixtures/wave3-publisher");
@@ -791,7 +793,7 @@ print(r.stdout.strip())
         var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(address, 0, listen => listen.UseHttps(certificate)));
         await using var server = builder.Build();
-        var targets = new List<string>(); Func<Task>? revoke = null;
+        var targets = new List<string>(); Func<Task>? revoke = null; using var inflightCancellation = new CancellationTokenSource();
         server.Run(async http => { var target = http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget!; targets.Add(target); if (target.EndsWith(".sig.json", StringComparison.Ordinal) && revoke is not null) await revoke(); await http.Response.Body.WriteAsync(target.EndsWith(".sig.json", StringComparison.Ordinal) ? signature : body); });
         await server.StartAsync();
         var origin = new UriBuilder(server.Urls.Single()) { Host = "demo.example.net", Path = "" }.Uri.GetLeftPart(UriPartial.Authority);
@@ -810,6 +812,12 @@ print(r.stdout.strip())
         {
             await Exec(owner, "CREATE FUNCTION platform.test_bootstrap_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
             await Exec(owner, "CREATE CONSTRAINT TRIGGER test_bootstrap_commit_failure AFTER INSERT ON platform.installation_manifest_snapshots DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_bootstrap_commit_failure()");
+        }
+        if (scenario == "commit-cancel-inflight")
+        {
+            await Exec(owner, "CREATE FUNCTION platform.test_bootstrap_commit_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$");
+            await Exec(owner, "CREATE CONSTRAINT TRIGGER test_bootstrap_commit_wait AFTER INSERT ON platform.installation_manifest_snapshots DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_bootstrap_commit_wait()");
+            revoke = () => { inflightCancellation.CancelAfter(TimeSpan.FromSeconds(1)); return Task.CompletedTask; };
         }
         var ranges = new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse);
         await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { origin }, ranges.Any(n => n.Contains(address)) ? new[] { address + "/32" } : Array.Empty<string>(), Guid.NewGuid(), 0L);
@@ -847,11 +855,24 @@ print(r.stdout.strip())
             Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason);
             Assert.Equal(processingCorrelation, error.CorrelationId);
         }
+        else if (scenario == "commit-cancel")
+        {
+            using var cancellation = new CancellationTokenSource();
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, cancellation.Token, () => { cancellation.Cancel(); throw new OperationCanceledException(cancellation.Token); }));
+            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
+        }
+        else if (scenario == "commit-cancel-inflight")
+        {
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, processingCorrelation, inflightCancellation.Token));
+            Assert.Equal("INSTALL_COMMIT_UNKNOWN", error.Reason);
+            Assert.Equal(processingCorrelation, error.CorrelationId);
+        }
         else
             Assert.True(await InstallationBootstrapProcessor.ProcessAsync(admin, capability, fetch, tenant, work, token, source, Guid.NewGuid(), default));
         Assert.Equal(new[] { "/manifest.json", "/manifest.json.sig.json" }, targets);
         Assert.Equal(2L, await Exec(owner, "SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND consumed_at IS NOT NULL", tenant));
-        var committed = scenario is "success" or "commit-unknown";
+        var committed = scenario is "success" or "commit-unknown" or "commit-cancel";
         Assert.Equal(committed ? 1L : 0L, await Exec(owner, "SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
         Assert.Equal(committed ? "fetching_schemas" : "pending_manifest", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
         Assert.Equal(originalCorrelation, await Exec(owner, "SELECT correlation_id FROM platform.installations WHERE tenant_id=$1", tenant));
