@@ -7,7 +7,7 @@ try
     if (args.Length != 2) throw new ArgumentException();
     var before = Surface(args[0]);
     var after = Surface(args[1]);
-    Console.WriteLine(JsonSerializer.Serialize(new { compatible = before.IsSubsetOf(after) }));
+    Console.WriteLine(JsonSerializer.Serialize(new { compatible = before.IsSubsetOf(after), removed = before.Except(after).Order(StringComparer.Ordinal).ToArray(), added = after.Except(before).Order(StringComparer.Ordinal).ToArray() }));
 }
 catch (Exception)
 {
@@ -26,7 +26,7 @@ static HashSet<string> Surface(string assemblyPath)
     foreach (var type in assembly.GetExportedTypes())
     {
         var name = type.FullName ?? throw new InvalidOperationException();
-        result.Add($"type:{name}:{type.Attributes}:{type.BaseType}:{string.Join(',', type.GetInterfaces().Select(t => t.ToString()).Order())}:{Generic(type.GetGenericArguments())}");
+        result.Add($"type:{name}:{type.Attributes}:{type.BaseType}:{string.Join(',', type.GetInterfaces().Select(t => t.ToString()).Order(StringComparer.Ordinal))}:{Generic(type.GetGenericArguments())}");
         foreach (var field in type.GetFields(flags))
             result.Add($"field:{name}:{field.Name}:{field.FieldType}:{field.Attributes}:{Null(nullable.Create(field))}");
         foreach (var property in type.GetProperties(flags))
@@ -42,7 +42,7 @@ static HashSet<string> Surface(string assemblyPath)
 }
 static string Param(NullabilityInfoContext ctx, ParameterInfo p) => $"{p.ParameterType}:{p.Attributes}:{p.HasDefaultValue}:{p.DefaultValue}:{Null(ctx.Create(p))}";
 static string Null(NullabilityInfo value) => $"{value.ReadState}/{value.WriteState}[{string.Join(',', value.GenericTypeArguments.Select(Null))}]{(value.ElementType is null ? "" : Null(value.ElementType))}";
-static string Generic(Type[] arguments) => string.Join(';', arguments.Where(t => t.IsGenericParameter).Select(t => $"{t.GenericParameterPosition}:{t.GenericParameterAttributes}:{string.Join(',', t.GetGenericParameterConstraints().Select(c => c.ToString()).Order())}"));
+static string Generic(Type[] arguments) => string.Join(';', arguments.Where(t => t.IsGenericParameter).Select(t => $"{t.GenericParameterPosition}:{t.GenericParameterAttributes}:{string.Join(',', t.GetGenericParameterConstraints().Select(c => c.ToString()).Order(StringComparer.Ordinal))}"));
 
 sealed class LocalContext(string path) : AssemblyLoadContext(isCollectible: true)
 {

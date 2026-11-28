@@ -25,6 +25,54 @@ class TypeScriptSurfaceTests(unittest.TestCase):
             proc = subprocess.run(['node', str(ROOT / 'tools/contracts/surface/compare-typescript.cjs'), str(base), str(candidate)], cwd=ROOT, capture_output=True, text=True, check=True)
             return json.loads(proc.stdout)['compatible']
 
+    def test_reports_all_differences_deterministically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, candidate = Path(directory) / 'base.d.ts', Path(directory) / 'candidate.d.ts'
+            base.write_text('export interface operations { get: { input: string }; remove: { id: string } }\n')
+            candidate.write_text('export interface operations { get: { input: number }; add: { id: number } }\n')
+            def report():
+                proc = subprocess.run(['node', str(ROOT / 'tools/contracts/surface/compare-typescript.cjs'), str(base), str(candidate)], cwd=ROOT, capture_output=True, text=True, check=True)
+                return json.loads(proc.stdout)
+            first = report()
+            self.assertEqual(first, report())
+            self.assertFalse(first['compatible'])
+            self.assertEqual({(item['kind'], item['path']) for item in first['differences']},
+                             {('changed', 'operations.get'), ('removed', 'operations.remove'), ('added', 'operations.add')})
+
+    def test_reports_do_not_depend_on_fixture_directory(self):
+        old = 'export interface operations { get: { input: string } }'
+        new = 'export interface operations { get: { input: number } }'
+        with tempfile.TemporaryDirectory() as root:
+            reports = []
+            for name in ('one', 'two'):
+                directory = Path(root) / name
+                directory.mkdir()
+                base, candidate = directory / 'base.d.ts', directory / 'candidate.d.ts'
+                base.write_text(old); candidate.write_text(new)
+                proc = subprocess.run(['node', str(ROOT / 'tools/contracts/surface/compare-typescript.cjs'), str(base), str(candidate)], cwd=ROOT, capture_output=True, text=True, check=True)
+                reports.append(json.loads(proc.stdout))
+            self.assertEqual(reports[0], reports[1])
+
+    def test_imported_types_are_directory_independent(self):
+        with tempfile.TemporaryDirectory() as root:
+            reports = []
+            for name in ('one', 'two'):
+                directory = Path(root) / name
+                directory.mkdir()
+                for folder, typename in (('base', 'string'), ('candidate', 'number')):
+                    side = directory / folder
+                    side.mkdir()
+                    (side / 'model.d.ts').write_text(f'export interface Model {{ value: {typename} }}')
+                    (side / 'index.d.ts').write_text("import type { Model } from './model.js'; export declare function value(): Model;")
+                proc = subprocess.run(['node', str(ROOT / 'tools/contracts/surface/compare-typescript.cjs'), str(directory/'base/index.d.ts'), str(directory/'candidate/index.d.ts')], cwd=ROOT, capture_output=True, text=True, check=True)
+                reports.append(json.loads(proc.stdout))
+            self.assertEqual(reports[0], reports[1])
+
+    def test_container_optional_change_is_not_lost(self):
+        old = 'export interface components { schemas?: { Thing: { id: string } } }'
+        new = 'export interface components { schemas: { Thing: { id: string } } }'
+        self.assertFalse(self.compare(old, new))
+
     def test_additive_exports_pass_but_existing_signature_break_fails(self):
         old = 'export interface operations { get: { input: string; output: string | null } }\nexport interface components { Thing: { id: string } }\n'
         additive = 'export interface operations { get: { input: string; output: string | null }; list: { output: string } }\nexport interface components { Thing: { id: string }; Extra: { value: number } }\n'
@@ -91,12 +139,17 @@ class DotnetSurfaceTests(unittest.TestCase):
                 (path / 'Example.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>')
                 (path / 'Class.cs').write_text(source)
             image = json.loads((ROOT / 'tools/contracts/toolchain.json').read_text())['dotnetImage']
-            cmd = ['docker', 'run', '--rm', '--network', 'none', '--pull=never', '-u', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp', '-e', 'DOTNET_CLI_HOME=/tmp', '-v', f'{root}:/fixture', '-v', f'{ROOT / "tools/contracts/surface/dotnet"}:/scanner:ro', '-w', '/fixture', image, 'sh', '-ec', 'for x in base additive removed nullability; do dotnet build "$x/Example.csproj" -o "$x/out" >/dev/null; done; cp -r /scanner /fixture/scanner; dotnet build /fixture/scanner/Surface.csproj -o /fixture/scanner/out >/dev/null; for x in additive removed nullability; do dotnet /fixture/scanner/out/Surface.dll /fixture/base/out/Example.dll "/fixture/$x/out/Example.dll"; done; dotnet /fixture/scanner/out/Surface.dll /fixture/missing.dll /fixture/base/out/Example.dll || true']
+            cmd = ['docker', 'run', '--rm', '--network', 'none', '--pull=never', '-u', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp', '-e', 'DOTNET_CLI_HOME=/tmp', '-v', f'{root}:/fixture', '-v', f'{ROOT / "tools/contracts/surface/dotnet"}:/scanner:ro', '-w', '/fixture', image, 'sh', '-ec', 'for x in base additive removed nullability; do dotnet build "$x/Example.csproj" -o "$x/out" >/dev/null; done; cp -r /scanner /fixture/scanner; dotnet build /fixture/scanner/Surface.csproj -o /fixture/scanner/out >/dev/null; for x in additive removed nullability; do dotnet /fixture/scanner/out/Surface.dll /fixture/base/out/Example.dll "/fixture/$x/out/Example.dll"; done; dotnet /fixture/scanner/out/Surface.dll /fixture/missing.dll /fixture/base/out/Example.dll || true; dotnet /fixture/scanner/out/Surface.dll /fixture/base/out/Example.dll /fixture/removed/out/Example.dll']
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
             reports = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith('{')]
             results = [report['compatible'] for report in reports[:3]]
+            self.assertTrue(reports[0]['added'])
+            self.assertFalse(reports[0]['removed'])
+            self.assertTrue(any('Get' in member for member in reports[1]['removed']))
+            self.assertEqual(reports[1]['removed'], sorted(reports[1]['removed']))
             self.assertEqual(results, [True, False, False])
             error = reports[3]
             self.assertFalse(error['compatible'])
             self.assertEqual(error['error'], 'SDK_SURFACE_UNAVAILABLE')
             self.assertTrue(error['correlationId'])
+            self.assertEqual(reports[1], reports[4])

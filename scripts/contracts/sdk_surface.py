@@ -1,5 +1,6 @@
 """Build and compare SDK public surfaces from verified contract snapshots."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -39,7 +40,51 @@ def prepare(root, source, contracts, git, base=None):
     return root
 
 
-def scan_typescript(scanner, base, candidate, cwd):
+def validate_typescript_report(report):
+    if not isinstance(report, dict) or set(report) != {'compatible', 'differences'} or type(report['compatible']) is not bool or not isinstance(report['differences'], list):
+        raise ValueError('invalid TypeScript report')
+    seen = set()
+    for item in report['differences']:
+        if not isinstance(item, dict) or item.get('kind') not in ('added', 'removed', 'changed'):
+            raise ValueError('invalid TypeScript difference')
+        kind = item['kind']
+        expected = {'kind', 'path', 'segments'} | ({'before'} if kind != 'added' else set()) | ({'after'} if kind != 'removed' else set())
+        segments = item.get('segments')
+        if (set(item) != expected or not isinstance(segments, list) or not segments
+                or not all(isinstance(part, str) and part for part in segments)
+                or item.get('path') != '.'.join(segments) or tuple(segments) in seen):
+            raise ValueError('invalid TypeScript path')
+        seen.add(tuple(segments))
+        for key in ('before', 'after'):
+            if key in item:
+                value = item[key]
+                if not isinstance(value, dict) or set(value) != {'type', 'optional'} or not isinstance(value['type'], str) or type(value['optional']) is not bool:
+                    raise ValueError('invalid TypeScript signature')
+    if report['compatible'] != all(item['kind'] == 'added' for item in report['differences']):
+        raise ValueError('inconsistent TypeScript report')
+    return report
+
+
+def validate_dotnet_report(report):
+    if not isinstance(report, dict) or set(report) != {'compatible', 'removed', 'added'} or type(report['compatible']) is not bool:
+        raise ValueError('invalid .NET report')
+    for key in ('removed', 'added'):
+        items = report[key]
+        if not isinstance(items, list) or not all(isinstance(item, str) and item for item in items):
+            raise ValueError('invalid .NET members')
+        if items != sorted(set(items), key=lambda value: value.encode('utf-16-be', errors='surrogatepass')):
+            raise ValueError('unordered .NET members')
+    if set(report['removed']) & set(report['added']) or report['compatible'] != (not report['removed']):
+        raise ValueError('inconsistent .NET report')
+    return report
+
+
+def surface_digest(value):
+    encoded = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def scan_typescript(scanner, base, candidate, cwd, capture=None):
     """Return True when the candidate surface stays compatible with the base surface."""
     try:
         proc = subprocess.run(['node', str(scanner), str(base), str(candidate)], cwd=cwd,
@@ -51,14 +96,20 @@ def scan_typescript(scanner, base, candidate, cwd):
     except (ValueError, TypeError):
         raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
     if proc.returncode == 0:
-        return bool(report.get('compatible'))
+        try:
+            validate_typescript_report(report)
+        except ValueError:
+            raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+        if capture is not None:
+            capture.append(report)
+        return report['compatible']
     if report.get('cause') == 'no-declarations':
         # The candidate declares no public surface at all: a genuine break, not a tool failure.
         return False
     raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
 
 
-def compare(base_root, candidate_root, current_source, work, has_base_toolchain, report):
+def compare(base_root, candidate_root, current_source, work, has_base_toolchain, report, surface_records=None):
     package = current_source / '.local/plan3-tools/corvus.json.cli.5.8.8.nupkg'
     if not package.is_file():
         raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
@@ -75,12 +126,20 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
     report['sdkToolchainChanged'] = report['sdkToolchain']['base'] != report['sdkToolchain']['current']
     scanner = current_source / 'tools/contracts/surface/compare-typescript.cjs'
     typescript_surface = True
+    surface_hashes = {}
     for client in ('crm', 'operations'):
         for filename in ('schema.d.ts', 'index.ts'):
             old = base_root / 'sdks/typescript' / client / filename
             new = candidate_root / 'sdks/typescript' / client / filename
-            if not scan_typescript(scanner, old, new, current_source):
+            capture = []
+            if not scan_typescript(scanner, old, new, current_source, capture):
                 typescript_surface = False
+            if len(capture) != 1:
+                raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
+            key = f'typescript/{client}/{filename}'
+            surface_hashes[key] = surface_digest(capture[0])
+            if surface_records is not None:
+                surface_records[key] = capture[0]
     config = json.loads((candidate_root / 'tools/contracts/toolchain.json').read_text())
     base_config = json.loads((base_root / 'tools/contracts/toolchain.json').read_text())
     typescript_consumer = None
@@ -150,7 +209,17 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
             raise ValueError()
     except (ValueError, KeyError, TypeError):
         raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
-    dotnet_surface = all(item.get('compatible', False) for item in results[:2])
+    try:
+        for name, item in zip(('Crm.Client', 'Platform.Operations.Client'), results[:2]):
+            validate_dotnet_report(item)
+            key = f'dotnet/{name}'
+            surface_hashes[key] = surface_digest(item)
+            if surface_records is not None:
+                surface_records[key] = item
+    except ValueError:
+        raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+    report['sdkSurfaceDiffHashes'] = surface_hashes
+    dotnet_surface = all(item['compatible'] for item in results[:2])
     dotnet_consumer = None
     if has_base_toolchain:
         consumer = results[2]
