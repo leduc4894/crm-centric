@@ -760,7 +760,7 @@ WAVE3_SDK_DIFF_HASHES = {
     'typescript/operations/index.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
     'typescript/operations/schema.d.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
 }
-WAVE3_CONSUMER_DIGEST = 'cb117c29507c3e397541fc1a3efb6fd427115e99e522cec912e0ba97c3c9d758'
+WAVE3_CONSUMER_DIGEST = '3ebdcfa06e1a31721d8a72e7fc31459fb1d4395d9a50965d7f3eedc273e8538a'
 
 
 def wave3_consumer_digest(root):
@@ -835,7 +835,8 @@ def wave3_snapshot_matches(root):
     try:
         return wave3_digest(wave3_manifest(root, WAVE3_EVIDENCE)) in (
             '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba',
-            '9985d0684f96a5dd38d0b291ae7b62ec1b3841b3c55289c2871db998967f3f1c')
+            '9985d0684f96a5dd38d0b291ae7b62ec1b3841b3c55289c2871db998967f3f1c',
+            'dafcfcf4c2762d8196cdbf2869ce998f766ea28b6fe8f7cf08bbb9a0612fd3b3')
     except (OSError, ValueError):
         return False
 
@@ -858,6 +859,7 @@ def reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now=N
         permitted = {
             '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba': '2dffee845a5bf677bc918f6b4138f2d920cba1ef5da18513e040942f933611ce',
             '9985d0684f96a5dd38d0b291ae7b62ec1b3841b3c55289c2871db998967f3f1c': '1a4f7caf2613aac821fedd3d08c5fd7e1a03a0e7374c1aab14d6f4c331a174b2',
+            'dafcfcf4c2762d8196cdbf2869ce998f766ea28b6fe8f7cf08bbb9a0612fd3b3': '1a4f7caf2613aac821fedd3d08c5fd7e1a03a0e7374c1aab14d6f4c331a174b2',
         }
         manifest = wave3_digest(wave3_manifest(repo, WAVE3_EVIDENCE))
         if (not wave3_base_matches(snapshot_base) or manifest not in permitted
@@ -1209,7 +1211,7 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             try:
                 if wave3_consumer_digest(repo) != WAVE3_CONSUMER_DIGEST:
                     raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
-                for filename, count in (('test_wave3_security_contract.py', 10), ('test_wave3_installation.py', 28)):
+                for filename, count in (('test_wave3_security_contract.py', 10), ('test_wave3_installation.py', 29)):
                     proc = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests/Contract', '-p', filename, '-q'],
                                           cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
                     if not wave3_unittest_passed(proc.returncode, proc.stdout + proc.stderr, count):

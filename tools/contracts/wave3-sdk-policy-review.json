@@ -9,9 +9,9 @@
     "candidate": {
       "contracts": "5b8b9bf5ce14ee474e8f457af154f6188fcdf72f4a9835026b11ee31806e0369",
       "sdk": "2f1d5a7f3f2e9516edb0c89e3bed4fe17a03fab4d2a78fbea92bfee7121c8403",
-      "toolchain": "6a529fc68db376239e4786b336883b7adba480984e1b03d2fd38bd26fcf3da9c"
+      "toolchain": "1b2e74002d4a039ce757d65cb58713d611bd0c00ceb328056437efd90cf58331"
     },
-    "evaluator": "6a529fc68db376239e4786b336883b7adba480984e1b03d2fd38bd26fcf3da9c"
+    "evaluator": "1b2e74002d4a039ce757d65cb58713d611bd0c00ceb328056437efd90cf58331"
   },
   "expiresAt": 1802304000,
   "independentVerification": false,

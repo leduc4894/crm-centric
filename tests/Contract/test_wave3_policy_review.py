@@ -15,6 +15,20 @@ from scripts.ci import contract_review
 
 
 class Wave3PolicyReviewTests(unittest.TestCase):
+    def test_current_reviewed_adr_snapshot_rejects_tampering(self):
+        repo = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory)
+            shutil.copytree(repo / 'docs/contracts', snapshot / 'docs/contracts')
+            for name in compatibility.WAVE3_EVIDENCE:
+                target = snapshot / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repo / name, target)
+            self.assertTrue(compatibility.wave3_snapshot_matches(snapshot))
+            adr = snapshot / 'docs/architecture/13-ADR-023-INSTALLATION-CONTRACT.md'
+            adr.write_bytes(adr.read_bytes() + b' tampered')
+            self.assertFalse(compatibility.wave3_snapshot_matches(snapshot))
+
     @unittest.skipUnless(prerequisites.OASDIFF[0], prerequisites.OASDIFF[1])
     def test_complete_gate_rejects_missing_consumer_or_changed_sdk(self):
         from scripts.contracts import sdk_surface
@@ -35,7 +49,7 @@ class Wave3PolicyReviewTests(unittest.TestCase):
                 return True if contradictory else False
             def run(command, *args, **kwargs):
                 if len(command)>1 and command[1:4] == ['-m','unittest','discover']:
-                    n = 10 if 'test_wave3_security_contract.py' in command else 28
+                    n = 10 if 'test_wave3_security_contract.py' in command else 29
                     text = f'Ran {n} tests in 1.0s\n\n' + ('OK (skipped=1)\n' if skip else 'OK\n')
                     return subprocess.CompletedProcess(command,0,b'',text.encode())
                 if command[:2] == ['bash','tests/ClientConsumers/run.sh']:
