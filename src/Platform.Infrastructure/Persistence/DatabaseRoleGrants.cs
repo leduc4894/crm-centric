@@ -18,7 +18,7 @@ public static class DatabaseRoleGrants
             GRANT SELECT ON crm.tags, crm.contact_tags, crm.custom_field_defs, crm.contact_field_values, crm.timeline_entries TO {role};
             GRANT INSERT ON outbox.events TO {role};
             GRANT EXECUTE ON FUNCTION platform.append_contact_audit(uuid,uuid,text,text,text,text) TO {role};
-            GRANT SELECT ON TABLE platform."__EFMigrationsHistory", platform.memberships TO {role};
+            GRANT SELECT ON TABLE platform."__EFMigrationsHistory", platform.memberships, platform.installations TO {role};
             GRANT EXECUTE ON FUNCTION platform.list_principal_tenants(text,text,uuid,integer), platform.lock_active_membership(text,text,uuid), platform.create_tenant_with_owner(uuid,text,text,text,text), platform.update_membership(uuid,uuid,bigint,text,text,text,text,text), platform.lock_verified_staff(text,text), platform.invite_tenant_for_hash(bytea), platform.create_invite(uuid,text,text,text,bytea,text,text,text), platform.list_audit_entries(uuid,text,text,timestamptz,uuid,integer), platform.list_invites(uuid,text,text,uuid,integer), platform.revoke_invite(uuid,text,text,text,uuid), platform.accept_invite(bytea,text,text,text,text) TO {role};
             """, connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -51,6 +51,11 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.oid=to_regclass('crm.timeline_entries')
             ) AND (
+              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+              WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
+            ) AND (
               -- Evaluate the login and every role it can assume, including non-inherited grants.
               SELECT bool_and(
                   NOT has_database_privilege(rolname, current_database(), 'CREATE')
@@ -82,6 +87,13 @@ public static class DatabaseRoleGrants
                     WHERE (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
                        OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))
+                  )
+                  AND NOT EXISTS (
+                    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
+                    AND (has_table_privilege(rolname, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                      OR has_any_column_privilege(rolname, c.oid, 'INSERT,UPDATE,REFERENCES')
+                      OR (c.relname='installation_work' AND (has_table_privilege(rolname, c.oid, 'SELECT') OR has_any_column_privilege(rolname, c.oid, 'SELECT'))))
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
