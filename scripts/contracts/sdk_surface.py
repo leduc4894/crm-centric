@@ -11,6 +11,7 @@ import subprocess
 from scripts.contracts.runtime_packages import runtime_packages
 
 SDK_REVIEW_RECORD = 'tools/contracts/wave3-sdk-policy-review.json'
+SDK_REVIEW_ANCHOR = 'tools/contracts/wave3-sdk-policy-anchor.json'
 
 
 def run(command, cwd, timeout=300):
@@ -131,7 +132,7 @@ def sdk_snapshot_hashes(root, allow_build=False):
                 for name in files:
                     path = parent / name
                     relative_name = path.relative_to(root).as_posix()
-                    if relative_name == SDK_REVIEW_RECORD:
+                    if relative_name in (SDK_REVIEW_RECORD, SDK_REVIEW_ANCHOR):
                         if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
                             raise ValueError('review record invalid')
                         continue
@@ -192,7 +193,7 @@ def reviewed_sdk_record_match(root, base_sha, report, trusted_record_sha, now=No
                 result[key] = value
             return result
         record = json.loads(data, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-        if (not isinstance(record, dict) or set(record) != {'version', 'status', 'independentVerification', 'baseSha', 'expiresAt', 'scope', 'evidence'}
+        if (not isinstance(record, dict) or set(record) not in ({'version', 'status', 'independentVerification', 'baseSha', 'expiresAt', 'scope', 'evidence'}, {'version', 'status', 'independentVerification', 'baseSha', 'expiresAt', 'scope', 'evidence', 'policyDelta', 'preflightSha256'})
                 or type(record['version']) is not int or record['version'] != 1
                 or record['status'] != 'assistant-reviewed' or record['independentVerification'] is not False
                 or record['scope'] != 'sdk-input-bytes' or record['baseSha'] != base_sha

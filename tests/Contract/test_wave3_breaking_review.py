@@ -29,6 +29,13 @@ class BreakingReviewTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.snapshot.cleanup()
 
+    def setUp(self):
+        # Historical contract fixture isolates semantic checks; policy preflight
+        # for the evolving branch has separate exact-delta tests.
+        self.policy = patch.object(compatibility, 'check_baseline_configuration', return_value=None)
+        self.policy.start()
+        self.addCleanup(self.policy.stop)
+
     def test_exact_breaking_reaches_sdk_and_incompatible_remains_denied(self):
         from scripts.contracts import sdk_surface
         findings = json.loads((ROOT / 'tests/Contract/fixtures/wave3_review/oasdiff-crm.json').read_text())

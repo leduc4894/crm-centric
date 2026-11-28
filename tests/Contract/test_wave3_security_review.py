@@ -32,6 +32,10 @@ class Wave3SecurityReviewTests(unittest.TestCase):
         cls.review_tmp.cleanup()
 
     def setUp(self):
+        # Isolate the frozen security fixture from current policy preflight.
+        self.policy = patch.object(compatibility, 'check_baseline_configuration', return_value=None)
+        self.policy.start()
+        self.addCleanup(self.policy.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)

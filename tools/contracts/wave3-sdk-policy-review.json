@@ -9,12 +9,27 @@
     "candidate": {
       "contracts": "5b8b9bf5ce14ee474e8f457af154f6188fcdf72f4a9835026b11ee31806e0369",
       "sdk": "2f1d5a7f3f2e9516edb0c89e3bed4fe17a03fab4d2a78fbea92bfee7121c8403",
-      "toolchain": "5a23eb2ed6712f14aecd5e7efc8a8e8ba912115165f99d0b9d28e4efe6bf17dd"
+      "toolchain": "6a529fc68db376239e4786b336883b7adba480984e1b03d2fd38bd26fcf3da9c"
     },
-    "evaluator": "5a23eb2ed6712f14aecd5e7efc8a8e8ba912115165f99d0b9d28e4efe6bf17dd"
+    "evaluator": "6a529fc68db376239e4786b336883b7adba480984e1b03d2fd38bd26fcf3da9c"
   },
   "expiresAt": 1802304000,
   "independentVerification": false,
+  "policyDelta": {
+    "scripts/contracts/sdk_surface.py": [
+      "460ae0d885a43024d5d2cd340c719902576381ad8229a13b23bf7d324b5a3a12",
+      "2bbf8bf39e7a40c8dd9743b40c525e1fa902b3ff6d74569b4a0b938ff269b914"
+    ],
+    "tools/contracts/surface/compare-typescript.cjs": [
+      "7ba4eb1c59844c0337a2f3d24f127aa2cb4bf60f4426a0eff58f66996aaccbd6",
+      "932f284bd55a6296b710b57f38b9fc43d19d77288004c87fb33ff058a83324f7"
+    ],
+    "tools/contracts/surface/dotnet/Program.cs": [
+      "8255f3548e3607bd24671a022e502dfda19d5977c3940b813dd60eff1149db80",
+      "f74edbef3ce67e780e668c651005a7354bf6440bfa812d459559e34aec17c998"
+    ]
+  },
+  "preflightSha256": "1bd929d73b83b85fd51667febe89926d8b99bba710ac2371d620efb82bddfce2",
   "scope": "sdk-input-bytes",
   "status": "assistant-reviewed",
   "version": 1

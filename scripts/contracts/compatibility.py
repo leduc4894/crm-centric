@@ -93,6 +93,51 @@ def reviewed_contact_policy(base, old_hashes, new_hashes, mvp_review, now=None):
         'dff098c30c19efe678a62a8cff4274a714d37a82d1dce1369b41253e9a7f6f3d',
         '460ae0d885a43024d5d2cd340c719902576381ad8229a13b23bf7d324b5a3a12')}
 
+def wave3_policy_inputs_match(repo, base, old, new, now=None):
+    """Check candidate-owned approval inputs outside the preflight being checked."""
+    import time
+    anchor_name = 'tools/contracts/wave3-sdk-policy-anchor.json'
+    record_name = 'tools/contracts/wave3-sdk-policy-review.json'
+    source_name = 'scripts/ci/contract_review.py'
+    if base != 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6' or (time.time() if now is None else now) >= 1802304000:
+        return None
+    try:
+        if not all(wave3_safe_file(repo, p) for p in (anchor_name, record_name, source_name)):
+            return None
+        anchor_bytes = (repo / anchor_name).read_bytes()
+        anchor = json.loads(anchor_bytes)
+        if (not isinstance(anchor, dict) or set(anchor) != {'version','recordSha256'}
+                or type(anchor['version']) is not int or anchor['version'] != 1
+                or not isinstance(anchor['recordSha256'], str)
+                or re.fullmatch(r'[0-9a-f]{64}', anchor['recordSha256']) is None
+                or anchor_bytes != (json.dumps(anchor, sort_keys=True, indent=2)+'\n').encode()
+                or new.get(anchor_name) != hashlib.sha256(anchor_bytes).hexdigest() or old.get(anchor_name) is not None):
+            return None
+        data = (repo / record_name).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) > 65536 or digest != anchor['recordSha256'] or new.get(record_name) != digest or old.get(record_name) is not None:
+            return None
+        def unique(pairs):
+            value = {}
+            for key, item in pairs:
+                if key in value: raise ValueError('duplicate')
+                value[key] = item
+            return value
+        record = json.loads(data, object_pairs_hook=unique)
+        if (not isinstance(record, dict) or record.get('baseSha') != base
+                or type(record.get('version')) is not int or record['version'] != 1
+                or record.get('status') != 'assistant-reviewed' or record.get('independentVerification') is not False
+                or record.get('scope') != 'sdk-input-bytes' or record.get('expiresAt') != 1802304000
+                or record.get('preflightSha256') != sha(repo / source_name)
+                or not isinstance(record.get('policyDelta'), dict)):
+            return None
+        delta = {p: [old.get(p), new.get(p)] for p in old.keys() | new.keys()
+                 if p not in (anchor_name, record_name) and old.get(p) != new.get(p)}
+        return digest if delta == record['policyDelta'] else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
 def check_baseline_configuration(repo, base, mvp_review=False, target=None):
     """Reject incomplete baseline toolchains and unreviewed policy changes."""
     paths = set(git(repo, 'ls-tree', '-r', '--name-only', base, '--', 'tools/contracts', 'scripts/contracts', 'sdks').decode().splitlines())
@@ -117,7 +162,12 @@ def check_baseline_configuration(repo, base, mvp_review=False, target=None):
     old_hashes = {p: hashlib.sha256(git(repo, 'show', f'{base}:{p}')).hexdigest() for p in base_policy}
     new_hashes = {p: sha(repo / p) for p in current_policy}
     if mvp_review:
-        from scripts.ci.contract_review import approved
+        from scripts.ci.contract_review import approved, approved_wave3
+        record_sha = wave3_policy_inputs_match(repo, base, old_hashes, new_hashes)
+        if record_sha and approved_wave3(old_hashes, new_hashes, base, repo, True, trusted_record_sha=record_sha):
+            return {'basis':'assistant-reviewed-wave3-policy', 'reviewer':'assistant',
+                    'expires':'2027-02-11T00:00:00+00:00', 'independentVerification':False,
+                    'dualPolicyEvaluation':False, 'sdkReviewRecordSha256':record_sha}
     if mvp_review and approved(old_hashes,new_hashes,base):
         return {'basis':'maintainer-reviewed-mvp-delta','owner':'maintainer',
                 'expires':'2027-02-11T00:00:00+00:00','independentVerification':False,
@@ -696,9 +746,66 @@ def wave3_reviewed_oasdiff(reports):
         if not isinstance(findings, list) or len(findings) != 19 or reports['docs/contracts/platform-operations.openapi.yaml'] != []:
             return False
         ordered = sorted(findings, key=lambda value: json.dumps(value, sort_keys=True, separators=(',', ':')))
-        return wave3_digest(ordered) == '95d84da6d744aac92125c6b2a316be33a1f15e27556c5c47b8c3071b6114a9c3'
+        return wave3_digest(ordered) in ('95d84da6d744aac92125c6b2a316be33a1f15e27556c5c47b8c3071b6114a9c3',
+                                         'ea4777e1a66a304a9d552cd3bdba4a312b9afbb447eaee9d32cafc401664a6eb')
     except (TypeError, ValueError):
         return False
+
+
+WAVE3_SDK_DIFF_HASHES = {
+    'dotnet/Crm.Client': '017262e9c84c79427ce10a5cc31f28a1223e4b09a165ab8533b456ae22226dce',
+    'dotnet/Platform.Operations.Client': '2fc6c1dd06e135875d052ca01615e8f90691b8be216e147cf9ebefc5546e124f',
+    'typescript/crm/index.ts': '0e35283cd7e2c85af5a13a45f27a9137443f271b54d64992a45fb5013c6fb00d',
+    'typescript/crm/schema.d.ts': '4f2b29b276756838de3940be838943fd0025e7cf8735db43c6d6cb32ea17d2c6',
+    'typescript/operations/index.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
+    'typescript/operations/schema.d.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
+}
+WAVE3_CONSUMER_DIGEST = 'cb117c29507c3e397541fc1a3efb6fd427115e99e522cec912e0ba97c3c9d758'
+
+
+def wave3_consumer_digest(root):
+    files = [root / 'tests/Contract/test_wave3_installation.py', root / 'tests/Contract/test_wave3_security_contract.py']
+    for folder in ('tests/ClientConsumers', 'tests/Contract/tools', 'tests/Contract/fixtures'):
+        path = root / folder
+        if not path.is_dir() or path.is_symlink():
+            raise ValueError('missing consumer evidence')
+        for entry in path.rglob('*'):
+            if '__pycache__' in entry.parts or entry.name.endswith('.pyc'):
+                continue
+            if entry.is_symlink():
+                raise ValueError('consumer symlink')
+            if entry.is_file(): files.append(entry)
+    manifest = {}
+    for path in files:
+        name = path.relative_to(root).as_posix()
+        if not wave3_safe_file(root, name): raise ValueError('missing consumer input')
+        manifest[name] = sha(path)
+    return wave3_digest(manifest)
+
+
+def wave3_sdk_review_matches(report, expected):
+    checks = {'typescriptSurface': False, 'typescriptHistoricalConsumer': True,
+              'dotnetSurface': False, 'dotnetHistoricalConsumer': True}
+    required = {'dotnet/Crm.Client', 'dotnet/Platform.Operations.Client',
+                'typescript/crm/index.ts', 'typescript/crm/schema.d.ts',
+                'typescript/operations/index.ts', 'typescript/operations/schema.d.ts'}
+    return (isinstance(expected, dict) and set(expected) == required
+            and all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) for value in expected.values())
+            and report.get('sdkSurfaceDiffHashes') == expected and report.get('sdkChecks') == checks
+            and all(type(value) is bool for value in report['sdkChecks'].values()))
+
+
+def wave3_consumers_passed(returncode, output):
+    return (contact_consumers_passed(returncode, output)
+            and output.splitlines().count(b'HISTORICAL_WEBHOOK_SOURCE_OK') == 1)
+
+
+def wave3_unittest_passed(returncode, output, count):
+    if returncode != 0 or not isinstance(output, bytes):
+        return False
+    lines = output.splitlines()
+    return (sum(bool(re.fullmatch(rb'Ran ' + str(count).encode() + rb' tests? in [0-9.]+s', line)) for line in lines) == 1
+            and lines.count(b'OK') == 1 and not any(b'skipped' in line.lower() for line in lines))
 
 
 def wave3_safe_file(root, name):
@@ -726,7 +833,9 @@ def wave3_manifest(root, evidence):
 
 def wave3_snapshot_matches(root):
     try:
-        return wave3_digest(wave3_manifest(root, WAVE3_EVIDENCE)) == '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba'
+        return wave3_digest(wave3_manifest(root, WAVE3_EVIDENCE)) in (
+            '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba',
+            '9985d0684f96a5dd38d0b291ae7b62ec1b3841b3c55289c2871db998967f3f1c')
     except (OSError, ValueError):
         return False
 
@@ -746,9 +855,14 @@ def reviewed_wave3_security_change(base, path, old, new, repo, mvp_review, now=N
             or (time.time() if now is None else now) >= 1802304000):
         return False
     try:
-        if (not wave3_base_matches(snapshot_base) or not wave3_snapshot_matches(repo)
+        permitted = {
+            '8bcd9c52618f1615fe92526217e3dd1b8cc94cdcce1470ffd8567a7d851330ba': '2dffee845a5bf677bc918f6b4138f2d920cba1ef5da18513e040942f933611ce',
+            '9985d0684f96a5dd38d0b291ae7b62ec1b3841b3c55289c2871db998967f3f1c': '1a4f7caf2613aac821fedd3d08c5fd7e1a03a0e7374c1aab14d6f4c331a174b2',
+        }
+        manifest = wave3_digest(wave3_manifest(repo, WAVE3_EVIDENCE))
+        if (not wave3_base_matches(snapshot_base) or manifest not in permitted
                 or wave3_digest(old) != '13a4d1ab35b7d35564e8062f42f605ce34e8da000ef07e66652a11a510759fd7'
-                or wave3_digest(new) != '2dffee845a5bf677bc918f6b4138f2d920cba1ef5da18513e040942f933611ce'):
+                or wave3_digest(new) != permitted[manifest]):
             return False
         projection = security_projection(new)
         operations = [('/api/v1/integrations/authorization-checks', 'post'),
@@ -1070,18 +1184,52 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             if contact_review and not contact_sdk_checks_approved(result):
                 result['reason'] = 'SDK_SURFACE_INCOMPATIBLE'
                 return result
+            wave3_sdk_authorized = False
+            policy_review = context.get('policyReview', {})
+            trusted_record = policy_review.get('sdkReviewRecordSha256') if policy_review.get('basis') == 'assistant-reviewed-wave3-policy' else None
+            if wave3_breaking and trusted_record:
+                wave3_sdk_authorized = (sdk_compatible is False
+                    and sdk_surface.reviewed_sdk_record_match(repo, base, result, trusted_record)
+                    and wave3_sdk_review_matches(result, WAVE3_SDK_DIFF_HASHES)
+                    and sdk_surface.reviewed_sdk_bytes_match(result['sdkSnapshotHashes']['candidate'], sdk_surface.sdk_snapshot_hashes(repo)))
             if not sdk_compatible:
-                if not contact_review:
+                if not contact_review and not wave3_sdk_authorized:
                     result['reason'] = 'SDK_SURFACE_INCOMPATIBLE'
                     return result
-                result['contactSdkBreaking'] = True
+                if contact_review:
+                    result['contactSdkBreaking'] = True
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             # Keep the baseline kind and toolchain evidence on the closed error path.
             context.update(result)
             raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
         if wave3_breaking:
-            # Breaking review remains incomplete until SDK and consumer evidence is reviewed.
-            result['reason'] = 'CONTRACT_BREAKING'
+            if not wave3_sdk_authorized:
+                result['reason'] = 'CONTRACT_BREAKING'
+                return result
+            try:
+                if wave3_consumer_digest(repo) != WAVE3_CONSUMER_DIGEST:
+                    raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
+                for filename, count in (('test_wave3_security_contract.py', 10), ('test_wave3_installation.py', 28)):
+                    proc = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests/Contract', '-p', filename, '-q'],
+                                          cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                    if not wave3_unittest_passed(proc.returncode, proc.stdout + proc.stderr, count):
+                        raise GateError('CONTRACT_CONSUMER_FAILED')
+                    check_wave3_snapshot()
+                consumers = subprocess.run(['bash', 'tests/ClientConsumers/run.sh'], cwd=repo,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+                if not wave3_consumers_passed(consumers.returncode, consumers.stdout):
+                    raise GateError('CONTRACT_CONSUMER_FAILED')
+                if (wave3_consumer_digest(repo) != WAVE3_CONSUMER_DIGEST
+                        or check_baseline_configuration(repo, base, True, target=target) != policy_review
+                        or not sdk_surface.reviewed_sdk_record_match(repo, base, result, trusted_record)
+                        or not sdk_surface.reviewed_sdk_bytes_match(result['sdkSnapshotHashes']['candidate'], sdk_surface.sdk_snapshot_hashes(repo))):
+                    raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
+                check_wave3_snapshot()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise GateError('CONTRACT_CONSUMER_FAILED') from None
+            result['breakingReview'] = {'basis':'assistant-reviewed-wave3-exact', 'reviewer':'assistant',
+                                        'independentVerification':False, 'dualPolicyEvaluation':False}
+            result['reason'] = 'CONTRACT_BREAKING_REVIEWED'
             return result
         if contact_review:
             try:

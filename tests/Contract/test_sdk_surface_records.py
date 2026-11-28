@@ -41,7 +41,11 @@ class SurfaceRecordTests(unittest.TestCase):
             record = root / 'tools/contracts/wave3-sdk-policy-review.json'
             record.write_text('{"status":"draft"}')
             self.assertEqual(expected, sdk_surface.sdk_snapshot_hashes(root))
+            anchor = root / 'tools/contracts/wave3-sdk-policy-anchor.json'
+            anchor.write_text('{"version":1}')
+            self.assertEqual(expected, sdk_surface.sdk_snapshot_hashes(root))
             from scripts.contracts import compatibility
+            self.assertTrue(compatibility.is_policy(anchor.name))
             self.assertTrue(compatibility.is_policy_path(record.relative_to(root).as_posix()))
             self.assertTrue(compatibility.is_policy(record.name))
             self.assertTrue(sdk_surface.reviewed_sdk_bytes_match(expected, expected))
