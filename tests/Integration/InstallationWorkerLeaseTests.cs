@@ -1009,6 +1009,14 @@ print(r.stdout.strip())
         Assert.Equal(SHA256.HashData(decoded),await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",issued.ChallengeId));
         Assert.True(issued.ExpiresAt>issued.IssuedAt);
         Assert.Null(await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement+1,"issuer","subject",generation,CancellationToken.None));
+        var priorChallenges=await Exec(owner,"SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await Exec(owner,"CREATE FUNCTION platform.test_challenge_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
+        await Exec(owner,"CREATE CONSTRAINT TRIGGER test_challenge_commit_failure AFTER INSERT ON platform.installation_challenges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_challenge_commit_failure()");
+        var challengeCommitError=await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement,"issuer","subject",generation,CancellationToken.None));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",challengeCommitError.Message);
+        Assert.Equal(priorChallenges,await Exec(owner,"SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        await Exec(owner,"DROP TRIGGER test_challenge_commit_failure ON platform.installation_challenges");
+        await Exec(owner,"DROP FUNCTION platform.test_challenge_commit_failure()");
         var key=RandomNumberGenerator.GetBytes(32);
         var source=$"/modules/{issued.ModuleId}/installations/{installation:D}";
         var frame=$"crm-install-challenge-v1\nPOST\n/.well-known/crm-installation-challenge\n{issued.ChallengeId:D}\n{installation:D}\n{issued.ManifestHash}\n{source}\n{issued.Nonce}\n{issued.ExpiresAt}\n";
