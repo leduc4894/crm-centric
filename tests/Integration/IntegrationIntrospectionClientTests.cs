@@ -33,6 +33,7 @@ public sealed class IntegrationIntrospectionClientTests
     [InlineData("mixed-dns")]
     [InlineData("duplicate-type")]
     [InlineData("stale")]
+    [InlineData("evidence")]
     public async Task Introspection_uses_bound_token_safe_https_and_live_response(string scenario)
     {
         await using var networkFixture=new PostgresFixture(); await networkFixture.InitializeAsync();
@@ -84,9 +85,27 @@ public sealed class IntegrationIntrospectionClientTests
             }
             using var result=await introspection.IntrospectAsync(token,verified.TokenHash.ToArray(),clientId,secret,Guid.NewGuid(),default);
             Assert.True(authenticated); Assert.True(tokenMatched); Assert.Equal(1,calls);
-            Assert.Equal(scenario is "valid" or "stale",IntegrationIntrospectionVerifier.Matches(result.Bytes,verified));
+            Assert.Equal(scenario is "valid" or "stale" or "evidence",IntegrationIntrospectionVerifier.Matches(result.Bytes,verified));
             Assert.True(result.IsFresh);
             if (scenario=="stale") { await Task.Delay(TimeSpan.FromMilliseconds(5100)); Assert.False(result.IsFresh); }
+            if (scenario=="evidence")
+            {
+                var input=new AuthorizationGateInput(Guid.NewGuid(),Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),token);
+                var receiver=Guid.NewGuid();
+                using var first=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
+                Assert.NotNull(first); Assert.DoesNotContain(token,first.ToString());
+                Assert.False(first.TryTake(input with { ActionRunId=Guid.NewGuid() },receiver,1));
+                Assert.False(first.TryTake(input,receiver,1)); Assert.False(first.IsFreshForCommit);
+                using var second=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
+                Assert.NotNull(second); Assert.False(second.TryTake(input,Guid.NewGuid(),1));
+                using var third=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
+                Assert.NotNull(third); Assert.False(third.TryTake(input,receiver,2));
+                using var fourth=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
+                Assert.NotNull(fourth); Assert.False(fourth.TryTake(input with { Token=token+"x" },receiver,1));
+                using var final=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
+                Assert.NotNull(final); Assert.True(final.TryTake(input,receiver,1)); Assert.True(final.IsFreshForCommit); Assert.False(final.TryTake(input,receiver,1));
+                final.Dispose(); Assert.False(final.IsFreshForCommit);
+            }
             Assert.DoesNotContain(token,result.ToString());
         }
         finally { CryptographicOperations.ZeroMemory(secret); await server.StopAsync(); }
