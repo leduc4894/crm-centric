@@ -133,6 +133,9 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
             Assert.NotNull(await IntegrationAuthorizationReservation.ReserveAsync(owner,tx,binding,input,token,evidence,Guid.NewGuid(),default));
             await tx.CommitAsync();
         }
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        Assert.Equal("inactive",await Exec(owner,"SELECT status FROM platform.memberships WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant));
         var restored=false;
         Assert.False(await IntegrationRecoveryController.RestoreAsync(controller,Guid.NewGuid(),1,_ => { restored=true; return Task.CompletedTask; },default));
         Assert.False(restored);
@@ -149,6 +152,7 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         Assert.True(restored); Assert.False(await barrierReader.RecoveryBarrierMatchesAsync(epoch,1,default));
         await owner.OpenAsync(); await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.integration_authorization_checks WHERE receiver_id=$1 AND check_id=$2",receiver,check));
+        Assert.Equal("active",await Exec(owner,"SELECT status FROM platform.memberships WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant));
         Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
         Assert.NotNull(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,Guid.NewGuid(),default));
     }
