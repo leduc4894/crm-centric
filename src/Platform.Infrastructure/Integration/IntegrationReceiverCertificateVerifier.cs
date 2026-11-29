@@ -45,7 +45,7 @@ internal static class IntegrationReceiverCertificateVerifier
 }
 
 internal sealed record ResolvedIntegrationReceiver(long Revision, Guid ReceiverId, Guid TenantId,
-    Guid InstallationId, Guid GenerationId, ImmutableArray<string> Scopes)
+    Guid InstallationId, Guid GenerationId, ImmutableArray<string> Scopes, DateTimeOffset CertificateExpiresAt)
 {
     public override string ToString() => nameof(ResolvedIntegrationReceiver);
 }
@@ -61,6 +61,6 @@ internal static class IntegrationReceiverMapping
         var binding = bindings[0];
         var receivers = trust.Snapshot.Receivers.Where(r => r.Id == binding.ReceiverId).Take(2).ToArray();
         if (receivers.Length != 1 || !receivers[0].Active || receivers[0].CertificateSha256 != evidence.CertificateSha256) return null;
-        return new(trust.Revision, binding.ReceiverId, binding.TenantId, binding.InstallationId, binding.GenerationId, binding.Scopes);
+        return new(trust.Revision, binding.ReceiverId, binding.TenantId, binding.InstallationId, binding.GenerationId, binding.Scopes, evidence.ExpiresAt);
     }
 }
