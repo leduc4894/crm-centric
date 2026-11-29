@@ -66,6 +66,22 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
         return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
     }
+    internal async Task SetRecoveryBarrierAsync(Guid epoch,string state)
+    {
+        using var response=await admin!.PostAsJsonAsync("v1/fixture/data/authorization-recovery/current",new { data=new { epoch=epoch.ToString("D"),state } });
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("VAULT_FIXTURE_BARRIER_FAILED");
+    }
+    internal async Task<string> CreateRecoveryReaderAsync(bool canWrite=false)
+    {
+        var name=canWrite ? "recovery-reader-unsafe" : "recovery-reader";
+        var rules="path \"fixture/data/authorization-recovery/current\" { capabilities = [\"read\""+(canWrite ? ", \"update\"" : "")+"] }\npath \"sys/capabilities-self\" { capabilities = [\"update\"] }";
+        using var policy=await admin!.PutAsJsonAsync("v1/sys/policies/acl/"+name,new { policy=rules });
+        if (policy.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_POLICY_FAILED");
+        using var create=await admin.PostAsJsonAsync("v1/auth/token/create",new { policies=new[] { name },no_default_policy=true });
+        if (create.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
+        return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
+    }
     internal async Task<HttpStatusCode> DeleteReplayMetadataAsync(string token,Guid receiver,Guid check)
     {
         using var http=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=Endpoint };

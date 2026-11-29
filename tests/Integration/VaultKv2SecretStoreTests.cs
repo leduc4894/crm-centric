@@ -11,6 +11,23 @@ namespace Integration;
 public sealed class VaultKv2SecretStoreTests
 {
     [Fact]
+    public async Task Recovery_barrier_rejects_stale_epoch_changed_version_or_writable_token()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
+        await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var reader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(),allowInsecureLoopback:true);
+        using var writer=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(canWrite:true),allowInsecureLoopback:true);
+        Assert.True(await reader.RecoveryBarrierMatchesAsync(epoch,1,default));
+        Assert.False(await reader.RecoveryBarrierMatchesAsync(Guid.NewGuid(),1,default));
+        Assert.False(await writer.RecoveryBarrierMatchesAsync(epoch,1,default));
+        await vault.SetRecoveryBarrierAsync(epoch,"blocked");
+        Assert.False(await reader.RecoveryBarrierMatchesAsync(epoch,1,default));
+        Assert.False(await reader.RecoveryBarrierMatchesAsync(epoch,2,default));
+        await vault.SetRecoveryBarrierAsync(Guid.NewGuid(),"open");
+        Assert.False(await reader.RecoveryBarrierMatchesAsync(epoch,1,default));
+    }
+
+    [Fact]
     public void Invalid_vault_configuration_fails_without_exposing_credential()
     {
         var marker=Guid.NewGuid().ToString("N");

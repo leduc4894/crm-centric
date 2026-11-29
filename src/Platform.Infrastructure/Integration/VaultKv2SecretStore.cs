@@ -284,6 +284,52 @@ internal sealed class VaultKv2SecretStore : IDisposable
         finally { CryptographicOperations.ZeroMemory(body); }
     }
 
+    // A trusted recovery controller must block this independently stored
+    // barrier before restoring PostgreSQL and wait for in-flight decisions to
+    // expire. Read-only access by the gate is checked for every observation.
+    internal async Task<bool> RecoveryBarrierMatchesAsync(Guid epoch,long version,CancellationToken ct)
+    {
+        if (epoch==Guid.Empty || version<1) return false;
+        const string suffix="authorization-recovery/current";
+        var paths=new[] { $"{mount}/data/{suffix}",$"{mount}/metadata/{suffix}",$"{mount}/delete/{suffix}",$"{mount}/undelete/{suffix}",$"{mount}/destroy/{suffix}" };
+        var body=JsonSerializer.SerializeToUtf8Bytes(new { paths });
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"v1/sys/capabilities-self");
+            request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            using var response=await SendAsync(request,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            if (response.StatusCode!=HttpStatusCode.OK) return false;
+            var bytes=await ReadBoundedAsync(response,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            try
+            {
+                using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var capabilities=document.RootElement.GetProperty("data");
+                if (capabilities.ValueKind!=JsonValueKind.Object || capabilities.GetPropertyCount()!=paths.Length) return false;
+                for (var index=0;index<paths.Length;index++)
+                {
+                    var value=capabilities.GetProperty(paths[index]);
+                    if (value.ValueKind!=JsonValueKind.Array || value.GetArrayLength()!=1 || value[0].ValueKind!=JsonValueKind.String || value[0].GetString()!=(index==0 ? "read" : "deny")) return false;
+                }
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+            using var read=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/data/{suffix}");
+            using var current=await SendAsync(read,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            if (current.StatusCode!=HttpStatusCode.OK) return false;
+            var content=await ReadBoundedAsync(current,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            try
+            {
+                using var document=JsonDocument.Parse(content,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var envelope=document.RootElement.GetProperty("data"); var data=envelope.GetProperty("data"); var metadata=envelope.GetProperty("metadata");
+                return data.ValueKind==JsonValueKind.Object && data.GetPropertyCount()==2 && data.GetProperty("epoch").GetString()==epoch.ToString("D") &&
+                    data.GetProperty("state").GetString()=="open" && metadata.GetProperty("version").GetInt64()==version && !metadata.GetProperty("destroyed").GetBoolean() && metadata.GetProperty("deletion_time").GetString()=="";
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
+            finally { CryptographicOperations.ZeroMemory(content); }
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
     // A deleted value cannot prove its own binding. A caller may use Retired
     // only after durably recording a successful exact read before retirement,
     // with Vault policy prohibiting metadata deletion and path recreation.
