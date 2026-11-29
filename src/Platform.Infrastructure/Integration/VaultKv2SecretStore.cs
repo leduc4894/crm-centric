@@ -22,9 +22,14 @@ internal sealed class VaultReplayTimeEvidence(Guid receiver,Guid check,DateTimeO
     private int consumed;
     internal Guid CheckId => check;
     internal DateTimeOffset ServerTime => serverTime;
-    internal bool TryTake(Guid expectedReceiver,Guid expectedCheck,DateTimeOffset localNow) =>
-        Interlocked.Exchange(ref consumed,1)==0 && expectedReceiver==receiver && expectedCheck==check &&
-        Stopwatch.GetElapsedTime(started)<TimeSpan.FromSeconds(3) &&
+    internal bool TryTake(Guid expectedReceiver,Guid expectedCheck,DateTimeOffset localNow)
+    {
+        if (Interlocked.CompareExchange(ref consumed,2,0)!=0) return false;
+        if (expectedReceiver!=receiver || expectedCheck!=check || !Fresh(localNow)) return false;
+        Volatile.Write(ref consumed,1); return true;
+    }
+    internal bool IsFreshForCommit(DateTimeOffset localNow) => Volatile.Read(ref consumed)==1 && Fresh(localNow);
+    private bool Fresh(DateTimeOffset localNow) => Stopwatch.GetElapsedTime(started)<TimeSpan.FromSeconds(3) &&
         localNow-serverTime>=TimeSpan.FromSeconds(-2) && localNow-serverTime<=TimeSpan.FromSeconds(3);
     public override string ToString() => nameof(VaultReplayTimeEvidence);
 }

@@ -23,7 +23,10 @@ public sealed class VaultReplayFenceTests
         var lastCheck=Guid.NewGuid();
         var last=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,lastCheck,default);
         Assert.NotNull(last);
+        Assert.False(last.IsFreshForCommit(DateTimeOffset.UtcNow));
         Assert.True(last.TryTake(receiver,lastCheck,DateTimeOffset.UtcNow));
+        Assert.True(last.IsFreshForCommit(DateTimeOffset.UtcNow));
+        Assert.False(last.IsFreshForCommit(DateTimeOffset.UtcNow.AddMinutes(1)));
         Assert.False(last.TryTake(receiver,lastCheck,DateTimeOffset.UtcNow));
     }
     [Fact]
