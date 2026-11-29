@@ -8,9 +8,45 @@ using Platform.Infrastructure.Observability;
 using Platform.Infrastructure.Integration;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.Length == 2 && args[0] == "--receiver-trust")
+{
+    byte[]? file=null, snapshot=null;
+    try
+    {
+        if (!Path.IsPathFullyQualified(args[1]) || new FileInfo(args[1]).Length is <1 or >1048576) throw new ArgumentException();
+        file=await File.ReadAllBytesAsync(args[1]);
+        if (file.Length is <1 or >1048576) throw new ArgumentException();
+        using var document=JsonDocument.Parse(file,new JsonDocumentOptions { MaxDepth=20,AllowDuplicateProperties=false });
+        var root=document.RootElement;
+        string[] names=["expectedRevision","trust"];
+        if (root.ValueKind!=JsonValueKind.Object || root.GetPropertyCount()!=names.Length ||
+            root.EnumerateObject().Any(p => !names.Contains(p.Name,StringComparer.Ordinal))) throw new ArgumentException();
+        var expected=root.GetProperty("expectedRevision").GetInt64();
+        snapshot=Encoding.UTF8.GetBytes(root.GetProperty("trust").GetRawText());
+        var connectionOptions=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        await using var connection=new NpgsqlConnection(connectionOptions.ConnectionString);
+        await connection.OpenAsync();
+        var revision=await IntegrationReceiverTrustStore.ReplaceAsync(connection,snapshot,expected,Guid.ParseExact(correlationId,"N"),CancellationToken.None);
+        if (revision is null) throw new InvalidOperationException();
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate","receiver_trust_updated",correlationId,status:"updated");
+        return 0;
+    }
+    catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_COMMIT_UNKNOWN")
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN");
+        return 1;
+    }
+    catch
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_failed",correlationId,reasonToken:"INTEGRATION_RECEIVER_TRUST_UNAVAILABLE");
+        return 1;
+    }
+    finally { if (file is not null) CryptographicOperations.ZeroMemory(file); if (snapshot is not null) CryptographicOperations.ZeroMemory(snapshot); }
+}
 if (args.Length == 2 && args[0] == "--installation-worker-role")
 {
     try

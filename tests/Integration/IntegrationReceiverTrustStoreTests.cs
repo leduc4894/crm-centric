@@ -29,6 +29,23 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         return JsonSerializer.SerializeToUtf8Bytes(new { receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status } },bindings=new[] { new { issuer="https://issuer.example/",clientId="module-client",audience="receiver",receiverId=receiver,tenantId=Guid.NewGuid(),installationId=Guid.NewGuid(),generationId=Guid.NewGuid(),scopes=new[] { "demo.read" },status="active" } } });
     }
     [Fact]
+    public async Task Operator_command_updates_receiver_trust_once_and_rejects_stale_revision()
+    {
+        var path=Path.Combine(Path.GetTempPath(),"crm-receiver-policy-"+Guid.NewGuid().ToString("N")+".json");
+        try
+        {
+            using var snapshot=JsonDocument.Parse(Snapshot());
+            await File.WriteAllBytesAsync(path,JsonSerializer.SerializeToUtf8Bytes(new { expectedRevision=0,trust=snapshot.RootElement }));
+            var first=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--receiver-trust",path]);
+            Assert.Equal(0,first.ExitCode);
+            Assert.Equal(1L,(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!.Revision);
+            var stale=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--receiver-trust",path]);
+            Assert.NotEqual(0,stale.ExitCode);
+            Assert.Equal(1L,(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!.Revision);
+        }
+        finally { File.Delete(path); }
+    }
+    [Fact]
     public async Task Operator_update_is_validated_versioned_and_private()
     {
         Assert.Null(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default));

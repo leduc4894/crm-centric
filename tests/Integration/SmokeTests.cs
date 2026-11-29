@@ -11,6 +11,7 @@ public sealed class SmokeTests
 {
     [Theory]
     [InlineData("--installation-policy")]
+    [InlineData("--receiver-trust")]
     [InlineData("--installation-worker-role")]
     public async Task Migrator_entrypoint_accepts_only_supported_installation_commands(string operation)
     {
@@ -29,7 +30,7 @@ public sealed class SmokeTests
             File.SetUnixFileMode(dotnet,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
             var start=new ProcessStartInfo("bash") { WorkingDirectory=root.FullName,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true };
             start.ArgumentList.Add("infra/compose/entrypoints/platform.sh"); start.ArgumentList.Add("migrator");
-            start.ArgumentList.Add(operation); start.ArgumentList.Add(operation=="--installation-policy" ? policy : "worker_fixture");
+            start.ArgumentList.Add(operation); start.ArgumentList.Add(operation is "--installation-policy" or "--receiver-trust" ? policy : "worker_fixture");
             start.Environment["PATH"]=directory+":"+Environment.GetEnvironmentVariable("PATH");
             start.Environment["PLATFORM_CONNECTION_FILE"]=secret; start.Environment.Remove("ConnectionStrings__Platform");
             start.Environment.Remove("LocalBootstrap__AdminConnectionString");
