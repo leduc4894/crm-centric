@@ -114,6 +114,29 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
     }
 
+    [Fact]
+    public async Task Existing_uninstall_requests_receive_audit_on_upgrade()
+    {
+        using var accepted=await Post("{\"manifestUrl\":\"https://example.test/a\"}");
+        using var receipt=JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
+        var id=receipt.RootElement.GetProperty("installationId").GetGuid(); var generation=Guid.NewGuid();
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Execute("INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY['https://example.test'],ARRAY[]::text[],1,convert_to('sidecar','UTF8'),encode(sha256(convert_to('sidecar','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')",tenant,id);
+        await Execute("INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY[]::text[],ARRAY['https://example.test'],1,'issuer','subject',$3)",tenant,id,Guid.NewGuid());
+        await Execute("INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state,vault_version) SELECT $1,$3,$2,w.id,3,$4,'challenge',repeat('a',64),'issuer','subject',$5,'stored',1 FROM platform.installation_work w WHERE w.tenant_id=$1 AND w.installation_id=$2",tenant,id,Guid.NewGuid(),generation,Guid.NewGuid());
+        await Execute("UPDATE platform.installations SET phase='active',revision=6,active_approval_revision=3,active_generation_id=$2,last_health_at=clock_timestamp() WHERE id=$1",id,generation);
+        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128770000_InstallationDisableSummary");
+        Assert.Equal("pending",await Execute("SELECT platform.request_installation_uninstall($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        Assert.Equal(0L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstall_requested'",tenant,id));
+        await migrator.MigrateAsync();
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstall_requested'",tenant,id));
+        await migrator.MigrateAsync();
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstall_requested'",tenant,id));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -613,11 +636,21 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match",revision);
             return await client.SendAsync(request);
         }
+        if (directUninstall)
+        {
+            await Execute("CREATE FUNCTION audit.test_uninstall_request_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.uninstall_requested' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+            await Execute("CREATE TRIGGER test_uninstall_request_failure BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_uninstall_request_failure()");
+            using (var failedRequest=await Delete("\"v6\"")) Assert.Equal(HttpStatusCode.ServiceUnavailable,failedRequest.StatusCode);
+            Assert.Equal("active",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+            Assert.Equal(0L,await Execute("SELECT count(*) FROM platform.installation_uninstall_requests WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+            await Execute("DROP TRIGGER test_uninstall_request_failure ON audit.entries"); await Execute("DROP FUNCTION audit.test_uninstall_request_failure()");
+        }
         using (var pending=directUninstall ? await Delete("\"v6\"") : await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\""))
             Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
         Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
         using (var retry=await Delete("\"v6\"")) Assert.Equal(directUninstall ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.PreconditionFailed,retry.StatusCode);
         Assert.Equal(directUninstall ? 1L : 0L,await Execute("SELECT count(*) FROM platform.installation_uninstall_requests WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+        Assert.Equal(directUninstall ? 1L : 0L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstall_requested'",tenant,id));
         using (var pendingGet=await Get(id,tenant)) Assert.Equal(HttpStatusCode.ServiceUnavailable,pendingGet.StatusCode);
         using (var pendingList=await List(tenant)) Assert.Equal(HttpStatusCode.ServiceUnavailable,pendingList.StatusCode);
         using (var blocked=await Delete("\"v7\"")) Assert.Equal(HttpStatusCode.Conflict,blocked.StatusCode);
