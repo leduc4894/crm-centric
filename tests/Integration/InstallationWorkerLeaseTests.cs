@@ -3135,9 +3135,24 @@ print(r.stdout.strip())
                                     {
                                         Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped,peer,gateInput with { ActionId="demo.other.v1" },verified,replay,liveGate,Guid.NewGuid(),default));
                                         Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped with { GenerationId=Guid.NewGuid() },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
-                                        var gateResult=await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
-                                        Assert.NotNull(gateResult); await transaction.CommitAsync();
-                                        Assert.True(liveGate.IsFreshForCommit); Assert.True(replay.IsFreshForCommit(DateTimeOffset.UtcNow));
+                                        await transaction.RollbackAsync();
+                                    }
+                                    var gateResult=await IntegrationAuthorizationDecision.CommitAsync(admin,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
+                                    Assert.NotNull(gateResult); Assert.True(gateResult.ExpiresAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                                    Assert.True(gateResult.ExpiresAt<=verified.ExpiresAt.ToUnixTimeSeconds());
+                                    Assert.True(liveGate.IsFreshForCommit); Assert.True(replay.IsFreshForCommit(DateTimeOffset.UtcNow));
+                                    var uncertainOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                    await using (var gateProxy=await PostgresCommitDropProxy.StartAsync(uncertainOptions.Host,uncertainOptions.Port))
+                                    {
+                                        uncertainOptions.Host="127.0.0.1"; uncertainOptions.Port=gateProxy.Port;
+                                        await using var uncertainGate=new NpgsqlConnection(uncertainOptions.ConnectionString); await uncertainGate.OpenAsync();
+                                        var retryInput=gateInput with { CheckId=Guid.NewGuid() };
+                                        var retryReplay=await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,retryInput.CheckId,default); Assert.NotNull(retryReplay);
+                                        using var retryLive=await IntegrationIntrospectionEvidence.ObtainAsync(liveClient,retryInput,verified,receiver,1,"introspection-fixture","secret-fixture"u8.ToArray(),Guid.NewGuid(),default); Assert.NotNull(retryLive);
+                                        var uncertainCorrelation=Guid.NewGuid(); gateProxy.DropNextCommitAcknowledgement();
+                                        var failure=await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => IntegrationAuthorizationDecision.CommitAsync(uncertainGate,mapped,peer,retryInput,verified,retryReplay,retryLive,uncertainCorrelation,default));
+                                        Assert.True(gateProxy.DroppedCommit); Assert.Equal(uncertainCorrelation,failure.CorrelationId); Assert.DoesNotContain(rawToken,failure.ToString());
+                                        Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,retryInput.CheckId,default));
                                     }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
