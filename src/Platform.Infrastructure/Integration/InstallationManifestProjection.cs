@@ -40,7 +40,7 @@ internal sealed record InstallationManifestProjection(string ModuleId, string Ve
             scopes, all.Order(StringComparer.Ordinal).ToImmutableArray(), schemaOrigins.Order(StringComparer.Ordinal).ToImmutableArray());
     }
 
-    private static string Origin(Uri uri)
+    internal static string Origin(Uri uri)
     {
         FetchPolicy.Origin(uri);
         var raw = uri.OriginalString;

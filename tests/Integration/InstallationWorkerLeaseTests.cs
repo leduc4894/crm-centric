@@ -947,6 +947,7 @@ print(r.stdout.strip())
         await Exec(owner, "UPDATE platform.installations SET manifest_url='https://demo.example.net/manifest.json' WHERE tenant_id=$1", tenant);
         await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
         await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("active"), Guid.NewGuid(), 0L);
+        await Exec(admin, "SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
         await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
         var token = (long)(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_work($1)", tenant))!;
         var manifest = new FetchResult([.. body], new Uri("https://demo.example.net/manifest.json"));
@@ -1021,6 +1022,25 @@ print(r.stdout.strip())
             Assert.Contains(candidate.SchemaReferences, reference => reference.Uri.Host == "schemas.example.net");
             await tx.RollbackAsync();
         }
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { "https://other.example.net" }, Array.Empty<string>(), Guid.NewGuid(),0L);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Null(await InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),SHA256.HashData("fixture"u8.ToArray()),default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { "https://schemas.example.net" }, Array.Empty<string>(), Guid.NewGuid(),1L);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var nonce = SHA256.HashData("fixture"u8.ToArray());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/not-signed.json",Guid.NewGuid(),nonce,default));
+            var permit = await InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),nonce,default);
+            Assert.NotNull(permit);
+            await tx.CommitAsync();
+        }
+        Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes("https://schemas.example.net/input.json")), await Exec(owner,"SELECT target_hash FROM platform.installation_schema_permits WHERE tenant_id=$1",tenant));
+        var permitDowngrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128290000_InstallationSchemaPolicyLock"));
+        Assert.Contains("forward fix", permitDowngrade.MessageText);
         await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET sidecar_bytes=convert_to('{}','UTF8'),sidecar_hash=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         await using (var tx = await admin.BeginTransactionAsync())
         {
