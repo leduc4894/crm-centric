@@ -9,6 +9,34 @@ internal sealed record LoadedInstallationSchemas(ValidatedManifest Manifest, IRe
 // reverified under current trust, consent and lease in the final store transaction.
 internal static class InstallationSchemaProcessor
 {
+    internal static async Task<bool> ProcessAsync(NpgsqlConnection connection,SchemaCapabilityClient capability,SafeFetchClient fetch,
+        Guid tenant,Guid work,long token,Guid correlation,CancellationToken ct,Action? afterCommit=null)
+    {
+        if (correlation==Guid.Empty) correlation=Guid.NewGuid();
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var loaded=await LoadAsync(connection,capability,fetch,tenant,work,token,correlation,ct);
+            await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+            if (!await InstallationSchemaSnapshotStore.StoreAsync(connection,transaction,tenant,work,token,loaded,ct))
+                throw new InvalidOperationException("INSTALL_GUARD_REJECTED");
+            try { await transaction.CommitAsync(ct); afterCommit?.Invoke(); }
+            catch (Exception ex) { throw new InvalidOperationException("INSTALL_COMMIT_UNKNOWN",ex); }
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            var reason=ex switch
+            {
+                InvalidOperationException { Message:"INSTALL_COMMIT_UNKNOWN" } => "INSTALL_COMMIT_UNKNOWN",
+                InvalidOperationException { Message:"INSTALL_GUARD_REJECTED" } => "INSTALL_GUARD_REJECTED",
+                _ => BootstrapFailureClassification.Reason(ex)
+            };
+            throw new BootstrapProcessingException(reason,correlation,ex);
+        }
+    }
+
     internal static async Task<LoadedInstallationSchemas> LoadAsync(NpgsqlConnection connection,SchemaCapabilityClient capability,
         SafeFetchClient fetch,Guid tenant,Guid work,long token,Guid correlation,CancellationToken ct)
     {

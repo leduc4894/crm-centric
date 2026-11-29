@@ -695,11 +695,17 @@ print(r.stdout.strip())
             await tx.RollbackAsync();
         }
         Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-        await using (var tx=await admin.BeginTransactionAsync())
-        {
-            Assert.True(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
-            await tx.CommitAsync();
-        }
+        responseBody="{}"u8.ToArray();
+        await Exec(owner,"CREATE FUNCTION platform.test_schema_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$");
+        await Exec(owner,"CREATE CONSTRAINT TRIGGER test_schema_commit_failure AFTER INSERT ON platform.installation_schema_snapshots DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_schema_commit_failure()");
+        var correlation=Guid.NewGuid();
+        var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationSchemaProcessor.ProcessAsync(admin,capability,client,tenant,work,token,correlation,default));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",unknown.Reason); Assert.Equal(correlation,unknown.CorrelationId);
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        await Exec(owner,"DROP TRIGGER test_schema_commit_failure ON platform.installation_schema_snapshots");
+        await Exec(owner,"DROP FUNCTION platform.test_schema_commit_failure()");
+        Assert.True(await InstallationSchemaProcessor.ProcessAsync(admin,capability,client,tenant,work,token,Guid.NewGuid(),default));
         Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
