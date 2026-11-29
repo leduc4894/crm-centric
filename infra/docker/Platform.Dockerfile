@@ -3,6 +3,7 @@ ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0.15-noble@sha256:bf
 FROM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /build
 COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY docs/contracts/module-manifest.schema.json docs/contracts/
 COPY src/Platform.Infrastructure/ src/Platform.Infrastructure/
 COPY src/Platform.Api/ src/Platform.Api/
 COPY src/Platform.Migrator/ src/Platform.Migrator/
