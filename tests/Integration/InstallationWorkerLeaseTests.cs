@@ -668,7 +668,14 @@ print(r.stdout.strip())
         }
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]) TO {PostgresFixture.Quote(workerRole)}");
         var revokedSnapshot=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(snapshot).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));
-        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),1L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.True(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            var revoke=Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),1L);
+            Assert.NotSame(revoke,await Task.WhenAny(revoke,Task.Delay(250)));
+            await tx.RollbackAsync();
+            Assert.Equal(2L,await revoke.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
         await using (var tx=await admin.BeginTransactionAsync())
         {
             await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
