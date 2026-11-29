@@ -1,0 +1,161 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Platform.Infrastructure.Integration;
+
+internal sealed record VaultSecretBinding(Guid OperationId,Guid GenerationId,string Purpose,string Fingerprint)
+{
+    public override string ToString() => nameof(VaultSecretBinding);
+}
+
+internal enum VaultCreateResult { Created, Rejected }
+
+internal sealed class VaultSecretException(string reason,Guid correlationId) : Exception(reason)
+{
+    internal string Reason { get; }=reason;
+    internal Guid CorrelationId { get; }=correlationId;
+}
+
+internal sealed class VaultSecret : IDisposable
+{
+    private byte[]? bytes;
+    internal VaultSecret(byte[] bytes) => this.bytes=bytes;
+    internal ReadOnlyMemory<byte> Bytes => bytes ?? throw new ObjectDisposedException(nameof(VaultSecret));
+    public void Dispose() { var value=Interlocked.Exchange(ref bytes,null); if (value is not null) CryptographicOperations.ZeroMemory(value); }
+    public override string ToString() => nameof(VaultSecret);
+}
+
+// Unregistered reference adapter. The caller owns durable intent, role-scoped
+// credentials, authoritative reconciliation and receiver delivery. A rejected
+// write is not evidence that the path is absent; no retry or key regeneration
+// occurs here. Production callers must use verified TLS and trusted DNS/network.
+internal sealed class VaultKv2SecretStore : IDisposable
+{
+    private const int ResponseLimit=16384;
+    private readonly HttpClient client;
+    private readonly string mount;
+
+    internal VaultKv2SecretStore(Uri endpoint,string mount,string token,bool allowInsecureLoopback=false)
+    {
+        if (!endpoint.IsAbsoluteUri || endpoint.UserInfo.Length!=0 || endpoint.Query.Length!=0 || endpoint.Fragment.Length!=0 ||
+            endpoint.AbsolutePath!="/" || !Regex.IsMatch(mount,"\\A[a-z][a-z0-9_-]{0,63}\\z",RegexOptions.CultureInvariant) ||
+            string.IsNullOrWhiteSpace(token) || token.Length>4096 || token.Any(c => c is '\r' or '\n' or '\0')) throw Failure("VAULT_CONFIGURATION_INVALID");
+        var insecure=endpoint.Scheme==Uri.UriSchemeHttp && allowInsecureLoopback && IPAddress.TryParse(endpoint.Host,out var address) && IPAddress.IsLoopback(address);
+        if (endpoint.Scheme!=Uri.UriSchemeHttps && !insecure) throw Failure("VAULT_CONFIGURATION_INVALID");
+        this.mount=mount;
+        var handler=new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,ConnectTimeout=TimeSpan.FromSeconds(5),ActivityHeadersPropagator=null };
+        client=new HttpClient(handler) { BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(10) };
+        if (!client.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token)) { client.Dispose(); throw Failure("VAULT_CONFIGURATION_INVALID"); }
+    }
+
+    internal async Task<VaultCreateResult> CreateAsync(VaultSecretBinding binding,ReadOnlyMemory<byte> key,CancellationToken ct)
+    {
+        var path=PathFor(binding);
+        if (key.Length!=32) throw Failure("VAULT_CONFIGURATION_INVALID");
+        ct.ThrowIfCancellationRequested();
+        using var body=new MemoryStream();
+        using (var writer=new Utf8JsonWriter(body))
+        {
+            writer.WriteStartObject(); writer.WritePropertyName("options"); writer.WriteStartObject(); writer.WriteNumber("cas",0); writer.WriteEndObject();
+            writer.WritePropertyName("data"); writer.WriteStartObject();
+            writer.WriteString("operationId",binding.OperationId.ToString("D")); writer.WriteString("generationId",binding.GenerationId.ToString("D"));
+            writer.WriteString("purpose",binding.Purpose); writer.WriteString("fingerprint",binding.Fingerprint); writer.WriteBase64String("key",key.Span);
+            writer.WriteEndObject(); writer.WriteEndObject();
+        }
+        var bytes=body.ToArray();
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,$"v1/{mount}/data/{path}");
+            request.Content=new ByteArrayContent(bytes); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            using var response=await SendAsync(request,"VAULT_CREATE_UNKNOWN",ct);
+            if (response.StatusCode==HttpStatusCode.BadRequest) return VaultCreateResult.Rejected;
+            if (!response.IsSuccessStatusCode) throw Failure("VAULT_CREATE_UNKNOWN");
+            var responseBytes=await ReadBoundedAsync(response,"VAULT_CREATE_UNKNOWN",ct);
+            try
+            {
+                using var json=JsonDocument.Parse(responseBytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var data=json.RootElement.GetProperty("data");
+                if (data.GetProperty("version").GetInt64()!=1 || data.GetProperty("destroyed").GetBoolean() || data.GetProperty("deletion_time").GetString()!="")
+                    throw Failure("VAULT_CREATE_UNKNOWN");
+                return VaultCreateResult.Created;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_CREATE_UNKNOWN"); }
+            finally { CryptographicOperations.ZeroMemory(responseBytes); }
+        }
+        catch (OperationCanceledException) { throw Failure("VAULT_CREATE_UNKNOWN"); }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (body.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan());
+        }
+    }
+
+    internal async Task<VaultSecret> ReadExactAsync(VaultSecretBinding binding,long version,CancellationToken ct)
+    {
+        var path=PathFor(binding);
+        if (version!=1) throw Failure("VAULT_BINDING_INVALID");
+        using var request=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/data/{path}?version=1");
+        using var response=await SendAsync(request,"VAULT_READ_UNAVAILABLE",ct);
+        if (!response.IsSuccessStatusCode) throw Failure("VAULT_READ_UNAVAILABLE");
+        var bytes=await ReadBoundedAsync(response,"VAULT_READ_UNAVAILABLE",ct);
+        try
+        {
+            using var json=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+            var envelope=json.RootElement.GetProperty("data"); var metadata=envelope.GetProperty("metadata"); var data=envelope.GetProperty("data");
+            if (metadata.GetProperty("version").GetInt64()!=version || metadata.GetProperty("destroyed").GetBoolean() || metadata.GetProperty("deletion_time").GetString()!="" ||
+                data.ValueKind!=JsonValueKind.Object || data.GetPropertyCount()!=5 || data.GetProperty("operationId").GetString()!=binding.OperationId.ToString("D") ||
+                data.GetProperty("generationId").GetString()!=binding.GenerationId.ToString("D") || data.GetProperty("purpose").GetString()!=binding.Purpose ||
+                data.GetProperty("fingerprint").GetString()!=binding.Fingerprint) throw Failure("VAULT_BINDING_INVALID");
+            var secret=data.GetProperty("key").GetBytesFromBase64();
+            if (secret.Length!=32) { CryptographicOperations.ZeroMemory(secret); throw Failure("VAULT_BINDING_INVALID"); }
+            return new VaultSecret(secret);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_BINDING_INVALID"); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private static string PathFor(VaultSecretBinding binding)
+    {
+        if (binding is null || binding.OperationId==Guid.Empty || binding.GenerationId==Guid.Empty || binding.Purpose!="challenge" ||
+            binding.Fingerprint is not { Length:64 } || binding.Fingerprint.Any(c => c is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
+            throw Failure("VAULT_CONFIGURATION_INVALID");
+        return $"{binding.OperationId:N}/{binding.GenerationId:N}/challenge";
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,string reason,CancellationToken ct)
+    {
+        try { return await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException) { throw Failure(reason); }
+    }
+
+    private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response,string reason,CancellationToken ct)
+    {
+        try
+        {
+            if (response.Content.Headers.ContentLength>ResponseLimit) throw Failure(reason);
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            await using var stream=await response.Content.ReadAsStreamAsync(deadline.Token);
+            using var buffer=new MemoryStream(); var chunk=new byte[1024]; int count;
+            try
+            {
+                while ((count=await stream.ReadAsync(chunk,deadline.Token))!=0)
+                {
+                    if (buffer.Length+count>ResponseLimit) throw Failure(reason);
+                    buffer.Write(chunk,0,count);
+                }
+                return buffer.ToArray();
+            }
+            finally { CryptographicOperations.ZeroMemory(chunk); if (buffer.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException) { throw Failure(reason); }
+    }
+
+    private static VaultSecretException Failure(string reason) => new(reason,Guid.NewGuid());
+    public void Dispose() => client.Dispose();
+}
