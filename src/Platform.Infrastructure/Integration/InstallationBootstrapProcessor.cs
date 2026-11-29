@@ -28,6 +28,7 @@ internal static class BootstrapFailureClassification
 {
     internal static string Reason(Exception error) => error switch
     {
+        InvalidOperationException { Message: "INSTALL_PERMIT_ISSUE_UNKNOWN" or "INSTALL_PERMIT_COMMIT_UNKNOWN" } => "INSTALL_COMMIT_UNKNOWN",
         ManifestFetchException { Reason: FetchFailure.Timeout } => "INSTALL_FETCH_TIMEOUT",
         ManifestFetchException { Reason: FetchFailure.Transport } => "INSTALL_FETCH_TRANSPORT",
         ManifestFetchException { Reason: FetchFailure.HttpStatus, StatusCode: 429 or >= 500 and <= 599 } => "INSTALL_FETCH_TRANSPORT",

@@ -210,6 +210,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     [InlineData("INSTALL_MANIFEST_INVALID", "failed")]
     [InlineData("INSTALL_SIGNATURE_INVALID", "failed")]
     [InlineData("INSTALL_BOOTSTRAP_FAILED", "failed")]
+    [InlineData("INSTALL_PERMIT_ISSUE_UNKNOWN", "leased")]
+    [InlineData("INSTALL_PERMIT_COMMIT_UNKNOWN", "leased")]
     public async Task Worker_scan_retries_failed_tenant_and_continues_page(string reason, string expectedState)
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
@@ -221,7 +223,17 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
         await using var worker = NpgsqlDataSource.Create(connectionString);
         var seen = new List<Guid>();
-        Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct) { seen.Add(selected); if (seen.Count == 1) throw new BootstrapProcessingException(reason, correlation, new IOException("secret-not-for-log")); return Task.CompletedTask; }
+        Task Handle(Guid selected, Guid item, long claim, Guid correlation, CancellationToken ct)
+        {
+            seen.Add(selected);
+            if (seen.Count == 1)
+            {
+                var failure = new InvalidOperationException(reason);
+                var classified = reason.StartsWith("INSTALL_PERMIT_",StringComparison.Ordinal) ? BootstrapFailureClassification.Reason(failure) : reason;
+                throw new BootstrapProcessingException(classified, correlation, failure);
+            }
+            return Task.CompletedTask;
+        }
         var cursor = await InstallationWorkerScan.ScanAsync(worker, null, 100, Handle, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default);
         Assert.NotNull(cursor); Assert.Equal(2, seen.Count);
         await Exec(owner, "SELECT set_config('crm.tenant_id',$1,false)", seen[0].ToString());

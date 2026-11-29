@@ -6,6 +6,14 @@ namespace Integration;
 
 public sealed class InstallationWorkerPumpTests
 {
+    [Theory]
+    [InlineData("INSTALL_PERMIT_ISSUE_UNKNOWN")]
+    [InlineData("INSTALL_PERMIT_COMMIT_UNKNOWN")]
+    public void Ambiguous_permit_commit_keeps_work_recoverable(string reason)
+    {
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",BootstrapFailureClassification.Reason(new InvalidOperationException(reason)));
+    }
+
     private sealed class TestLog : ILogger
     {
         public readonly List<string> Messages=[];
