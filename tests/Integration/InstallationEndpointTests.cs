@@ -155,7 +155,21 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(0,emptyJson.RootElement.GetProperty("schemas").GetArrayLength());
         await Execute("UPDATE platform.installations SET phase='uninstalled' WHERE id=$1", id);
         using var tombstone = await Get(id, tenant);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, tombstone.StatusCode);
+        Assert.Equal(HttpStatusCode.OK,tombstone.StatusCode);
+        using var tombstoneJson=JsonDocument.Parse(await tombstone.Content.ReadAsStringAsync());
+        Assert.True(tombstoneJson.RootElement.GetProperty("schemasVerified").GetBoolean());
+        Assert.Equal(0,tombstoneJson.RootElement.GetProperty("schemas").GetArrayLength());
+        await Execute("UPDATE platform.installation_manifest_snapshots SET schemas_verified=false WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        using var unverified=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.OK,unverified.StatusCode);
+        using var unverifiedJson=JsonDocument.Parse(await unverified.Content.ReadAsStringAsync());
+        Assert.False(unverifiedJson.RootElement.GetProperty("schemasVerified").GetBoolean());
+        Assert.False(unverifiedJson.RootElement.TryGetProperty("schemas",out _));
+        await Execute("UPDATE platform.installations SET phase='failed',failure_reason='INSTALL_MANIFEST_INVALID',failure_retryable=false WHERE id=$1",id);
+        using var failed=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.OK,failed.StatusCode);
+        using var failedJson=JsonDocument.Parse(await failed.Content.ReadAsStringAsync());
+        Assert.Equal("INSTALL_MANIFEST_INVALID",failedJson.RootElement.GetProperty("reason").GetString());
     }
 
     [Fact]

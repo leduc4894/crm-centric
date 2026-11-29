@@ -82,7 +82,33 @@ public static class InstallationEndpoints
                 return;
             }
             if (phase is "uninstalled" or "failed" && !reader.IsDBNull(5))
-            { await Error(context, 503, "INSTALL_STATE_UNAVAILABLE"); return; }
+            {
+                var moduleId=reader.GetString(5);
+                var version=reader.GetString(6);
+                var manifestHash=reader.GetString(7);
+                var requestedScopes=reader.GetFieldValue<string[]>(8);
+                var requestedOrigins=reader.GetFieldValue<string[]>(9);
+                var requestedSchemaOrigins=reader.GetFieldValue<string[]>(10);
+                context.Response.Headers.ETag=$"\"v{revision}\"";
+                if (phase=="uninstalled")
+                {
+                    if (reader.IsDBNull(11))
+                        await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemasVerified=false,lastHealthAt=(string?)null },context.RequestAborted);
+                    else
+                    {
+                        var schemas=JsonSerializer.Deserialize<JsonElement>(reader.GetString(11));
+                        await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemasVerified=true,schemas,lastHealthAt=(string?)null },context.RequestAborted);
+                    }
+                    return;
+                }
+                if (!reader.IsDBNull(2) && !reader.IsDBNull(3))
+                {
+                    var reason=reader.GetString(2); var retryable=reader.GetBoolean(3); var correlationId=reader.GetGuid(4);
+                    await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,lastHealthAt=(string?)null,reason,retryable,correlationId },context.RequestAborted);
+                    return;
+                }
+                await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return;
+            }
             if (phase == "failed" && !reader.IsDBNull(2) && !reader.IsDBNull(3))
             {
                 var reason = reader.GetString(2);
