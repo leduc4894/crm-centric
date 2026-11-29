@@ -69,14 +69,19 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         await using var admin=new NpgsqlConnection(db.AdminConnectionString); await admin.OpenAsync();
         await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS");
         await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
+        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length_on_error='0'");
         var provision=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--integration-gate-role",role]);
         Assert.Equal(0,provision.ExitCode);
         var options=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=false };
         await using var gate=new NpgsqlConnection(options.ConnectionString); await gate.OpenAsync();
         await DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(gate,role,db.ApplicationRole,default);
+        Assert.Equal(true,await Exec(gate,"SELECT platform.gate_sensitive_logging_safe()"));
         var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(gate,"SELECT count(*) FROM platform.installations"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
         Assert.Null(await Exec(gate,"SELECT * FROM platform.get_installation_action_actor($1,$2,$3)",tenant,installation,generation));
+        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length='32'");
+        await gate.CloseAsync(); await gate.OpenAsync();
+        Assert.Equal(false,await Exec(gate,"SELECT platform.gate_sensitive_logging_safe()"));
         await Exec(owner,$"GRANT SELECT ON platform.installations TO {PostgresFixture.Quote(role)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(gate,role,db.ApplicationRole,default));
     }
