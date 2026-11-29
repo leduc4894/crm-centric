@@ -117,6 +117,27 @@ internal sealed class VaultKv2SecretStore : IDisposable
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
+    // Removes only this exact Vault version. This is not evidence that a
+    // receiver or identity issuer has revoked any credential copied from it.
+    // An absent/unreadable version is unknown, not successful retirement.
+    internal async Task RetireExactAsync(VaultSecretBinding binding,long version,CancellationToken ct)
+    {
+        var path=PathFor(binding);
+        if (version!=1) throw Failure("VAULT_BINDING_INVALID");
+        ct.ThrowIfCancellationRequested();
+        using (var verified=await ReadExactAsync(binding,version,ct)) { }
+        ct.ThrowIfCancellationRequested();
+        using var request=new HttpRequestMessage(HttpMethod.Post,$"v1/{mount}/delete/{path}");
+        request.Content=new ByteArrayContent("{\"versions\":[1]}"u8.ToArray());
+        request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+        try
+        {
+            using var response=await SendAsync(request,"VAULT_RETIRE_UNKNOWN",ct);
+            if (response.StatusCode!=HttpStatusCode.NoContent) throw Failure("VAULT_RETIRE_UNKNOWN");
+        }
+        catch (OperationCanceledException) { throw Failure("VAULT_RETIRE_UNKNOWN"); }
+    }
+
     private static string PathFor(VaultSecretBinding binding)
     {
         if (binding is null || binding.OperationId==Guid.Empty || binding.GenerationId==Guid.Empty || binding.Purpose!="challenge" ||

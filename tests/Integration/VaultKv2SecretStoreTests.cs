@@ -87,6 +87,62 @@ public sealed class VaultKv2SecretStoreTests
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
+    [Fact]
+    public async Task Retire_exact_challenge_version_checks_binding_and_never_assumes_absence()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"challenge",new string('a',64));
+        var key=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,key,default));
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.RetireExactAsync(binding with { Fingerprint=new string('b',64) },1,default));
+            using (var stillPresent=await store.ReadExactAsync(binding,1,default)) Assert.Equal(32,stillPresent.Bytes.Length);
+            await store.RetireExactAsync(binding,1,default);
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.ReadExactAsync(binding,1,default));
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.RetireExactAsync(binding,1,default));
+            Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(binding,key,default));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    [Fact]
+    public async Task Retire_lost_response_is_reported_as_unknown()
+    {
+        using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start();
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"challenge",new string('a',64));
+        var key=RandomNumberGenerator.GetBytes(32);
+        var server=Task.Run(async () =>
+        {
+            using (var first=await listener.AcceptTcpClientAsync(stop.Token))
+            await using (var stream=first.GetStream())
+            {
+                var request=new byte[4096]; await stream.ReadAsync(request,stop.Token);
+                var body=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { data=new { metadata=new { version=1,destroyed=false,deletion_time="" },data=new { operationId=binding.OperationId.ToString("D"),generationId=binding.GenerationId.ToString("D"),purpose=binding.Purpose,fingerprint=binding.Fingerprint,key=Convert.ToBase64String(key) } } });
+                try
+                {
+                    var header=System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(header,stop.Token); await stream.WriteAsync(body,stop.Token);
+                }
+                finally { CryptographicOperations.ZeroMemory(body); }
+            }
+            using var second=await listener.AcceptTcpClientAsync(stop.Token);
+            await using var dropped=second.GetStream();
+            var bytes=new byte[4096]; await dropped.ReadAsync(bytes,stop.Token);
+        });
+        try
+        {
+            var endpoint=new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+            using var store=new VaultKv2SecretStore(endpoint,"fixture",Guid.NewGuid().ToString("N"),allowInsecureLoopback:true);
+            var error=await Assert.ThrowsAsync<VaultSecretException>(() => store.RetireExactAsync(binding,1,stop.Token));
+            Assert.Equal("VAULT_RETIRE_UNKNOWN",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+            await server;
+        }
+        finally { CryptographicOperations.ZeroMemory(key); stop.Cancel(); listener.Stop(); }
+    }
+
     private sealed class DropVaultResponseProxy : IAsyncDisposable
     {
         private readonly TcpListener listener=new(IPAddress.Loopback,0);
