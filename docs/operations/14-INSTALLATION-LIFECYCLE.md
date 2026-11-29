@@ -1,0 +1,30 @@
+# Installation lifecycle operator notes
+
+Status: partial implementation. Guarded activation, rotation and restore reconciliation are not complete. The configured authorization gate remains closed; these notes do not establish deployment readiness or Wave 3 acceptance.
+
+An owner/admin can request disable or uninstall. CRM commits a local deny fence and returns `503 INSTALL_DISABLE_PENDING` while issuer and Vault revocation are outstanding. Retry the same operation using its original `If-Match` and actor to obtain the terminal result. A list page containing a pending installation and GET for that installation return the same pending status. An operation that exhausted its retry limit remains fenced and needs reconciliation; never reactivate it by editing the database.
+
+The isolated disable worker uses its own PostgreSQL login. An authorized operator provisions an existing role with `crm-migrate --installation-disable-role <role>` and supplies a protected profile via `InstallationDisable__ProfileFile`. Start the worker image with `--disable-worker`; its default mode remains the separate manifest worker. The role has no direct table access. Provisioning a role does not create it or prove process or credential isolation.
+
+The owner-only profile is strict JSON with these fields (example identifiers and hosts are placeholders):
+
+```json
+{
+  "issuerOrigin": "https://issuer.example",
+  "realm": "crm",
+  "databaseFile": "/run/secrets/disable-db",
+  "databaseRole": "installation_disable",
+  "applicationRole": "crm_app",
+  "adminTokenFile": "/run/secrets/issuer-admin-token",
+  "vaultUrl": "https://vault.example/",
+  "vaultMount": "integration",
+  "vaultTokenFile": "/run/secrets/disable-vault-token",
+  "privateNetworks": ["10.0.0.0/8"]
+}
+```
+
+All referenced files must be owner-only, non-symlinked and kept under operator-controlled, non-writable directory ancestors. The database connection must identify the dedicated role and use `SSL Mode=VerifyFull`; parameter logging must be disabled. The bearer token must have only the authority required to disable and read the exact issuer client. The process reloads files on each scan, so the token refresh process must replace the protected file before it expires. Keycloak and Vault connections require trusted HTTPS, pinned allowed addresses and current locally cached certificate revocation data; certificate-provided network fetches are disabled. Configure the narrow Vault policy described in [receiver trust](13-RECEIVER-TRUST.md), including no undelete or metadata mutation.
+
+The worker's normal scan checks the dedicated role and file freshness and processes bounded tenant pages. Provider outages, lost responses, privilege drift or a changed profile leave the operation pending and produce a correlated diagnostic without credentials. After the configured attempt limit, repair requires an operator-controlled recovery procedure; no production retry-reset tool has been implemented. The one-shot command `--reconcile-disable <tenant-uuid> <installation-uuid> <original-revision>` exists for targeted recovery with the same profile and protection, but is not a substitute for the automatic worker.
+
+The independent recovery barrier and coordinated restore primitives are tested locally, but an enforced production restore/reconciliation workflow is not yet available. Never restore either PostgreSQL or Vault and simply reopen the gate: reconcile all security changes and credentials made after the recovery point first. Gate activation remains blocked until that procedure and independent receiver/issuer enforcement have been proven.

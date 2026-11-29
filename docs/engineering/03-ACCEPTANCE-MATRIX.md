@@ -275,3 +275,9 @@ The final-review corrections at `3d2587f` passed 125/125 focused .NET tests and 
 The schema index correction at `b80df59` passed 129/129 focused .NET tests and 4/4 Python contract tests. Tests exercise ordinary multi-document breadth and budget exhaustion during graph construction. [Schema index evidence](../handoff/2026-11-28-wave-3-plan-1-handoff.md#schema-index-construction-budget)
 
 US-06 and RT-MOD-01 remain OPEN for installation approval, challenge and current-trust enforcement. RT-SSRF-01 remains OPEN for other outbound callers. Wave 3 exit, Wave 2 and P0 remain OPEN. Security remains FAIL/deferred. Remote DemoModule E2E, event-level concurrent duplicate handling, tenant isolation, outage/recovery and restore drills still require acceptance evidence.
+
+### Wave 3 Plan 2 lifecycle and recovery checkpoint — 2026-11-30
+
+Local PostgreSQL/Vault and isolated issuer-protocol fixtures exercise durable disable/uninstall requests, tenant and role checks, audit rollback, lost issuer/Vault responses, retry fencing and protected worker configuration. A local Keycloak test separately confirms client disable invalidates an existing token in introspection. A PostgreSQL dump/drop/recreate/restore fixture separately confirms the independent Vault replay reservation survives a database rollback. The tests and exact limitations are recorded in [the handoff](../handoff/2026-11-30-wave-3-plan-2-handoff.md).
+
+These are partial slice results. The production authorization gate remains closed because coordinated restore, reconciliation of security changes since backup, and deployment enforcement are not established. Guarded activation, reactivation and rotation are incomplete; the active installations in lifecycle fixtures are synthetic. US-06, RT-MOD-01, Wave 3 exit and P0 acceptance remain OPEN. No remote DemoModule acceptance, full outage/recovery drill, independent production security review or GitHub CI result is implied.
