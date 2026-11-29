@@ -324,6 +324,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("GRANT EXECUTE ON FUNCTION platform.installation_disable_pending(uuid,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.installation_disable_pending(uuid,uuid) FROM PUBLIC");
         await Execute("ALTER TABLE platform.installation_uninstall_requests NO FORCE ROW LEVEL SECURITY");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("ALTER TABLE platform.installation_uninstall_requests FORCE ROW LEVEL SECURITY");
@@ -615,6 +618,8 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
         using (var retry=await Delete("\"v6\"")) Assert.Equal(directUninstall ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.PreconditionFailed,retry.StatusCode);
         Assert.Equal(directUninstall ? 1L : 0L,await Execute("SELECT count(*) FROM platform.installation_uninstall_requests WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+        using (var pendingGet=await Get(id,tenant)) Assert.Equal(HttpStatusCode.ServiceUnavailable,pendingGet.StatusCode);
+        using (var pendingList=await List(tenant)) Assert.Equal(HttpStatusCode.ServiceUnavailable,pendingList.StatusCode);
         using (var blocked=await Delete("\"v7\"")) Assert.Equal(HttpStatusCode.Conflict,blocked.StatusCode);
         var workerRole="disable_"+Guid.NewGuid().ToString("N"); var workerPassword=Guid.NewGuid().ToString("N");
         await using var dbAdmin=new NpgsqlConnection(db.AdminConnectionString); await dbAdmin.OpenAsync();

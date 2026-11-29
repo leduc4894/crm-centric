@@ -277,7 +277,8 @@ public static class InstallationEndpoints
             var rows=new List<(Guid Id,Dictionary<string,object?> Body)>();
             await using (var command=new NpgsqlCommand("""
                 SELECT i.id,i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
-                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes,
+                  CASE WHEN i.phase='disabled' THEN platform.installation_disable_pending(@tenant,i.id) ELSE false END
                 FROM platform.installations i
                 LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,i.id) s ON true
                 LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,i.id) t ON true
@@ -293,6 +294,7 @@ public static class InstallationEndpoints
                 while (await reader.ReadAsync(context.RequestAborted))
                 {
                     var id=reader.GetGuid(0); var phase=reader.GetString(1); var revision=reader.GetInt64(2);
+                    if (reader.GetBoolean(15)) { await Error(context,503,"INSTALL_DISABLE_PENDING"); return; }
                     var item=new Dictionary<string,object?> { ["id"]=id,["phase"]=phase,["revision"]=revision };
                     if (!reader.IsDBNull(6))
                     {
@@ -341,7 +343,8 @@ public static class InstallationEndpoints
         {
             await using var command = new NpgsqlCommand("""
                 SELECT i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
-                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes,
+                  CASE WHEN i.phase='disabled' THEN platform.installation_disable_pending(@tenant,i.id) ELSE false END
                 FROM platform.installations i
                 LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,@id) s ON true
                 LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,@id) t ON true
@@ -355,6 +358,7 @@ public static class InstallationEndpoints
             { await Error(context, 404, "NOT_FOUND"); return; }
             var phase = reader.GetString(0);
             var revision = reader.GetInt64(1);
+            if (reader.GetBoolean(14)) { await Error(context,503,"INSTALL_DISABLE_PENDING"); return; }
             if (phase is "pending_approval" or "activating" or "active" or "degraded" or "disabled" && !reader.IsDBNull(5) && !reader.IsDBNull(11))
             {
                 if (phase is "active" or "degraded" && (reader.IsDBNull(12) || reader.IsDBNull(13))) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
