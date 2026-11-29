@@ -36,6 +36,21 @@ public sealed class InstallationChallengeVerifierTests
         Assert.False(InstallationChallengeVerifier.Verify(bytes,key,binding with { Nonce=binding.Nonce+"=" },binding.ExpiresAt-1));
     }
 
+    [Fact]
+    public void Challenge_request_contains_only_exact_contract_fields_and_rejects_invalid_binding()
+    {
+        var (_,response,binding)=Fixture();
+        var issued=new IssuedInstallationChallenge(binding.ChallengeId,binding.ModuleId,binding.InstallationId,binding.ManifestHash,binding.Nonce,binding.IssuedAt,binding.ExpiresAt);
+        using var document=JsonDocument.Parse(InstallationChallengeRequest.Serialize(issued));
+        var root=document.RootElement;
+        Assert.Equal(6,root.GetPropertyCount());
+        foreach (var property in new[] { "challengeId","installationId","manifestHash","source","nonce","expiresAt" })
+            Assert.Equal(response[property]!.ToJsonString(),root.GetProperty(property).GetRawText());
+        Assert.Throws<ArgumentException>(() => InstallationChallengeRequest.Serialize(issued with { ModuleId="bad/module" }));
+        Assert.Throws<ArgumentException>(() => InstallationChallengeRequest.Serialize(issued with { Nonce=issued.Nonce+"=" }));
+        Assert.Throws<ArgumentException>(() => InstallationChallengeRequest.Serialize(issued with { ExpiresAt=issued.IssuedAt+121 }));
+    }
+
     [Theory]
     [InlineData("challengeId","e731e675-71c1-4bac-9ee7-c30cf3d9156f")]
     [InlineData("installationId","75629fa8-bcb4-47d7-938f-393236a7cc02")]

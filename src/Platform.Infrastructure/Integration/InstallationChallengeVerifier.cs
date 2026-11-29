@@ -45,15 +45,15 @@ internal static class InstallationChallengeVerifier
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException) { return false; }
     }
 
-    private static bool Decode32(string? value,out byte[] decoded)
+    internal static bool Decode32(string? value,out byte[] decoded)
     {
         decoded=new byte[32];
         return value is { Length:43 } && Base64Url.IsValid(value) && Base64Url.TryDecodeFromChars(value,decoded,out var written) &&
             written==32 && Base64Url.EncodeToString(decoded)==value;
     }
 
-    private static bool ValidHash(string? value) => value is { Length:64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    private static bool ValidModule(string? value)
+    internal static bool ValidHash(string? value) => value is { Length:64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool ValidModule(string? value)
     {
         if (value is null || value.Length is <3 or >128) return false;
         var parts=value.Split('.');
