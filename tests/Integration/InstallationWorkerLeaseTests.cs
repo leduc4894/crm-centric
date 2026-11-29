@@ -1082,6 +1082,14 @@ print(r.stdout.strip())
         Assert.Null(await Read(tenant,1));
         await Exec(owner, "INSERT INTO platform.installation_egress_consents(tenant_id,installation_id,manifest_hash,consent_revision,approved_origins,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,repeat('a',64),2,ARRAY['https://schema.example'],'issuer','subject',$3)", tenant,id,Guid.NewGuid());
         Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("https://module.example/manifest.json", await Read(tenant,1));
+            var policyChange = Exec(owner,"SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://schema.example" },Guid.NewGuid(),0L);
+            Assert.NotSame(policyChange, await Task.WhenAny(policyChange,Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal(1L, await policyChange.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
         Assert.Null(await Read(other,1)); Assert.Null(await Read(tenant,2));
         await Exec(owner, "UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://wrong.example'] WHERE tenant_id=$1", tenant);
         Assert.Null(await Read(tenant,1));
