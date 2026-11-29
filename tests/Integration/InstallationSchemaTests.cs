@@ -124,6 +124,17 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Activation_permit_readiness_requires_rls_and_private_functions()
+    {
+        await Scalar(owner,"ALTER TABLE platform.installation_activation_permits NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Scalar(owner,"ALTER TABLE platform.installation_activation_permits FORCE ROW LEVEL SECURITY");
+        const string signature="platform.consume_installation_activation_permit(uuid,uuid,uuid,uuid,bigint,text,text,text,bytea,uuid,bytea)";
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Vault_retirement_functions_reject_application_or_public_execution()
     {
         const string signature="platform.begin_installation_vault_retirement(uuid,uuid,uuid,text,text)";

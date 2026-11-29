@@ -2807,6 +2807,7 @@ print(r.stdout.strip())
     [InlineData("retire-unavailable")]
     [InlineData("retire-commit-unknown")]
     [InlineData("retire-audit-failure")]
+    [InlineData("activation-permit")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2925,9 +2926,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2954,7 +2955,7 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -2985,6 +2986,47 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (scenario=="activation-permit")
+                            {
+                                await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+                                var nonce=RandomNumberGenerator.GetBytes(32); var correlationId=Guid.NewGuid();
+                                Guid permitId; string target;
+                                await using (var issue=await admin.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                                {
+                                    var permit=await InstallationActivationPermitIssuer.IssueAsync(admin,issue,tenant,installation,work,activationToken,"issuer","subject","challenge",correlationId,SHA256.HashData(nonce),default);
+                                    Assert.NotNull(permit); permitId=permit.Id; target=permit.Target.OriginalString;
+                                    Assert.Equal(origin+"/.well-known/crm-installation-challenge",target);
+                                    await issue.CommitAsync();
+                                }
+                                var targetHash=SHA256.HashData(Encoding.UTF8.GetBytes(target));
+                                var deniedPermit=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken,targetHash,correlationId,nonce));
+                                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedPermit.SqlState);
+                                Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",other,installation,permitId,work,activationToken,targetHash,correlationId,nonce));
+                                Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken+1,targetHash,correlationId,nonce));
+                                Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken,targetHash,correlationId,RandomNumberGenerator.GetBytes(32)));
+                                await using (var consume=await admin.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                                {
+                                    var left=await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken,targetHash,correlationId,nonce);
+                                    Assert.True((long)left!>0); await consume.CommitAsync();
+                                }
+                                Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken,targetHash,correlationId,nonce));
+                                await using (var issue=await admin.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                                {
+                                    var health=await InstallationActivationPermitIssuer.IssueAsync(admin,issue,tenant,installation,work,activationToken,"issuer","subject","health",correlationId,SHA256.HashData(nonce),default);
+                                    Assert.NotNull(health); Assert.Equal(origin+"/health",health.Target.OriginalString);
+                                    await issue.CommitAsync();
+                                    var healthHash=SHA256.HashData(Encoding.UTF8.GetBytes(health.Target.OriginalString));
+                                    Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,health.Id,work,activationToken,healthHash,correlationId,nonce));
+                                    Assert.True((long)(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','health',$6,$7,$8)",tenant,installation,health.Id,work,activationToken,healthHash,correlationId,nonce))!>0);
+                                }
+                                await using (var issue=await admin.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                                {
+                                    var permit=await InstallationActivationPermitIssuer.IssueAsync(admin,issue,tenant,installation,work,activationToken,"issuer","subject","challenge",correlationId,SHA256.HashData(nonce),default);
+                                    Assert.NotNull(permit); permitId=permit.Id; await issue.CommitAsync();
+                                }
+                                Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Null(await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_activation_permit($1,$2,$3,$4,$5,'issuer','subject','challenge',$6,$7,$8)",tenant,installation,permitId,work,activationToken,targetHash,correlationId,nonce));
+                            }
                             if (scenario=="retire-audit-failure")
                             {
                                 await Exec(owner,"CREATE FUNCTION audit.test_fail_vault_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.vault_retired' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");

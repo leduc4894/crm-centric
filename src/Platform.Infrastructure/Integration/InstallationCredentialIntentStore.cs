@@ -95,7 +95,7 @@ internal static class InstallationCredentialIntentStore
         return true;
     }
 
-    private static async Task<CredentialIntent?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,Guid tenant,Guid installation,Guid work,long token,
+    internal static async Task<CredentialIntent?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,Guid tenant,Guid installation,Guid work,long token,
         string issuer,string subject,CancellationToken ct)
     {
         await using (var read=new NpgsqlCommand("SELECT * FROM platform.get_installation_credential_intent(@tenant,@installation,@work,@token,@issuer,@subject)",connection,transaction))
@@ -108,7 +108,7 @@ internal static class InstallationCredentialIntentStore
         }
     }
 
-    private static string Fingerprint(Guid tenant,Guid installation,string issuer,string subject,VerifiedInstallationActivationProof proof)
+    internal static string Fingerprint(Guid tenant,Guid installation,string issuer,string subject,VerifiedInstallationActivationProof proof)
     {
         var projection=InstallationManifestProjection.Create(proof.Proof.Manifest);
         using var stream=new MemoryStream();
