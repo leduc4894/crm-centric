@@ -16,6 +16,21 @@ public sealed class IntegrationActionTokenValidatorTests
     private static string Sign(string payload,SecurityKey key,string algorithm=SecurityAlgorithms.RsaSha256) => new JsonWebTokenHandler().CreateToken(payload,new SigningCredentials(key,algorithm));
 
     [Fact]
+    public async Task Invalid_signature_does_not_poison_later_validation_with_reloaded_public_key()
+    {
+        using var signing=RSA.Create(2048); var signingKey=new RsaSecurityKey(signing) { KeyId="key-1" };
+        var token=Sign(Payload(),signingKey); var parameters=signing.ExportParameters(false);
+        using (var first=RSA.Create())
+        {
+            first.ImportParameters(parameters); var key=new RsaSecurityKey(first) { KeyId="key-1" };
+            Assert.Null(await IntegrationActionTokenValidator.ValidateAsync(token+"x",Issuer,Audience,[key],[SecurityAlgorithms.RsaSha256]));
+        }
+        using var second=RSA.Create(); second.ImportParameters(parameters);
+        var reloaded=new RsaSecurityKey(second) { KeyId="key-1" };
+        Assert.NotNull(await IntegrationActionTokenValidator.ValidateAsync(token,Issuer,Audience,[reloaded],[SecurityAlgorithms.RsaSha256]));
+    }
+
+    [Fact]
     public async Task Validates_signed_token_and_returns_only_verified_binding_claims()
     {
         using var rsa=RSA.Create(2048); var key=new RsaSecurityKey(rsa) { KeyId="key-1" };

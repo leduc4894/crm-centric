@@ -47,7 +47,8 @@ internal static class IntegrationActionTokenValidator
                 ValidateIssuer=true,ValidIssuer=issuer,IssuerValidator=(value,_,_) => string.Equals(value,issuer,StringComparison.Ordinal) ? value : throw new SecurityTokenInvalidIssuerException(),
                 ValidateAudience=true,ValidAudience=audience,IgnoreTrailingSlashWhenValidatingAudience=false,
                 ValidateIssuerSigningKey=true,IssuerSigningKey=selected,RequireSignedTokens=true,TryAllIssuerSigningKeys=false,
-                ValidateLifetime=true,RequireExpirationTime=true,ClockSkew=TimeSpan.Zero,ValidAlgorithms=algorithms
+                ValidateLifetime=true,RequireExpirationTime=true,ClockSkew=TimeSpan.Zero,ValidAlgorithms=algorithms,
+                CryptoProviderFactory=new CryptoProviderFactory { CacheSignatureProviders=false }
             };
             var verified=await handler.ValidateTokenAsync(token,parameters);
             if (!verified.IsValid || !p.TryGetProperty("iss",out var iss) || iss.ValueKind!=JsonValueKind.String || !iss.ValueEquals(issuer) ||
