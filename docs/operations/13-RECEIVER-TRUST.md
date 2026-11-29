@@ -38,9 +38,7 @@ Set `IntegrationGate:ProfileFile` to an absolute path to an operator-owned JSON 
 {
   "issuer": "https://issuer.example/realm",
   "audience": "https://module.example",
-  "keyId": "issuer-key-id",
-  "keyValidUntil": 2000000000,
-  "publicKeyFile": "/protected/issuer-public.pem",
+  "jwksUrl": "https://issuer.example/realm/protocol/openid-connect/certs",
   "receiverCaFile": "/protected/receiver-ca.pem",
   "databaseFile": "/protected/gate-database",
   "databaseRole": "integration_gate",
@@ -55,4 +53,4 @@ Set `IntegrationGate:ProfileFile` to an absolute path to an operator-owned JSON 
 }
 ```
 
-`keyValidUntil` is a Unix timestamp that must be in the future and at most five minutes away when loaded; the example value is illustrative and must be replaced. The issuer public key must be RSA with at least 2048 bits; the database connection file must use PostgreSQL `SSL Mode=VerifyFull` and the exact gate role. The introspection and Vault endpoints require system-trusted TLS, current locally cached CRLs and allowed addresses. Files are rechecked during each request, and changes or expiration cause denial. Automatic refresh of the issuer key/profile is not implemented; without an operator-provided refresh process the gate stops accepting requests after the profile expires. A trusted independently maintained Vault clock, durable independent recovery, issuer profile and actual receiver enforcement remain deployment prerequisites, not established by the configuration alone.
+The recommended `jwksUrl` mode fetches the issuer's current keys for each check; key rotation therefore does not require editing this profile. The endpoint must be the trusted issuer's operator-verified key source. Only RSA signing keys of at least 2048 bits are accepted, and the key response must remain fresh through the decision. The database connection file must use PostgreSQL `SSL Mode=VerifyFull` and the exact gate role. The JWKS, introspection and Vault endpoints require system-trusted TLS, current locally cached CRLs and allowed addresses. Files are rechecked during each request, and changes cause denial. An optional static-key profile replaces `jwksUrl` with `keyId`, `publicKeyFile` and Unix `keyValidUntil`; that timestamp must be no more than five minutes away and requires an external refresh process. A trusted independently maintained Vault clock, durable independent recovery, issuer profile and actual receiver enforcement remain deployment prerequisites, not established by the configuration alone.

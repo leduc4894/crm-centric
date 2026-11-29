@@ -2850,7 +2850,7 @@ print(r.stdout.strip())
         var template=await File.ReadAllTextAsync(Path.Combine(fixture,"manifest.json"));
         using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
         var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-        byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null,challengeKey=null,gateIntrospection=null;
+        byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null,challengeKey=null,gateIntrospection=null,gateJwks=null;
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
         Assert.NotNull(root);
@@ -2876,6 +2876,8 @@ print(r.stdout.strip())
             var path=http.Request.Path.Value!; requests.Enqueue(path);
             if (path=="/introspect" && http.Request.Method=="POST" && gateIntrospection is not null)
             { http.Response.ContentType="application/json"; await http.Response.Body.WriteAsync(gateIntrospection); return; }
+            if (path=="/jwks" && http.Request.Method=="GET" && gateJwks is not null)
+            { http.Response.ContentType="application/json"; await http.Response.Body.WriteAsync(gateJwks); return; }
             if (path=="/.well-known/crm-installation-challenge" && http.Request.Method=="POST" && (challengeResponse is not null || challengeKey is not null))
             {
                 using var buffer=new MemoryStream(); await http.Request.Body.CopyToAsync(buffer); challengeRequest=buffer.ToArray();
@@ -3233,6 +3235,22 @@ print(r.stdout.strip())
                                         var staleInput=gateInput with { CheckId=Guid.NewGuid() };
                                         Assert.Null(await staleRuntime.CheckAsync(receiverCert,staleInput,Guid.NewGuid(),default));
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,staleInput.CheckId,default));
+                                    }
+                                    byte[] Jwks(RSA rsa)
+                                    {
+                                        var publicKey=rsa.ExportParameters(false);
+                                        return JsonSerializer.SerializeToUtf8Bytes(new { keys=new[] { new { kty="RSA",kid="gate-fixture",alg="RS256",use="sig",n=Base64UrlEncoder.Encode(publicKey.Modulus),e=Base64UrlEncoder.Encode(publicKey.Exponent) } } });
+                                    }
+                                    gateJwks=Jwks(jwtRsa);
+                                    using var keyClient=new IntegrationJwksClient(new Uri(origin+"/jwks"),[origin],[System.Net.IPNetwork.Parse(address+"/32")],Dns.GetHostAddressesAsync,certificate);
+                                    using (var rotatingRuntime=IntegrationGateRuntime.CreateFixtureWithJwks(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,keyClient,
+                                        liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true))
+                                    {
+                                        Assert.NotNull(await rotatingRuntime.CheckAsync(receiverCert,gateInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
+                                        using var nextRsa=RSA.Create(2048); gateJwks=Jwks(nextRsa);
+                                        Assert.Null(await rotatingRuntime.CheckAsync(receiverCert,gateInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
+                                        var nextToken=new JsonWebTokenHandler().CreateToken(tokenPayload,new SigningCredentials(new RsaSecurityKey(nextRsa) { KeyId="gate-fixture" },SecurityAlgorithms.RsaSha256));
+                                        Assert.NotNull(await rotatingRuntime.CheckAsync(receiverCert,gateInput with { CheckId=Guid.NewGuid(),Token=nextToken },Guid.NewGuid(),default));
                                     }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }

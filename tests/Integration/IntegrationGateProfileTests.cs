@@ -45,6 +45,11 @@ public sealed class IntegrationGateProfileTests
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
             File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=VerifyFull");
             var original=File.ReadAllText(profilePath); var invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!;
+            var live=System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
+            live.Remove("keyId"); live.Remove("keyValidUntil"); live.Remove("publicKeyFile"); live["jwksUrl"]="https://issuer.example/jwks";
+            File.WriteAllText(profilePath,live.ToJsonString());
+            using (var liveProfile=IntegrationGateProfile.Load(profilePath)) { Assert.True(liveProfile.IsFresh()); using var liveRuntime=liveProfile.CreateRuntime(); }
+            File.WriteAllText(profilePath,original);
             invalid["keyValidUntil"]=DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeSeconds(); File.WriteAllText(profilePath,invalid.ToJsonString());
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
             invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!; invalid["unexpected"]=true; File.WriteAllText(profilePath,invalid.ToJsonString());

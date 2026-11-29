@@ -16,7 +16,8 @@ namespace Platform.Api.Integration;
 internal sealed class IntegrationGateProfile : IDisposable
 {
     private readonly Dictionary<string,byte[]> hashes;
-    private readonly RSA signing;
+    private readonly RSA? signing;
+    private readonly IntegrationJwksClient? jwks;
     private readonly X509Certificate2 receiverRoot;
     private readonly IntegrationIntrospectionClient introspection;
     private readonly VaultKv2SecretStore vault;
@@ -24,17 +25,17 @@ internal sealed class IntegrationGateProfile : IDisposable
     private readonly string database,role,applicationRole,issuer,audience,keyId,introspectionClientId;
     private readonly long validUntil,loaded=Stopwatch.GetTimestamp();
 
-    private IntegrationGateProfile(Dictionary<string,byte[]> hashes,RSA signing,X509Certificate2 receiverRoot,IntegrationIntrospectionClient introspection,
+    private IntegrationGateProfile(Dictionary<string,byte[]> hashes,RSA? signing,IntegrationJwksClient? jwks,X509Certificate2 receiverRoot,IntegrationIntrospectionClient introspection,
         VaultKv2SecretStore vault,byte[] secret,string database,string role,string appRole,string issuer,string audience,string keyId,string clientId,long until)
     {
-        this.hashes=hashes; this.signing=signing; this.receiverRoot=receiverRoot; this.introspection=introspection; this.vault=vault; introspectionSecret=secret;
+        this.hashes=hashes; this.signing=signing; this.jwks=jwks; this.receiverRoot=receiverRoot; this.introspection=introspection; this.vault=vault; introspectionSecret=secret;
         this.database=database; this.role=role; applicationRole=appRole; this.issuer=issuer; this.audience=audience; this.keyId=keyId; introspectionClientId=clientId; validUntil=until;
     }
 
     internal static IntegrationGateProfile Load(string profilePath)
     {
         var hashes=new Dictionary<string,byte[]>(StringComparer.Ordinal); RSA? signing=null; X509Certificate2? root=null;
-        IntegrationIntrospectionClient? introspection=null; VaultKv2SecretStore? vault=null; byte[]? secret=null;
+        IntegrationIntrospectionClient? introspection=null; IntegrationJwksClient? jwks=null; VaultKv2SecretStore? vault=null; byte[]? secret=null;
         try
         {
             byte[] Read(string path,int limit)
@@ -47,7 +48,10 @@ internal sealed class IntegrationGateProfile : IDisposable
             {
                 using var json=JsonDocument.Parse(data,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=5 });
                 var item=json.RootElement;
-                string[] fields=["issuer","audience","keyId","keyValidUntil","publicKeyFile","receiverCaFile","databaseFile","databaseRole","applicationRole",
+                var liveKeys=item.TryGetProperty("jwksUrl",out _);
+                string[] fields=liveKeys ? ["issuer","audience","jwksUrl","receiverCaFile","databaseFile","databaseRole","applicationRole",
+                    "introspectionUrl","introspectionClientId","introspectionSecretFile","vaultUrl","vaultMount","vaultTokenFile","privateNetworks"] :
+                    ["issuer","audience","keyId","keyValidUntil","publicKeyFile","receiverCaFile","databaseFile","databaseRole","applicationRole",
                     "introspectionUrl","introspectionClientId","introspectionSecretFile","vaultUrl","vaultMount","vaultTokenFile","privateNetworks"];
                 if (item.ValueKind!=JsonValueKind.Object || item.GetPropertyCount()!=fields.Length || item.EnumerateObject().Any(p => !fields.Contains(p.Name,StringComparer.Ordinal))) throw Invalid();
                 string Text(string name,int max)
@@ -56,22 +60,29 @@ internal sealed class IntegrationGateProfile : IDisposable
                     if (value.ValueKind!=JsonValueKind.String || value.GetString() is not { Length:>0 } text || text.Length>max || text.Any(char.IsControl)) throw Invalid();
                     return text;
                 }
-                var issuer=Text("issuer",2048); var audience=Text("audience",2048); var keyId=Text("keyId",256);
+                var issuer=Text("issuer",2048); var audience=Text("audience",2048); var keyId=liveKeys ? "" : Text("keyId",256);
                 var role=Text("databaseRole",63); var appRole=Text("applicationRole",63); var clientId=Text("introspectionClientId",512);
                 if (!Uri.TryCreate(issuer,UriKind.Absolute,out var issuerUri) || issuerUri.Scheme!=Uri.UriSchemeHttps || issuerUri.UserInfo.Length!=0 || issuerUri.Fragment.Length!=0 || issuerUri.Query.Length!=0 ||
-                    issuer.Any(char.IsWhiteSpace) || string.IsNullOrWhiteSpace(audience) || string.IsNullOrWhiteSpace(keyId) || string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(appRole) || role==appRole) throw Invalid();
-                if (!item.GetProperty("keyValidUntil").TryGetInt64(out var until)) throw Invalid();
-                var now=DateTimeOffset.UtcNow.ToUnixTimeSeconds(); if (until<=now || until>now+300) throw Invalid();
+                    issuer.Any(char.IsWhiteSpace) || string.IsNullOrWhiteSpace(audience) || (!liveKeys && string.IsNullOrWhiteSpace(keyId)) || string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(appRole) || role==appRole) throw Invalid();
+                long until=long.MaxValue;
+                if (!liveKeys)
+                {
+                    if (!item.GetProperty("keyValidUntil").TryGetInt64(out until)) throw Invalid();
+                    var now=DateTimeOffset.UtcNow.ToUnixTimeSeconds(); if (until<=now || until>now+300) throw Invalid();
+                }
                 var networkJson=item.GetProperty("privateNetworks");
                 if (networkJson.ValueKind!=JsonValueKind.Array || networkJson.GetArrayLength()>256) throw Invalid();
                 var networks=networkJson.EnumerateArray().Select(n => n.ValueKind==JsonValueKind.String ? IPNetwork.Parse(n.GetString()!) : throw Invalid()).ToArray();
-                var publicKey=Read(Text("publicKeyFile",4096),8192);
-                try
+                if (!liveKeys)
                 {
-                    var pem=new UTF8Encoding(false,true).GetString(publicKey); if (pem.Contains("PRIVATE KEY",StringComparison.Ordinal)) throw Invalid();
-                    signing=RSA.Create(); signing.ImportFromPem(pem); if (signing.KeySize<2048) throw Invalid();
+                    var publicKey=Read(Text("publicKeyFile",4096),8192);
+                    try
+                    {
+                        var pem=new UTF8Encoding(false,true).GetString(publicKey); if (pem.Contains("PRIVATE KEY",StringComparison.Ordinal)) throw Invalid();
+                        signing=RSA.Create(); signing.ImportFromPem(pem); if (signing.KeySize<2048) throw Invalid();
+                    }
+                    finally { CryptographicOperations.ZeroMemory(publicKey); }
                 }
-                finally { CryptographicOperations.ZeroMemory(publicKey); }
                 var rootBytes=Read(Text("receiverCaFile",4096),8192);
                 try
                 {
@@ -96,15 +107,20 @@ internal sealed class IntegrationGateProfile : IDisposable
                 var introspectionUri=new Uri(Text("introspectionUrl",2048),UriKind.Absolute); var vaultUri=new Uri(Text("vaultUrl",2048),UriKind.Absolute);
                 var introspectionOrigin=InstallationManifestProjection.Origin(introspectionUri); var vaultOrigin=InstallationManifestProjection.Origin(vaultUri);
                 introspection=new IntegrationIntrospectionClient(introspectionUri,[introspectionOrigin],networks,Dns.GetHostAddressesAsync);
+                if (liveKeys)
+                {
+                    var jwksUri=new Uri(Text("jwksUrl",2048),UriKind.Absolute);
+                    jwks=new IntegrationJwksClient(jwksUri,[InstallationManifestProjection.Origin(jwksUri)],networks,Dns.GetHostAddressesAsync);
+                }
                 vault=VaultKv2SecretStore.CreatePinned(vaultUri,Text("vaultMount",64),vaultToken,[vaultOrigin],networks,Dns.GetHostAddressesAsync);
-                var result=new IntegrationGateProfile(hashes,signing,root,introspection,vault,secret,database,role,appRole,issuer,audience,keyId,clientId,until);
-                signing=null; root=null; introspection=null; vault=null; secret=null; return result;
+                var result=new IntegrationGateProfile(hashes,signing,jwks,root,introspection,vault,secret,database,role,appRole,issuer,audience,keyId,clientId,until);
+                signing=null; jwks=null; root=null; introspection=null; vault=null; secret=null; return result;
             }
             finally { CryptographicOperations.ZeroMemory(data); }
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or JsonException or IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or VaultSecretException or ManifestFetchException or FormatException or KeyNotFoundException or NotSupportedException or System.Security.SecurityException)
         {
-            signing?.Dispose(); root?.Dispose(); introspection?.Dispose(); vault?.Dispose(); if (secret is not null) CryptographicOperations.ZeroMemory(secret);
+            signing?.Dispose(); jwks?.Dispose(); root?.Dispose(); introspection?.Dispose(); vault?.Dispose(); if (secret is not null) CryptographicOperations.ZeroMemory(secret);
             foreach (var hash in hashes.Values) CryptographicOperations.ZeroMemory(hash);
             throw Invalid();
         }
@@ -126,8 +142,9 @@ internal sealed class IntegrationGateProfile : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { return false; }
     }
 
-    internal IntegrationGateRuntime CreateRuntime() => IntegrationGateRuntime.CreateOperator(database,role,applicationRole,issuer,audience,
-        [new RsaSecurityKey(signing) { KeyId=keyId }],introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh);
+    internal IntegrationGateRuntime CreateRuntime() => jwks is not null
+        ? IntegrationGateRuntime.CreateOperatorWithJwks(database,role,applicationRole,issuer,audience,jwks,introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh)
+        : IntegrationGateRuntime.CreateOperator(database,role,applicationRole,issuer,audience,[new RsaSecurityKey(signing!) { KeyId=keyId }],introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh);
 
     private static byte[] ReadProtected(string path,int limit)
     {
@@ -150,7 +167,7 @@ internal sealed class IntegrationGateProfile : IDisposable
     public void Dispose()
     {
         CryptographicOperations.ZeroMemory(introspectionSecret); foreach (var hash in hashes.Values) CryptographicOperations.ZeroMemory(hash);
-        signing.Dispose(); receiverRoot.Dispose(); introspection.Dispose(); vault.Dispose();
+        signing?.Dispose(); jwks?.Dispose(); receiverRoot.Dispose(); introspection.Dispose(); vault.Dispose();
     }
     public override string ToString() => nameof(IntegrationGateProfile);
 }
