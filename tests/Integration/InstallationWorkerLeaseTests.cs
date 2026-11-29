@@ -710,7 +710,10 @@ print(r.stdout.strip())
         Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         await Exec(owner,"DROP TRIGGER test_schema_commit_failure ON platform.installation_schema_snapshots");
         await Exec(owner,"DROP FUNCTION platform.test_schema_commit_failure()");
-        Assert.True(await InstallationSchemaProcessor.ProcessAsync(admin,capability,client,tenant,work,token,Guid.NewGuid(),default));
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.list_installation_work_tenants(uuid,integer),platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint),platform.fail_installation_schema_work(uuid,uuid,bigint,text),platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
+        await using var scanSource=NpgsqlDataSource.Create(connectionString);
+        await InstallationSchemaWorkerCycle.RunPageAsync(scanSource,null,100,capability,client,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,default,TimeSpan.FromMilliseconds(50));
         Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
