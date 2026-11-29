@@ -178,6 +178,11 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)') IS NULL) OR
+              (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)')
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='reserve_integration_authorization_check_v2')
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.reserve_integration_authorization_check(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.integration_authorization_checks') AND c.relrowsecurity AND c.relforcerowsecurity)
                 AND to_regclass('platform.integration_authorization_clock') IS NOT NULL

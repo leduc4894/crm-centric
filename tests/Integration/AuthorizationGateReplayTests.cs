@@ -33,8 +33,8 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         foreach (var arg in args) command.Parameters.AddWithValue(arg);
         return await command.ExecuteScalarAsync();
     }
-    private Task<object?> Reserve(NpgsqlConnection c,Guid tenant,Guid receiver,Guid check,DateTime expires) =>
-        Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],expires,Guid.NewGuid());
+    private Task<object?> Reserve(NpgsqlConnection c,Guid tenant,Guid receiver,Guid check,DateTime expires,DateTime? notBefore=null) =>
+        Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],notBefore ?? DateTime.UnixEpoch,expires,Guid.NewGuid());
 
     [Fact]
     public async Task Replay_is_unique_per_receiver_across_tenants_and_retained_past_token_expiry()
@@ -54,6 +54,14 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Database_clock_rejects_token_not_yet_valid()
+    {
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var expiry=DateTime.UtcNow.AddHours(1);
+        Assert.Null(await Reserve(owner,tenant,receiver,check,expiry,DateTime.UtcNow.AddMinutes(1)));
+        Assert.NotNull(await Reserve(owner,tenant,receiver,check,expiry,DateTime.UtcNow.AddMinutes(-1)));
+    }
+
+    [Fact]
     public async Task Decision_window_never_outlives_the_verified_token()
     {
         var check=Guid.NewGuid();
@@ -70,6 +78,10 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         await Exec(owner,"ALTER TABLE platform.integration_authorization_checks FORCE ROW LEVEL SECURITY");
         const string signature="platform.reserve_integration_authorization_check(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,uuid)";
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,$"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
+        const string safeSignature="platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)";
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION {safeSignature} TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
 
