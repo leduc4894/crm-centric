@@ -26,6 +26,22 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             Guid idempotencyKey, string canonicalManifestUrl, Guid correlationId, CancellationToken ct) =>
             throw new InvalidOperationException("INSTALL_COMMIT_UNKNOWN");
     }
+    private sealed class DropCommitOnceStore(string connectionString) : IInstallationAcceptanceStore
+    {
+        private int first=1;
+        public async Task<InstallationReceipt> CreateAsync(NpgsqlConnection connection,Guid tenantId,string issuer,string subject,
+            Guid idempotencyKey,string canonicalManifestUrl,Guid correlationId,CancellationToken ct)
+        {
+            if (Interlocked.Exchange(ref first,0)==0)
+                return await InstallationStore.CreateAsync(connection,tenantId,issuer,subject,idempotencyKey,canonicalManifestUrl,correlationId,ct);
+            var original=new NpgsqlConnectionStringBuilder(connectionString) { SslMode=SslMode.Disable,Pooling=false };
+            await using var proxy=await PostgresCommitDropProxy.StartAsync(original.Host,original.Port);
+            var proxied=new NpgsqlConnectionStringBuilder(original.ConnectionString) { Host="127.0.0.1",Port=proxy.Port };
+            await using var actual=new NpgsqlConnection(proxied.ConnectionString);
+            await actual.OpenAsync(ct); proxy.DropNextCommitAcknowledgement();
+            return await InstallationStore.CreateAsync(actual,tenantId,issuer,subject,idempotencyKey,canonicalManifestUrl,correlationId,ct);
+        }
+    }
     private readonly PostgresFixture db = new(durableCommits: true);
     private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
     private FakeOidcIssuer issuer = null!;
@@ -326,6 +342,36 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal("INSTALL_COMMIT_UNKNOWN", json.RootElement.GetProperty("reasonToken").GetString());
         Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("correlationId").GetString()));
         Assert.False(response.Headers.Contains("Location"));
+    }
+
+    [Fact]
+    public async Task Actual_lost_commit_reply_returns_503_and_retry_returns_original_receipt()
+    {
+        await using var uncertainFactory=root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IInstallationIssuerEvidence>(new VerifiedIssuer());
+            services.AddSingleton<IInstallationAcceptanceStore>(new DropCommitOnceStore(db.ApplicationConnectionString));
+        }));
+        using var uncertainClient=uncertainFactory.CreateClient(); var key=Guid.NewGuid();
+        async Task<HttpResponseMessage> Send()
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"/api/v1/integrations/installations");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.Add("Idempotency-Key",key.ToString());
+            request.Content=new StringContent("{\"manifestUrl\":\"https://example.test/a\"}",Encoding.UTF8,"application/json");
+            return await uncertainClient.SendAsync(request);
+        }
+        using var failure=await Send(); Assert.Equal(HttpStatusCode.ServiceUnavailable,failure.StatusCode);
+        using var problem=JsonDocument.Parse(await failure.Content.ReadAsStringAsync());
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",problem.RootElement.GetProperty("reasonToken").GetString());
+        var originalCorrelation=Guid.ParseExact(problem.RootElement.GetProperty("correlationId").GetString()!,"N");
+        Assert.False(failure.Headers.Contains("Location"));
+        using var retry=await Send(); Assert.Equal(HttpStatusCode.Accepted,retry.StatusCode);
+        using var receipt=JsonDocument.Parse(await retry.Content.ReadAsStringAsync());
+        Assert.Equal(originalCorrelation,receipt.RootElement.GetProperty("correlationId").GetGuid());
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installations WHERE tenant_id=$1",tenant));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installation_work WHERE tenant_id=$1",tenant));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'",tenant));
     }
 
     [Fact]
