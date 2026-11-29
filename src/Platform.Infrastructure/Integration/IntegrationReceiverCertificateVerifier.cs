@@ -13,8 +13,12 @@ internal sealed record IntegrationReceiverCertificateEvidence(string Certificate
 internal static class IntegrationReceiverCertificateVerifier
 {
     internal static IntegrationReceiverCertificateEvidence? VerifyChain(
-        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now) =>
-        Verify(certificate,trustedRoots,now,X509RevocationMode.Offline);
+        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now)
+    {
+        // Offline revocation can perform network retrieval on some platforms.
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return null;
+        return Verify(certificate,trustedRoots,now,X509RevocationMode.Offline);
+    }
 
     // Deliberately restricted to synthetic tests that have no CRL. Never use
     // this path as receiver authentication or production revocation evidence.

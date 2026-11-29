@@ -34,7 +34,7 @@ internal sealed class KeycloakClientDisable : IDisposable
     {
         ArgumentNullException.ThrowIfNull(origin); ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(privateNetworks); ArgumentNullException.ThrowIfNull(resolve);
-        if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttps || origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0 ||
+        if ((!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) || !origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttps || origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0 ||
             !InstallationEgressPolicyProfile.Validate(allowedOrigins).Contains(InstallationManifestProjection.Origin(origin),StringComparer.Ordinal))
             throw new ArgumentException("INSTALL_ISSUER_CONFIGURATION_INVALID");
         IPNetwork[] permitted=[IPNetwork.Parse("10.0.0.0/8"),IPNetwork.Parse("172.16.0.0/12"),IPNetwork.Parse("192.168.0.0/16"),IPNetwork.Parse("fc00::/7")];
