@@ -178,6 +178,14 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regclass('platform.integration_receiver_client_owners') IS NULL AND to_regprocedure('platform.bind_integration_receiver_clients(bytea)') IS NULL) OR
+              (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.integration_receiver_client_owners') AND c.relrowsecurity AND c.relforcerowsecurity)
+                AND EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid=to_regclass('platform.integration_receiver_trust_history') AND t.tgname='integration_receiver_client_ownership_guard'
+                  AND t.tgenabled='A' AND NOT t.tgisinternal AND t.tgfoid=to_regprocedure('platform.guard_integration_receiver_client_ownership()'))
+                AND (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.bind_integration_receiver_clients(bytea)'),to_regprocedure('platform.guard_integration_receiver_client_ownership()'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('bind_integration_receiver_clients','guard_integration_receiver_client_ownership')))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.lock_integration_receiver_trust()') IS NULL AND to_regprocedure('platform.replace_integration_receiver_trust(bytea,bigint,uuid)') IS NULL) OR
               (to_regclass('platform.integration_receiver_trust_head') IS NOT NULL AND to_regclass('platform.integration_receiver_trust_history') IS NOT NULL
                 AND (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.lock_integration_receiver_trust()'),to_regprocedure('platform.replace_integration_receiver_trust(bytea,bigint,uuid)'))
@@ -362,7 +370,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries','integration_authorization_checks','integration_authorization_clock','integration_receiver_trust_head','integration_receiver_trust_history')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries','integration_authorization_checks','integration_authorization_clock','integration_receiver_trust_head','integration_receiver_trust_history','integration_receiver_client_owners')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

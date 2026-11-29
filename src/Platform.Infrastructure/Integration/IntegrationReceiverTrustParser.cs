@@ -33,12 +33,16 @@ internal static class IntegrationReceiverTrustParser
                 receivers.Add(new(id,certificate,active));
             }
             var bindings=ImmutableArray.CreateBuilder<IntegrationReceiverBinding>(); var keys=new HashSet<(string,string,string)>();
+            var clientBindings=new Dictionary<(string Issuer,string Client),(Guid Tenant,Guid Installation,Guid Generation)>();
             foreach (var element in bindingElements.EnumerateArray())
             {
                 Fields(element,"issuer","clientId","audience","receiverId","tenantId","installationId","generationId","scopes","status");
                 var issuer=Text(element,"issuer",2048); var client=Text(element,"clientId",512); var audience=Text(element,"audience",2048);
                 var receiver=Id(element,"receiverId"); var tenant=Id(element,"tenantId"); var installation=Id(element,"installationId"); var generation=Id(element,"generationId"); var active=Status(element);
                 if (!ManifestUrlIdentity.TryCanonicalize(issuer,out _) || !ids.Contains(receiver) || !keys.Add((issuer,client,audience))) throw Invalid();
+                var identity=(tenant,installation,generation);
+                if (clientBindings.TryGetValue((issuer,client),out var existing) && existing!=identity) throw Invalid();
+                clientBindings[(issuer,client)]=identity;
                 var scopeElement=element.GetProperty("scopes"); if (scopeElement.ValueKind!=JsonValueKind.Array || scopeElement.GetArrayLength()>256) throw Invalid();
                 var scopes=ImmutableArray.CreateBuilder<string>(); var seen=new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in scopeElement.EnumerateArray())

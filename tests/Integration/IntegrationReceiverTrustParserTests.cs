@@ -35,6 +35,25 @@ public sealed class IntegrationReceiverTrustParserTests
         data=Snapshot(); data["bindings"]![0]!["receiverId"]=Guid.NewGuid().ToString("D");
         Assert.Throws<InvalidDataException>(() => IntegrationReceiverTrustParser.Parse(Bytes(data)));
     }
+    [Theory]
+    [InlineData("tenantId")]
+    [InlineData("installationId")]
+    [InlineData("generationId")]
+    public void One_issuer_client_cannot_belong_to_different_installations_or_generations(string changed)
+    {
+        var data=Snapshot(); var bindings=data["bindings"]!.AsArray();
+        var second=bindings[0]!.DeepClone(); second["audience"]="another-audience"; second[changed]=Guid.NewGuid().ToString("D");
+        bindings.Add(second);
+        Assert.Throws<InvalidDataException>(() => IntegrationReceiverTrustParser.Parse(Bytes(data)));
+    }
+
+    [Fact]
+    public void One_client_may_have_multiple_audiences_for_the_same_installation_and_generation()
+    {
+        var data=Snapshot(); var bindings=data["bindings"]!.AsArray();
+        var second=bindings[0]!.DeepClone(); second["audience"]="another-audience"; bindings.Add(second);
+        Assert.Equal(2,IntegrationReceiverTrustParser.Parse(Bytes(data)).Bindings.Length);
+    }
     [Fact]
     public void Rejects_duplicate_unknown_invalid_and_oversized_fields()
     {
