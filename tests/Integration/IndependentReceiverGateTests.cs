@@ -59,6 +59,7 @@ public sealed class IndependentReceiverGateTests
         await File.WriteAllBytesAsync(secretPath,secret); File.SetUnixFileMode(secretPath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
         using var issuerRsa=RSA.Create(2048); var publicPath=Path.Combine(directory,"issuer-key.pem");
         await File.WriteAllTextAsync(publicPath,issuerRsa.ExportSubjectPublicKeyInfoPem());
+        File.SetUnixFileMode(publicPath,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead|UnixFileMode.OtherRead);
         using var serverKey=RSA.Create(2048); var serverRequest=new CertificateRequest("CN=gate-fixture",serverKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         var names=new SubjectAlternativeNameBuilder(); names.AddIpAddress(IPAddress.Loopback); serverRequest.CertificateExtensions.Add(names.Build());
         serverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));

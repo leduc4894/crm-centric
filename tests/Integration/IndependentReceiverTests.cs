@@ -31,6 +31,7 @@ public sealed class IndependentReceiverTests
         await File.WriteAllBytesAsync(secretPath,secret); File.SetUnixFileMode(secretPath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
         using var rsa=RSA.Create(2048); var publicPath=Path.Combine(directory,"issuer-key.pem");
         await File.WriteAllTextAsync(publicPath,rsa.ExportSubjectPublicKeyInfoPem());
+        File.SetUnixFileMode(publicPath,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead|UnixFileMode.OtherRead);
         using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
         const string issuer="https://issuer.example/realms/demo",audience="demo-receiver",clientId="module-client",keyId="issuer-key";
         var start=new ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
@@ -77,6 +78,23 @@ public sealed class IndependentReceiverTests
             Assert.Equal(HttpStatusCode.Unauthorized,await Action(duplicate));
             Assert.Equal(HttpStatusCode.Unauthorized,await Action(valid+"x"));
             Assert.Equal(HttpStatusCode.ServiceUnavailable,await Action(valid));
+            File.SetUnixFileMode(publicPath,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead|UnixFileMode.OtherRead|UnixFileMode.OtherWrite);
+            using var unsafeListener=new TcpListener(IPAddress.Loopback,0); unsafeListener.Start(); var unsafePort=((IPEndPoint)unsafeListener.LocalEndpoint).Port; unsafeListener.Stop();
+            start.Environment["ASPNETCORE_URLS"]=$"http://127.0.0.1:{unsafePort}";
+            using var unsafeProcess=Process.Start(start)!; var unsafeOutput=unsafeProcess.StandardOutput.ReadToEndAsync(); var unsafeError=unsafeProcess.StandardError.ReadToEndAsync();
+            try
+            {
+                var exited=unsafeProcess.WaitForExitAsync();
+                Assert.Same(exited,await Task.WhenAny(exited,Task.Delay(TimeSpan.FromSeconds(3))));
+                Assert.NotEqual(0,unsafeProcess.ExitCode);
+            }
+            finally
+            {
+                if (!unsafeProcess.HasExited) unsafeProcess.Kill(entireProcessTree:true);
+                await unsafeProcess.WaitForExitAsync(); var unsafeCapture=await unsafeOutput+await unsafeError;
+                File.SetUnixFileMode(publicPath,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead|UnixFileMode.OtherRead);
+                Assert.False(unsafeCapture.Contains(valid,StringComparison.Ordinal),"Secret material detected; capture withheld.");
+            }
         }
         finally
         {

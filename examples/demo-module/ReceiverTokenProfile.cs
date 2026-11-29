@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -23,9 +24,26 @@ internal sealed class ReceiverTokenProfile(string issuer,string audience,string 
             issuer.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || audience.Length>2048 || clientId.Length>512 || keyId.Length>256 ||
             new[] { audience,clientId,keyId }.Any(value => value.Any(char.IsControl)) || !Path.IsPathFullyQualified(path) || new FileInfo(path).Length is <1 or >8192 ||
             !long.TryParse(values[5],out var until) || until<=now || until>now+300) throw new ArgumentException();
-        using var rsa=RSA.Create(); rsa.ImportFromPem(File.ReadAllText(path));
-        if (rsa.KeySize<2048) throw new ArgumentException();
-        return new(issuer,audience,clientId,keyId,rsa.ExportSubjectPublicKeyInfo(),until);
+        return new(issuer,audience,clientId,keyId,ReadPublicKey(path),until);
+    }
+
+    private static byte[] ReadPublicKey(string path)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var writable=UnixFileMode.GroupWrite|UnixFileMode.OtherWrite;
+        var directory=Path.GetDirectoryName(path) ?? throw new ArgumentException();
+        if ((File.GetUnixFileMode(path)&writable)!=0 || (File.GetUnixFileMode(directory)&writable)!=0) throw new ArgumentException();
+        var bytes=new byte[8193];
+        try
+        {
+            using var file=File.OpenRead(path); var count=0; int read;
+            while (count<bytes.Length && (read=file.Read(bytes,count,bytes.Length-count))!=0) count+=read;
+            if (count is <1 or >8192 || bytes.AsSpan(0,count).IndexOf("PRIVATE KEY"u8)>=0) throw new ArgumentException();
+            using var rsa=RSA.Create(); rsa.ImportFromPem(new UTF8Encoding(false,true).GetString(bytes,0,count));
+            if (rsa.KeySize<2048) throw new ArgumentException();
+            return rsa.ExportSubjectPublicKeyInfo();
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     internal async Task<bool> ValidateAsync(string token)
