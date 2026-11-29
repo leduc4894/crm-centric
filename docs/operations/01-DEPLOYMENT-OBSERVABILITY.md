@@ -76,3 +76,9 @@ dotnet test tests/Integration/Integration.csproj -c Release --no-build --no-rest
 Serve the API over HTTPS or configure `Invites__TrustedTlsProxy` with the IP address of the single directly connected TLS terminator. The proxy must overwrite `X-Forwarded-Proto` with the client connection scheme and restrict access to its forwarding listener. Leave automatic unrestricted forwarded-header processing disabled. Plain HTTP is available to the Testing host and loopback Development clients. Keep invite bodies, response bodies and query strings out of proxy and application logs.
 
 An authorized administrator receives the invite token once after the database acknowledges commit. If the connection fails during commit or delivery, review the tenant's invitation list and audit, revoke any matching pending invitation, then create and deliver a new invitation. A list or retry cannot recover the original token.
+
+### Installation worker connection configuration
+
+The installation worker supports `InstallationWorker__ConnectionFile` as an absolute path to a private file containing its database connection string. The file must be mode `0600`, nonempty, at most 4096 bytes and contain no newline or NUL; symlinks in the path and simultaneously specifying `ConnectionStrings__InstallationWorker` are rejected. A direct `ConnectionStrings__InstallationWorker` setting remains supported when no file is specified. Mount the file read-only from a trusted source whose file and parent directories cannot be replaced by untrusted processes: startup checks do not serialize file replacement. Do not put connection strings in images, logs or version control.
+
+This configuration is not a production deployment: worker role provisioning, credential and process isolation, trusted publisher and egress policy bootstrap, and end-to-end validation remain required before enabling the worker.

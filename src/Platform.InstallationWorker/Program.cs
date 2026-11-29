@@ -10,7 +10,7 @@ using var terminate=OperatingSystem.IsWindows() ? null : PosixSignalRegistration
 { context.Cancel=true; stop.Cancel(); });
 try
 {
-    var connection=Environment.GetEnvironmentVariable("ConnectionStrings__InstallationWorker") ?? "";
+    var connection=WorkerConnectionConfiguration.Read();
     var applicationRole=Environment.GetEnvironmentVariable("Database__ApplicationRole") ?? "";
     await using var runtime=new InstallationWorkerRuntime(connection,applicationRole,new WorkerLog());
     await runtime.RunAsync(TimeSpan.FromSeconds(5),stop.Token);
@@ -38,6 +38,33 @@ catch (Exception)
     return 1;
 }
 finally { Console.CancelKeyPress-=cancelHandler; }
+
+// Requires a trusted private mount; a writer who can replace the file or a
+// parent directory during startup is outside this check's protection.
+internal static class WorkerConnectionConfiguration
+{
+    internal static string Read()
+    {
+        try
+        {
+            var direct=Environment.GetEnvironmentVariable("ConnectionStrings__InstallationWorker");
+            var path=Environment.GetEnvironmentVariable("InstallationWorker__ConnectionFile");
+            if (string.IsNullOrEmpty(path)) return direct ?? "";
+            if (!string.IsNullOrEmpty(direct) || !Path.IsPathFullyQualified(path) || OperatingSystem.IsWindows()) throw new ArgumentException();
+            var file=new FileInfo(path);
+            for (FileSystemInfo? entry=file; entry is not null; entry=entry is FileInfo f ? f.Directory : ((DirectoryInfo)entry).Parent)
+                if (entry.LinkTarget is not null) throw new ArgumentException();
+            if (!file.Exists || file.Length is <1 or >4096 || File.GetUnixFileMode(path)!=(UnixFileMode.UserRead|UnixFileMode.UserWrite)) throw new ArgumentException();
+            var value=File.ReadAllText(path);
+            if (value.Length is <1 or >4096 || value.Contains('\0') || value.Contains('\n') || value.Contains('\r')) throw new ArgumentException();
+            return value;
+        }
+        catch (Exception error)
+        {
+            throw new BootstrapProcessingException("INSTALL_WORKER_CONFIGURATION_INVALID",Guid.NewGuid(),error);
+        }
+    }
+}
 
 // Only structured reason/correlation fields are emitted; formatter, exception,
 // configuration and arbitrary state are never written by this process logger.

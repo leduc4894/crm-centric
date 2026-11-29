@@ -2529,7 +2529,79 @@ print(r.stdout.strip())
         }
     }
 
-    private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole)
+    [Fact]
+    public async Task Worker_process_accepts_a_private_connection_file_without_environment_secret()
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        var path=Path.Combine(Path.GetTempPath(),"crm-worker-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using (var file=new FileStream(path,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite }))
+            await using (var writer=new StreamWriter(file)) await writer.WriteAsync(connection);
+            using var process=StartWorkerProcess("",db.ApplicationRole,path);
+            var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                object? state=null;
+                while (!process.HasExited && !timeout.IsCancellationRequested)
+                {
+                    state=await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
+                    if (Equals(state,"leased")) break;
+                    await Task.Delay(50,timeout.Token);
+                }
+                Assert.Equal("leased",state);
+            }
+            finally
+            {
+                if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); }
+                Assert.DoesNotContain(workerPassword,await stdout); Assert.DoesNotContain(workerPassword,await stderr);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("public")]
+    [InlineData("symlink")]
+    [InlineData("missing")]
+    [InlineData("conflict")]
+    [InlineData("empty")]
+    [InlineData("multiline")]
+    [InlineData("oversized")]
+    public async Task Worker_connection_file_rejects_unsafe_configuration(string scenario)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var path=Path.Combine(Path.GetTempPath(),"crm-worker-"+Guid.NewGuid().ToString("N"));
+        var link=path+"-link";
+        var sentinel=Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var file=new FileStream(path,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite }))
+            await using (var writer=new StreamWriter(file))
+                await writer.WriteAsync(scenario switch { "empty" => "", "multiline" => sentinel+"\n", "oversized" => new string('x',4097), _ => sentinel });
+            if (scenario=="public") File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.OtherRead);
+            if (scenario=="symlink") File.CreateSymbolicLink(link,path);
+            if (scenario=="missing") File.Delete(path);
+            using var process=StartWorkerProcess(scenario=="conflict" ? sentinel : "",db.ApplicationRole,scenario=="symlink" ? link : path);
+            var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try { await process.WaitForExitAsync(timeout.Token); }
+            finally { if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); } }
+            Assert.NotEqual(0,process.ExitCode);
+            var output=await stdout; var error=await stderr;
+            Assert.DoesNotContain(sentinel,output); Assert.DoesNotContain(sentinel,error);
+            using var diagnostic=JsonDocument.Parse(error.Trim());
+            Assert.Equal("INSTALL_WORKER_CONFIGURATION_INVALID",diagnostic.RootElement.GetProperty("reasonToken").GetString());
+            Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(),out var correlation));
+            Assert.NotEqual(Guid.Empty,correlation);
+        }
+        finally { File.Delete(link); File.Delete(path); }
+    }
+
+    private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole,string? connectionFile=null)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
@@ -2542,8 +2614,53 @@ print(r.stdout.strip())
 #endif
         start.ArgumentList.Add(Path.Combine(root.FullName,"src/Platform.InstallationWorker/bin",configuration,"net10.0/Platform.InstallationWorker.dll"));
         start.Environment["ConnectionStrings__InstallationWorker"]=connection;
+        if (connectionFile is not null) start.Environment["InstallationWorker__ConnectionFile"]=connectionFile;
         start.Environment["Database__ApplicationRole"]=applicationRole;
         return System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("worker test process unavailable");
+    }
+
+    [Fact]
+    public async Task Operator_bootstrap_validates_and_atomically_publishes_trust_and_egress()
+    {
+        var snapshot="{\"publishers\":[],\"namespaces\":[]}"u8.ToArray();
+        await using (var untrusted=await admin.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var error=await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationOperatorBootstrap.ApplyAsync(admin,untrusted,
+                snapshot,["https://module.example"],[],0,0,Guid.NewGuid(),default));
+            Assert.Equal("INSTALL_OPERATOR_ROLE_UNSAFE",error.Message);
+            await untrusted.RollbackAsync();
+        }
+        await using (var invalid=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationOperatorBootstrap.ApplyAsync(owner,invalid,
+                snapshot,["http://unsafe.example"],[],0,0,Guid.NewGuid(),default));
+            await invalid.RollbackAsync();
+        }
+        Assert.Equal(0L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+        await using (var transaction=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var revisions=await InstallationOperatorBootstrap.ApplyAsync(owner,transaction,snapshot,["https://module.example"],[],0,0,Guid.NewGuid(),default);
+            Assert.Equal((1L,1L),revisions);
+            await transaction.RollbackAsync();
+        }
+        Assert.Equal(0L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+        Assert.Equal(0L,await Exec(owner,"SELECT revision FROM platform.installation_egress_policy_head"));
+        await using (var transaction=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var revisions=await InstallationOperatorBootstrap.ApplyAsync(owner,transaction,snapshot,["https://module.example"],[],0,0,Guid.NewGuid(),default);
+            Assert.Equal((1L,1L),revisions);
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+        Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_egress_policy_head"));
+        await using (var stale=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await Assert.ThrowsAsync<PostgresException>(() => InstallationOperatorBootstrap.ApplyAsync(owner,stale,
+                snapshot,["https://module.example"],[],1,0,Guid.NewGuid(),default));
+            await stale.RollbackAsync();
+        }
+        Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+        Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_egress_policy_head"));
     }
 
     [Fact]
