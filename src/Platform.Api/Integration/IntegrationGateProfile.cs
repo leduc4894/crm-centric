@@ -96,8 +96,8 @@ internal sealed class IntegrationGateProfile : IDisposable
                 {
                     database=new UTF8Encoding(false,true).GetString(databaseBytes);
                     var options=new NpgsqlConnectionStringBuilder(database);
-                    if (options.SslMode!=SslMode.VerifyFull || options.Username!=role || string.IsNullOrWhiteSpace(options.Host) || options.Host.Contains(',') || string.IsNullOrWhiteSpace(options.Database)) throw Invalid();
-                    options.Pooling=false; options.IncludeErrorDetail=false; database=options.ConnectionString;
+                    if (options.SslMode!=SslMode.VerifyFull || options.LogParameters || options.Username!=role || string.IsNullOrWhiteSpace(options.Host) || options.Host.Contains(',') || string.IsNullOrWhiteSpace(options.Database)) throw Invalid();
+                    options.Pooling=false; options.IncludeErrorDetail=false; options.LogParameters=false; options.Enlist=false; options.Multiplexing=false; database=options.ConnectionString;
                 }
                 finally { CryptographicOperations.ZeroMemory(databaseBytes); }
                 secret=Read(Text("introspectionSecretFile",4096),4096);

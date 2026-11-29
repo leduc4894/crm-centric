@@ -43,6 +43,8 @@ public sealed class IntegrationGateProfileTests
             }
             File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=Disable");
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
+            File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=VerifyFull;Log Parameters=true");
+            Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
             File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=VerifyFull");
             var original=File.ReadAllText(profilePath); var invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!;
             var live=System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();

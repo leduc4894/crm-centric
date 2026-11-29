@@ -25,7 +25,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,IntegrationJwksClient? jwks=null)
     {
-        var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false };
+        var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false,LogParameters=false,Enlist=false,Multiplexing=false };
         this.connectionString=options.ConnectionString; this.role=role; this.applicationRole=applicationRole; this.issuer=issuer; this.audience=audience;
         this.keys=keys; this.algorithms=algorithms; this.introspection=introspection; this.introspectionClientId=introspectionClientId;
         this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks;
