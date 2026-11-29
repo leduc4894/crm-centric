@@ -25,8 +25,8 @@ public sealed class InstallationWorkerPumpTests
     [Theory]
     [InlineData("Pooling=true;Maximum Pool Size=1")]
     [InlineData("Pooling=true;Maximum Pool Size=2")]
-    [InlineData("Pooling=true;Minimum Pool Size=10;Maximum Pool Size=1")]
-    [InlineData("Pooling=true;Minimum Pool Size=10;Maximum Pool Size=3")]
+    [InlineData("Pooling=true;Maximum Pool Size=1;Minimum Pool Size=10")]
+    [InlineData("Pooling=true;Maximum Pool Size=3;Minimum Pool Size=10")]
     public void Runtime_rejects_unsafe_pool_configuration_with_safe_reason(string pool)
     {
         var error=Assert.Throws<BootstrapProcessingException>(() => new InstallationWorkerRuntime(
