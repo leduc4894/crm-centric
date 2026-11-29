@@ -582,6 +582,10 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,(_,_) => Task.FromResult(true),null!,() => true,default));
         await using (var revoke=new NpgsqlCommand($"REVOKE SELECT ON platform.installations FROM {PostgresFixture.Quote(workerRole)}",dbAdmin)) await revoke.ExecuteNonQueryAsync();
         await DatabaseRoleGrants.ValidateInstallationDisableRuntimeSelfAsync(workerDb,workerRole,db.ApplicationRole,default);
+        var page=await InstallationDisableScan.ReadPageAsync(workerDb,workerRole,db.ApplicationRole,null,100,default);
+        var item=Assert.Single(page.Items);
+        Assert.Equal(tenant,item.Tenant); Assert.Equal(id,item.Installation); Assert.Equal(6,item.Revision);
+        Assert.Null(page.NextCursor);
         await using var vault=new VaultFixture(); await vault.StartAsync();
         using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
         using var upstream=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=vault.Endpoint };
