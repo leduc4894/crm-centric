@@ -19,6 +19,8 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PublicKey = NSec.Cryptography.PublicKey;
 using Platform.Infrastructure.Persistence;
@@ -3121,7 +3123,14 @@ print(r.stdout.strip())
                                     gateIntrospection=JsonSerializer.SerializeToUtf8Bytes(new { active=true,iss=gateIssuer,aud=origin,client_id=gateClient,exp=verified.ExpiresAt.ToUnixTimeSeconds(),scope=gateScope });
                                     var receiver=Guid.NewGuid(); var gateCheck=Guid.NewGuid();
                                     var gateInput=new AuthorizationGateInput(gateCheck,Guid.NewGuid(),"demo.echo.v1",new Uri(origin+"/api/v1/actions/echo"),new string('a',64),rawToken);
-                                    var peer=new IntegrationReceiverCertificateEvidence(new string('a',64),DateTimeOffset.UtcNow.AddMinutes(1));
+                                    using var receiverKey=RSA.Create(2048);
+                                    var receiverRequest=new CertificateRequest("CN=receiver-fixture",receiverKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+                                    receiverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
+                                    receiverRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
+                                    receiverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") },true));
+                                    using var receiverLeaf=receiverRequest.Create(certificate,DateTimeOffset.UtcNow.AddSeconds(-30),DateTimeOffset.UtcNow.AddMinutes(30),RandomNumberGenerator.GetBytes(16));
+                                    using var receiverCert=receiverLeaf.CopyWithPrivateKey(receiverKey);
+                                    var peer=IntegrationReceiverCertificateVerifier.VerifyFixtureChain(receiverCert,[certificate],DateTimeOffset.UtcNow); Assert.NotNull(peer);
                                     var receiverSnapshot=JsonSerializer.SerializeToUtf8Bytes(new {
                                         receivers=new[] { new { id=receiver,certificateSha256=peer.CertificateSha256,status="active" } },
                                         bindings=new[] { new { issuer=gateIssuer,clientId=gateClient,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { gateScope },status="active" } }
@@ -3175,15 +3184,46 @@ print(r.stdout.strip())
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,slowInput.CheckId,default));
                                     }
                                     using (var runtime=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
-                                        liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,_ => peer,() => true))
+                                        liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true))
                                     {
                                         var runtimeInput=gateInput with { CheckId=Guid.NewGuid() };
-                                        var runtimeResult=await runtime.CheckAsync(certificate,runtimeInput,Guid.NewGuid(),default);
+                                        var runtimeResult=await runtime.CheckAsync(receiverCert,runtimeInput,Guid.NewGuid(),default);
                                         Assert.NotNull(runtimeResult); Assert.Equal(runtimeInput.CheckId,runtimeResult.CheckId);
-                                        Assert.Null(await runtime.CheckAsync(certificate,runtimeInput,Guid.NewGuid(),default));
-                                        Assert.Null(await runtime.CheckAsync(certificate,runtimeInput with { CheckId=Guid.NewGuid(),Token=rawToken+"x" },Guid.NewGuid(),default));
+                                        Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput,Guid.NewGuid(),default));
+                                        Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput with { CheckId=Guid.NewGuid(),Token=rawToken+"x" },Guid.NewGuid(),default));
+                                        var gateBuilder=WebApplication.CreateBuilder(); gateBuilder.Logging.ClearProviders(); gateBuilder.Services.AddSingleton<IIntegrationGateRuntime>(runtime);
+                                        gateBuilder.WebHost.ConfigureKestrel(host => host.Listen(address,0,listen => listen.UseHttps(https => {
+                                            https.ServerCertificate=certificate; https.ClientCertificateMode=ClientCertificateMode.AllowCertificate; https.ClientCertificateValidation=(_,_,_) => true;
+                                        })));
+                                        await using (var gateServer=gateBuilder.Build())
+                                        {
+                                            gateServer.MapIntegrationAuthorizationGate(); await gateServer.StartAsync();
+                                            using var handler=new HttpClientHandler { UseProxy=false,ServerCertificateCustomValidationCallback=(_,_,_,_) => true };
+                                            handler.ClientCertificates.Add(receiverCert);
+                                            using var httpGate=new HttpClient(handler) { BaseAddress=new Uri(gateServer.Urls.Single()) };
+                                            var httpCheck=Guid.NewGuid();
+                                            var httpBody=JsonSerializer.Serialize(new { checkId=httpCheck,actionRunId=gateInput.ActionRunId,actionId=gateInput.ActionId,actionEndpoint=gateInput.ActionEndpoint.OriginalString,requestHash=gateInput.RequestHash,token=rawToken });
+                                            using var firstCheck=await httpGate.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(httpBody,Encoding.UTF8,"application/json"));
+                                            Assert.Equal(HttpStatusCode.OK,firstCheck.StatusCode); using var firstDecision=JsonDocument.Parse(await firstCheck.Content.ReadAsStringAsync());
+                                            Assert.Equal("allow",firstDecision.RootElement.GetProperty("decision").GetString()); Assert.Equal(httpCheck,firstDecision.RootElement.GetProperty("checkId").GetGuid());
+                                            using var duplicateCheck=await httpGate.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(httpBody,Encoding.UTF8,"application/json"));
+                                            Assert.Equal(HttpStatusCode.OK,duplicateCheck.StatusCode); using var duplicateDecision=JsonDocument.Parse(await duplicateCheck.Content.ReadAsStringAsync());
+                                            Assert.Equal("deny",duplicateDecision.RootElement.GetProperty("decision").GetString());
+                                            using var rogueKey=RSA.Create(2048);
+                                            var rogueRequest=new CertificateRequest("CN=untrusted-receiver",rogueKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+                                            rogueRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
+                                            rogueRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
+                                            rogueRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") },true));
+                                            using var rogueCert=rogueRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddMinutes(30));
+                                            using var rogueHandler=new HttpClientHandler { UseProxy=false,ServerCertificateCustomValidationCallback=(_,_,_,_) => true };
+                                            rogueHandler.ClientCertificates.Add(rogueCert);
+                                            using var rogueClient=new HttpClient(rogueHandler) { BaseAddress=new Uri(gateServer.Urls.Single()) };
+                                            using var rogueCheck=await rogueClient.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(httpBody,Encoding.UTF8,"application/json"));
+                                            Assert.Equal(HttpStatusCode.OK,rogueCheck.StatusCode); using var rogueDecision=JsonDocument.Parse(await rogueCheck.Content.ReadAsStringAsync());
+                                            Assert.Equal("deny",rogueDecision.RootElement.GetProperty("decision").GetString());
+                                        }
                                         await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='32'");
-                                        await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => runtime.CheckAsync(certificate,runtimeInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
+                                        await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => runtime.CheckAsync(receiverCert,runtimeInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
                                         await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='0'");
                                     }
                                     var freshnessChecks=0;
@@ -3191,7 +3231,7 @@ print(r.stdout.strip())
                                         liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,_ => peer,() => Interlocked.Increment(ref freshnessChecks)<6))
                                     {
                                         var staleInput=gateInput with { CheckId=Guid.NewGuid() };
-                                        Assert.Null(await staleRuntime.CheckAsync(certificate,staleInput,Guid.NewGuid(),default));
+                                        Assert.Null(await staleRuntime.CheckAsync(receiverCert,staleInput,Guid.NewGuid(),default));
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,staleInput.CheckId,default));
                                     }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
