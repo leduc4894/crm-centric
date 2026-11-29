@@ -38,11 +38,64 @@ public static class InstallationEndpoints
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         endpoints.MapDelete("/api/v1/integrations/installations/{id}", UninstallAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
+        endpoints.MapPatch("/api/v1/integrations/installations/{id}", ChangeStateAsync)
+            .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         endpoints.MapPost("/api/v1/integrations/installations/{id}/egress-consents", ConsentAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         endpoints.MapPost("/api/v1/integrations/installations/{id}/approvals", ApprovalAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         return endpoints;
+    }
+
+    private static async Task ChangeStateAsync(HttpContext context,IConfiguration configuration,string id)
+    {
+        var scopes=context.User.FindAll("scope").ToArray();
+        if (scopes.Length!=1 || !scopes[0].Value.Split(' ').Contains("integrations.install",StringComparer.Ordinal))
+        { await Error(context,403,"INSUFFICIENT_SCOPE"); return; }
+        if (!Guid.TryParseExact(id,"D",out var installation)) { await Error(context,404,"NOT_FOUND"); return; }
+        if (!context.Request.Headers.TryGetValue("If-Match",out var values) || values.Count==0) { await Error(context,428,"PRECONDITION_REQUIRED"); return; }
+        if (values.Count!=1 || !InstallationDecisionInput.TryRevision(values[0],out var revision)) { await Error(context,400,"PRECONDITION_INVALID"); return; }
+        if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType,out var media) ||
+            !string.Equals(media.MediaType,"application/json",StringComparison.OrdinalIgnoreCase) ||
+            media.Parameters.Any(p => !string.Equals(p.Name,"charset",StringComparison.OrdinalIgnoreCase)) ||
+            media.Parameters.Count(p => string.Equals(p.Name,"charset",StringComparison.OrdinalIgnoreCase))>1 ||
+            (media.CharSet is not null && !string.Equals(media.CharSet.Trim('"'),"utf-8",StringComparison.OrdinalIgnoreCase)))
+        { await Error(context,415,"REQUEST_INVALID"); return; }
+        const int limit=256;
+        if (context.Request.ContentLength>limit) { await Error(context,413,"REQUEST_INVALID"); return; }
+        string state;
+        try
+        {
+            using var buffer=new MemoryStream(); var chunk=new byte[256]; int count;
+            while ((count=await context.Request.Body.ReadAsync(chunk,context.RequestAborted))!=0)
+            { if (buffer.Length+count>limit) { await Error(context,413,"REQUEST_INVALID"); return; } buffer.Write(chunk,0,count); }
+            using var document=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=3 });
+            var root=document.RootElement;
+            if (root.ValueKind!=JsonValueKind.Object || root.GetPropertyCount()!=1 || !root.TryGetProperty("state",out var value) || value.ValueKind!=JsonValueKind.String ||
+                value.GetString() is not ("active" or "disabled")) { await Error(context,400,"REQUEST_INVALID"); return; }
+            state=value.GetString()!;
+        }
+        catch (JsonException) { await Error(context,400,"REQUEST_INVALID"); return; }
+        if (state=="active") { await Error(context,409,"INSTALL_STATE_CONFLICT"); return; }
+        var issuer=context.User.FindFirst("iss")!.Value; var subject=context.User.FindFirst("sub")!.Value; var completed=false;
+        await TenantEndpointTransaction.RunAsync(context,configuration,true,async (connection,transaction,tenant,commit) =>
+        {
+            if (!Guid.TryParseExact(context.TraceIdentifier,"N",out var correlation)) throw new InvalidDataException();
+            await using var command=new NpgsqlCommand("SELECT platform.begin_installation_disable(@tenant,@id,@issuer,@subject,@revision,@correlation)",connection,transaction);
+            command.Parameters.AddWithValue("tenant",tenant); command.Parameters.AddWithValue("id",installation); command.Parameters.AddWithValue("issuer",issuer);
+            command.Parameters.AddWithValue("subject",subject); command.Parameters.AddWithValue("revision",revision); command.Parameters.AddWithValue("correlation",correlation);
+            var outcome=(string?)await command.ExecuteScalarAsync(context.RequestAborted);
+            if (outcome is not ("pending" or "revoking" or "completed"))
+            {
+                var (status,reason)=outcome switch { "not_found" => (404,"NOT_FOUND"),"stale" => (412,"PRECONDITION_FAILED"),"conflict" => (409,"INSTALL_STATE_CONFLICT"),_ => (503,"INSTALL_STORE_UNAVAILABLE") };
+                await Error(context,status,reason); return;
+            }
+            try { await commit(); }
+            catch (Exception error) when (error is NpgsqlException or TimeoutException) { await Error(context,503,"INSTALL_COMMIT_UNKNOWN"); return; }
+            if (outcome=="completed") completed=true;
+            else await Error(context,503,"INSTALL_DISABLE_PENDING");
+        },TenantPermission.TeamManage,"INSTALL_STORE_UNAVAILABLE");
+        if (completed) await GetAsync(context,configuration,id);
     }
 
     private static async Task UninstallAsync(HttpContext context,IConfiguration configuration,string id)

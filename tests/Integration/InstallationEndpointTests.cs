@@ -472,6 +472,14 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         }
         Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        async Task<HttpResponseMessage> PatchDisable()
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Patch,$"/api/v1/integrations/installations/{id:D}");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match","\"v6\"");
+            request.Content=new StringContent("{\"state\":\"disabled\"}",Encoding.UTF8,"application/json"); return await client.SendAsync(request);
+        }
+        using (var pending=await PatchDisable()) Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
         Assert.Equal(id,await Execute("SELECT installation_id FROM platform.peek_installation_disable($1)",tenant));
         Assert.Null(await Execute("SELECT installation_id FROM platform.peek_installation_disable($1)",other));
         Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.list_installation_disable_tenants(NULL,100) WHERE tenant_id=$1",tenant));
@@ -513,6 +521,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(true,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
         Assert.Equal(true,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
         Assert.Equal(true,await Execute("SELECT platform.finish_installation_disable($1,$2,$3)",tenant,operation,claim));
+        using (var completed=await PatchDisable())
+        {
+            Assert.Equal(HttpStatusCode.OK,completed.StatusCode); Assert.Equal("\"v7\"",completed.Headers.ETag?.ToString());
+            using var completedJson=JsonDocument.Parse(await completed.Content.ReadAsStringAsync());
+            Assert.Equal("disabled",completedJson.RootElement.GetProperty("phase").GetString());
+        }
         await Execute("UPDATE platform.installations SET revision=revision+1 WHERE tenant_id=$1 AND id=$2",tenant,id);
         Assert.Equal("stale",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3,active_generation_id=NULL,last_health_at=NULL WHERE id=$1",id);
@@ -560,11 +574,27 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using var issuerClient=KeycloakClientDisable.CreateLoopbackFixture(new Uri(issuerOrigin+"/"));
         await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
         await Execute("INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://example.test'],ARRAY[]::text[],1,convert_to('sidecar','UTF8'),encode(sha256(convert_to('sidecar','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')",tenant,id);
+        await Execute("INSERT INTO platform.installation_schema_snapshots(tenant_id,installation_id,ordinal,uri,version,sha256,bytes) VALUES($1,$2,0,'https://example.test/schema.json','1',encode(sha256(convert_to('{}','UTF8')),'hex'),convert_to('{}','UTF8'))",tenant,id);
+        await Execute("UPDATE platform.installation_manifest_snapshots SET schemas_verified=true WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         await Execute("INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY['demo.read'],ARRAY['https://example.test'],1,'issuer','subject',$3)",tenant,id,Guid.NewGuid());
         await Execute("INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state,vault_version) SELECT $1,$3,$2,w.id,3,$4,'challenge',repeat('a',64),'issuer','subject',$5,'stored',1 FROM platform.installation_work w WHERE w.tenant_id=$1 AND w.installation_id=$2",tenant,id,credential,generation,Guid.NewGuid());
         await Execute("UPDATE platform.installations SET phase='active',revision=6,active_approval_revision=3,active_generation_id=$2,last_health_at=clock_timestamp() WHERE id=$1",id,generation);
         await Execute("INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,$7,'fixture-client','fixture-audience',$8,'fixture',$5,$6)",tenant,id,generation,Guid.NewGuid(),clientId,Guid.NewGuid(),issuerOrigin+"/realms/fixture",issuerOrigin);
-        Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        async Task<HttpResponseMessage> Change(Guid selected,string subject,string body,string? match)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Patch,$"/api/v1/integrations/installations/{id:D}");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject=subject,Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",selected.ToString()); if (match is not null) request.Headers.TryAddWithoutValidation("If-Match",match);
+            request.Content=new StringContent(body,Encoding.UTF8,"application/json"); return await client.SendAsync(request);
+        }
+        using (var missing=await Change(tenant,"admin","{\"state\":\"disabled\"}",null)) Assert.Equal((HttpStatusCode)428,missing.StatusCode);
+        using (var invalid=await Change(tenant,"admin","{\"state\":\"disabled\",\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+        using (var stale=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v5\"")) Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
+        using (var activate=await Change(tenant,"admin","{\"state\":\"active\"}","\"v6\"")) Assert.Equal(HttpStatusCode.Conflict,activate.StatusCode);
+        using (var cross=await Change(other,"other","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.NotFound,cross.StatusCode);
+        using (var agent=await Change(tenant,"agent","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.Forbidden,agent.StatusCode);
+        using (var pending=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
+        Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
         var workerRole="disable_"+Guid.NewGuid().ToString("N"); var workerPassword=Guid.NewGuid().ToString("N");
         await using var dbAdmin=new NpgsqlConnection(db.AdminConnectionString); await dbAdmin.OpenAsync();
         await using (var createRole=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(workerRole)} LOGIN PASSWORD '{workerPassword}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(workerRole)}",dbAdmin)) await createRole.ExecuteNonQueryAsync();
@@ -640,6 +670,8 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             Assert.Equal("completed",await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
             Assert.Equal("vault_retired",await Execute("SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
             await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));
+            using var completed=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"");
+            Assert.Equal(HttpStatusCode.OK,completed.StatusCode); Assert.Equal("\"v7\"",completed.Headers.ETag?.ToString());
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
