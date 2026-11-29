@@ -143,7 +143,7 @@ public sealed class VaultKv2SecretStoreTests
         finally { CryptographicOperations.ZeroMemory(key); stop.Cancel(); listener.Stop(); }
     }
 
-    private sealed class DropVaultResponseProxy : IAsyncDisposable
+    internal sealed class DropVaultResponseProxy : IAsyncDisposable
     {
         private readonly TcpListener listener=new(IPAddress.Loopback,0);
         private readonly CancellationTokenSource stop=new();

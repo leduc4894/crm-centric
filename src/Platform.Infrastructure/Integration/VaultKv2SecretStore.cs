@@ -93,6 +93,36 @@ internal sealed class VaultKv2SecretStore : IDisposable
         }
     }
 
+    // A create-only reservation in an independently operated Vault. This
+    // primitive alone is not an authorization decision or a trusted clock.
+    // Unknown outcomes and duplicate reservations must never grant access.
+    internal async Task<VaultCreateResult> ReserveAuthorizationCheckAsync(Guid receiver,Guid check,CancellationToken ct)
+    {
+        if (receiver==Guid.Empty || check==Guid.Empty) throw Failure("VAULT_REPLAY_INVALID");
+        ct.ThrowIfCancellationRequested();
+        using var request=new HttpRequestMessage(HttpMethod.Post,$"v1/{mount}/data/authorization-replay/{receiver:N}/{check:N}");
+        request.Content=new ByteArrayContent("{\"options\":{\"cas\":0},\"data\":{\"reserved\":true}}"u8.ToArray());
+        request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+        try
+        {
+            using var response=await SendAsync(request,"VAULT_REPLAY_UNKNOWN",ct);
+            if (response.StatusCode==HttpStatusCode.BadRequest) return VaultCreateResult.Rejected;
+            if (!response.IsSuccessStatusCode) throw Failure("VAULT_REPLAY_UNKNOWN");
+            var bytes=await ReadBoundedAsync(response,"VAULT_REPLAY_UNKNOWN",ct);
+            try
+            {
+                using var json=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var data=json.RootElement.GetProperty("data");
+                if (data.GetProperty("version").GetInt64()!=1 || data.GetProperty("destroyed").GetBoolean() || data.GetProperty("deletion_time").GetString()!="")
+                    throw Failure("VAULT_REPLAY_UNKNOWN");
+                return VaultCreateResult.Created;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_REPLAY_UNKNOWN"); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        catch (OperationCanceledException) { throw Failure("VAULT_REPLAY_UNKNOWN"); }
+    }
+
     internal async Task<VaultSecret> ReadExactAsync(VaultSecretBinding binding,long version,CancellationToken ct)
     {
         var path=PathFor(binding);

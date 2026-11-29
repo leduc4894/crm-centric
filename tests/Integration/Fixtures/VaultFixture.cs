@@ -46,6 +46,22 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var response=await admin!.PostAsJsonAsync($"v1/fixture/delete/{operation:N}/{generation:N}/challenge",new { versions=new[] { 1 } });
         return response.StatusCode;
     }
+    internal async Task<string> CreateReplayWriterAsync()
+    {
+        using var policy=await admin!.PutAsJsonAsync("v1/sys/policies/acl/replay-writer",new { policy="path \"fixture/data/authorization-replay/*\" { capabilities = [\"create\", \"update\"] }" });
+        if (policy.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_POLICY_FAILED");
+        using var create=await admin.PostAsJsonAsync("v1/auth/token/create",new { policies=new[] { "replay-writer" },no_default_policy=true });
+        if (create.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
+        return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
+    }
+    internal async Task<HttpStatusCode> DeleteReplayMetadataAsync(string token,Guid receiver,Guid check)
+    {
+        using var http=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=Endpoint };
+        http.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token);
+        using var response=await http.DeleteAsync($"v1/fixture/metadata/authorization-replay/{receiver:N}/{check:N}");
+        return response.StatusCode;
+    }
     public async ValueTask DisposeAsync()
     {
         admin?.Dispose(); Token="";
