@@ -124,6 +124,17 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Credential_delivery_readiness_rejects_public_access_and_rls_drift()
+    {
+        await Scalar(owner,"ALTER TABLE platform.installation_credential_deliveries NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Scalar(owner,"ALTER TABLE platform.installation_credential_deliveries FORCE ROW LEVEL SECURITY");
+        const string signature="platform.confirm_installation_credential_delivery(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bigint,text,uuid)";
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Activation_permit_readiness_requires_rls_and_private_functions()
     {
         await Scalar(owner,"ALTER TABLE platform.installation_activation_permits NO FORCE ROW LEVEL SECURITY");

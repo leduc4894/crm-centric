@@ -2818,6 +2818,10 @@ print(r.stdout.strip())
     [InlineData("activation-http-oversized")]
     [InlineData("activation-http-untrusted")]
     [InlineData("activation-http-health-invalid")]
+    [InlineData("activation-delivery")]
+    [InlineData("activation-delivery-audit-failure")]
+    [InlineData("activation-delivery-commit-unknown")]
+    [InlineData("activation-delivery-revoked")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2946,9 +2950,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2975,7 +2979,7 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -3006,6 +3010,42 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (scenario=="activation-delivery-revoked")
+                            {
+                                await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                Assert.False(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,Guid.NewGuid(),default));
+                                Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                            }
+                            if (scenario=="activation-delivery-audit-failure")
+                            {
+                                await Exec(owner,"CREATE FUNCTION audit.test_fail_credential_delivery() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.credential_delivered' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+                                await Exec(owner,"CREATE TRIGGER test_fail_credential_delivery BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_fail_credential_delivery()");
+                                await Assert.ThrowsAsync<PostgresException>(() => InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,Guid.NewGuid(),default));
+                                Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                            }
+                            if (scenario=="activation-delivery-commit-unknown")
+                            {
+                                var settings=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                await using var proxy=await PostgresCommitDropProxy.StartAsync(settings.Host,settings.Port);
+                                settings.Host="127.0.0.1"; settings.Port=proxy.Port;
+                                await using var uncertain=new NpgsqlConnection(settings.ConnectionString); await uncertain.OpenAsync();
+                                var correlationId=Guid.NewGuid(); proxy.DropNextCommitAcknowledgement();
+                                var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialDelivery.ConfirmAsync(uncertain,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,correlationId,default));
+                                Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.Equal(correlationId,error.CorrelationId); Assert.True(proxy.DroppedCommit);
+                                Assert.True(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,Guid.NewGuid(),default));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.credential_delivered'",tenant,installation));
+                            }
+                            if (scenario=="activation-delivery")
+                            {
+                                Assert.False(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,2,Guid.NewGuid(),default));
+                                var correlationId=Guid.NewGuid();
+                                Assert.True(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,correlationId,default));
+                                Assert.True(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,Guid.NewGuid(),default));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.credential_delivered'",tenant,installation));
+                                var deniedDelivery=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_credential_deliveries"));
+                                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedDelivery.SqlState);
+                            }
                             if (scenario.StartsWith("activation-http",StringComparison.Ordinal))
                             {
                                 await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
