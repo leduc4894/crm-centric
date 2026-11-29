@@ -40,6 +40,20 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Activation_target_requires_operator_permission_and_cross_origin_consent()
+    {
+        var demo=Demo(); demo["healthUrl"]="https://health.example.net/a%2Fb?x=1&x=2";
+        var candidate=Validate(demo);
+        var allowed=new[] { "https://demo.example.net","https://health.example.net" };
+        Assert.Equal("https://demo.example.net/.well-known/crm-installation-challenge",InstallationActivationTarget.SelectAuthorized(candidate,"challenge",Array.Empty<string>(),allowed).OriginalString);
+        Assert.Equal("https://health.example.net/a%2Fb?x=1&x=2",InstallationActivationTarget.SelectAuthorized(candidate,"health",new[] { "https://health.example.net" },allowed).OriginalString);
+        Assert.Throws<InvalidOperationException>(() => InstallationActivationTarget.SelectAuthorized(candidate,"health",Array.Empty<string>(),allowed));
+        Assert.Throws<InvalidOperationException>(() => InstallationActivationTarget.SelectAuthorized(candidate,"health",new[] { "https://health.example.net" },new[] { "https://demo.example.net" }));
+        Assert.Throws<InvalidOperationException>(() => InstallationActivationTarget.SelectAuthorized(candidate,"challenge",Array.Empty<string>(),new[] { "https://health.example.net" }));
+        Assert.Throws<InvalidOperationException>(() => InstallationActivationTarget.SelectAuthorized(candidate,"unknown",Array.Empty<string>(),allowed));
+    }
+
+    [Fact]
     public void Schema_target_selection_requires_exact_signed_path_and_query()
     {
         var demo = Demo();

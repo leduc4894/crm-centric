@@ -6,6 +6,27 @@ namespace Platform.Infrastructure.Integration;
 // obtain an origin-bound permit before any connection is attempted.
 internal static class InstallationActivationTarget
 {
+    // This selection must use the current, transaction-locked proof. The
+    // caller still needs a one-use permit and DNS-pinned connector.
+    internal static Uri SelectAuthorized(ValidatedManifest manifest,string kind,IReadOnlyCollection<string> approvedOrigins,IReadOnlyCollection<string> operatorOrigins)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(approvedOrigins);
+        ArgumentNullException.ThrowIfNull(operatorOrigins);
+        var target=kind switch
+        {
+            "challenge" => Challenge(manifest),
+            "health" => Health(manifest),
+            _ => throw new InvalidOperationException("INSTALL_PERMIT_TARGET_INVALID")
+        };
+        var origin=InstallationManifestProjection.Origin(target);
+        var baseOrigin=InstallationManifestProjection.Origin(manifest.BaseUrl);
+        if (!operatorOrigins.Contains(origin,StringComparer.Ordinal) ||
+            (origin!=baseOrigin && !approvedOrigins.Contains(origin,StringComparer.Ordinal)))
+            throw new InvalidOperationException("INSTALL_EGRESS_DENIED");
+        return target;
+    }
+
     internal static Uri Challenge(ValidatedManifest manifest)
     {
         var origin=InstallationManifestProjection.Origin(manifest.BaseUrl);
