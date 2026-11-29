@@ -14,6 +14,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -595,6 +597,14 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using (var agent=await Change(tenant,"agent","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.Forbidden,agent.StatusCode);
         using (var pending=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
         Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        async Task<HttpResponseMessage> Delete(string revision)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{id:D}");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match",revision);
+            return await client.SendAsync(request);
+        }
+        using (var blocked=await Delete("\"v7\"")) Assert.Equal(HttpStatusCode.Conflict,blocked.StatusCode);
         var workerRole="disable_"+Guid.NewGuid().ToString("N"); var workerPassword=Guid.NewGuid().ToString("N");
         await using var dbAdmin=new NpgsqlConnection(db.AdminConnectionString); await dbAdmin.OpenAsync();
         await using (var createRole=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(workerRole)} LOGIN PASSWORD '{workerPassword}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(workerRole)}",dbAdmin)) await createRole.ExecuteNonQueryAsync();
@@ -672,6 +682,13 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));
             using var completed=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"");
             Assert.Equal(HttpStatusCode.OK,completed.StatusCode); Assert.Equal("\"v7\"",completed.Headers.ETag?.ToString());
+            using var uninstalled=await Delete("\"v7\""); Assert.Equal(HttpStatusCode.NoContent,uninstalled.StatusCode);
+            Assert.Equal("uninstalled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+            Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstalled'",tenant,id));
+            await using var migrationContext=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+            await Assert.ThrowsAsync<PostgresException>(() => migrationContext.GetService<IMigrator>().MigrateAsync("20261128740000_InstallationDisableDiscovery"));
+            Assert.Equal("uninstalled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
