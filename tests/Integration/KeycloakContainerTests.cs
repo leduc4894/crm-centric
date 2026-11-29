@@ -12,10 +12,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Integration.Fixtures;
 using Npgsql;
+using Platform.Infrastructure.Integration;
+using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration;
@@ -137,8 +140,7 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         using (var afterMismatch=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(afterMismatch.RootElement.GetProperty("active").GetBoolean());
         var disableTarget=new Platform.Infrastructure.Integration.InstallationDisableIssuer(stack.BaseUrl+"/realms/crm-local",clientId,"fixture-receiver",stack.BaseUrl,"crm-local",Guid.Parse(internalId),Guid.NewGuid());
         Assert.False(await Platform.Infrastructure.Integration.InstallationDisableIssuerAdapter.DisableAsync(disableTarget with { Issuer=stack.BaseUrl+"/realms/wrong" },stack.BaseUrl,"crm-local",keycloak,admin.DefaultRequestHeaders.Authorization!.Parameter!,default));
-        var disable=await Platform.Infrastructure.Integration.InstallationDisableIssuerAdapter.DisableAsync(disableTarget,stack.BaseUrl,"crm-local",keycloak,admin.DefaultRequestHeaders.Authorization!.Parameter!,default);
-        Assert.True(disable);
+        await ReconcileRealKeycloakAndVaultAsync(stack.BaseUrl,disableTarget,keycloak,admin.DefaultRequestHeaders.Authorization!.Parameter!);
         using var oldToken=await Introspect("fixture-crm-gate",gateSecret,secondToken);
         Assert.False(oldToken.RootElement.GetProperty("active").GetBoolean());
         Assert.NotNull(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(secondToken,stack.BaseUrl+"/realms/crm-local","fixture-receiver",
@@ -150,6 +152,58 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         var logs=await ContainerImages.Docker(false,"logs",stack.Keycloak);
         var capture=logs.Output+logs.Error;
         Assert.False(new[] { secret,receiverSecret,gateSecret,token,secondToken }.Any(capture.Contains),"Sensitive issuer material detected; capture withheld.");
+    }
+
+    private static async Task ReconcileRealKeycloakAndVaultAsync(string issuerOrigin,InstallationDisableIssuer target,KeycloakClientDisable keycloak,string adminToken)
+    {
+        await using var db=new PostgresFixture(durableCommits:true); await db.InitializeAsync();
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
+        await using (var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options)) await context.Database.MigrateAsync();
+        async Task<object?> Exec(NpgsqlConnection connection,string sql,params object[] args)
+        {
+            await using var command=new NpgsqlCommand(sql,connection); foreach (var arg in args) command.Parameters.AddWithValue(arg);
+            return await command.ExecuteScalarAsync();
+        }
+        var tenant=Guid.NewGuid(); const string actorIssuer="fixture-issuer",actorSubject="fixture-operator";
+        await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Example',$2,$3,'seed')",tenant,actorIssuer,actorSubject);
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES($1,$2,'active','fixture')",actorIssuer,actorSubject);
+        var receipt=await InstallationStore.CreateAsync(owner,tenant,actorIssuer,actorSubject,Guid.NewGuid(),"https://example.test/manifest",Guid.NewGuid(),default);
+        var installation=receipt.InstallationId; var generation=Guid.NewGuid(); var credential=Guid.NewGuid();
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Exec(owner,"INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY['https://example.test'],ARRAY[]::text[],1,convert_to('sidecar','UTF8'),encode(sha256(convert_to('sidecar','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')",tenant,installation);
+        await Exec(owner,"INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY[]::text[],ARRAY['https://example.test'],1,$3,$4,$5)",tenant,installation,actorIssuer,actorSubject,Guid.NewGuid());
+        await Exec(owner,"INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state,vault_version) SELECT $1,$3,$2,w.id,3,$4,'challenge',repeat('a',64),$5,$6,$7,'stored',1 FROM platform.installation_work w WHERE w.tenant_id=$1 AND w.installation_id=$2",tenant,installation,credential,generation,actorIssuer,actorSubject,Guid.NewGuid());
+        await Exec(owner,"UPDATE platform.installations SET phase='active',revision=6,active_approval_revision=3,active_generation_id=$2,last_health_at=clock_timestamp() WHERE tenant_id=$1 AND id=$3",tenant,generation,installation);
+        await Exec(owner,"INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,generation,Guid.NewGuid(),target.Issuer,target.ClientId,target.Audience,issuerOrigin,target.Realm,target.ClientUuid,Guid.NewGuid());
+        Assert.Equal("pending",await Exec(owner,"SELECT platform.begin_installation_disable($1,$2,$3,$4,6,$5)",tenant,installation,actorIssuer,actorSubject,Guid.NewGuid()));
+        await using var databaseAdmin=new NpgsqlConnection(db.AdminConnectionString); await databaseAdmin.OpenAsync();
+        var role="disable_"+Guid.NewGuid().ToString("N"); var password=Guid.NewGuid().ToString("N");
+        await Exec(databaseAdmin,$"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
+        await DatabaseRoleGrants.ApplyInstallationDisableRuntimeAsync(owner,role,db.ApplicationRole,default);
+        var options=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=false };
+        await using var worker=new NpgsqlConnection(options.ConnectionString); await worker.OpenAsync();
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var administrator=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
+        var binding=new VaultSecretBinding(credential,generation,"challenge",new string('a',64)); var key=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await administrator.CreateAsync(binding,key,default));
+            Task<bool> Disable(InstallationDisableIssuer selected,CancellationToken ct) => InstallationDisableIssuerAdapter.DisableAsync(selected,issuerOrigin,target.Realm,keycloak,adminToken,ct);
+            try { await InstallationDisableWorker.RunAuthorizedAsync(worker,role,db.ApplicationRole,tenant,installation,6,Disable,secrets,() => true,default); }
+            catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN") { }
+            var state=await Exec(owner,"SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+            if (Equals(state,"revoking"))
+            {
+                await Task.Delay(1200);
+                await Exec(owner,"UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+                Assert.True(await InstallationDisableWorker.RunAuthorizedAsync(worker,role,db.ApplicationRole,tenant,installation,6,Disable,secrets,() => true,default));
+            }
+            Assert.Equal("completed",await Exec(owner,"SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+            Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
     }
     [Fact]
     public async Task Nonlocal_hostname_fails_before_startup_without_secret_output()
