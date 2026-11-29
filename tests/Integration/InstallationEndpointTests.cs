@@ -319,6 +319,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("GRANT EXECUTE ON FUNCTION platform.finish_installation_disable(uuid,uuid,bigint) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.finish_installation_disable(uuid,uuid,bigint) FROM PUBLIC");
         await Execute("ALTER TABLE platform.installation_issuer_bindings NO FORCE ROW LEVEL SECURITY");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("ALTER TABLE platform.installation_issuer_bindings FORCE ROW LEVEL SECURITY");
@@ -428,6 +431,8 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using var activeListJson=JsonDocument.Parse(await activeList.Content.ReadAsStringAsync());
         Assert.Equal(JsonValueKind.String,activeListJson.RootElement.GetProperty("items")[0].GetProperty("lastHealthAt").ValueKind);
         Assert.Equal("demo.read",activeListJson.RootElement.GetProperty("items")[0].GetProperty("grantedScopes")[0].GetString());
+        var issuerClient=Guid.NewGuid(); var credentialOperation=Assert.IsType<Guid>(await Execute("SELECT operation_id FROM platform.installation_credential_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+        await Execute("INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,'https://issuer.example/realms/fixture','fixture-client','fixture-audience','https://issuer.example','fixture',$5,$6)",tenant,id,generation,Guid.NewGuid(),issuerClient,Guid.NewGuid());
         using var activeCross=await Get(id,other,"other"); Assert.Equal(HttpStatusCode.NotFound,activeCross.StatusCode);
         Assert.Equal("not_found",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'agent',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         Assert.Equal("not_found",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'other',6,$4)",other,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
@@ -470,7 +475,26 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedReactivation.SqlState);
         var blockedProvisioning=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='activating' WHERE tenant_id=$1 AND id=$2",tenant,id));
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedProvisioning.SqlState);
-        await Execute("UPDATE platform.installation_disable_intents SET state='completed' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        var operation=Assert.IsType<Guid>(await Execute("SELECT operation_id FROM platform.claim_installation_disable($1,$2,6)",tenant,id));
+        Assert.Null(await Execute("SELECT operation_id FROM platform.claim_installation_disable($1,$2,6)",tenant,id));
+        var expiredClaim=Assert.IsType<long>(await Execute("SELECT claim_token FROM platform.installation_disable_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+        await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
+        Assert.Equal(operation,await Execute("SELECT operation_id FROM platform.claim_installation_disable($1,$2,6)",tenant,id));
+        var claim=Assert.IsType<long>(await Execute("SELECT claim_token FROM platform.installation_disable_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+        Assert.True(claim>expiredClaim);
+        Assert.Equal(false,await Execute("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",tenant,operation,expiredClaim,issuerClient));
+        Assert.Equal(false,await Execute("SELECT platform.finish_installation_disable($1,$2,$3)",tenant,operation,claim));
+        Assert.Equal(false,await Execute("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",tenant,operation,claim,Guid.NewGuid()));
+        Assert.Equal(true,await Execute("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",tenant,operation,claim,issuerClient));
+        Assert.Equal(true,await Execute("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",tenant,operation,claim,issuerClient));
+        Assert.Equal(false,await Execute("SELECT platform.finish_installation_disable($1,$2,$3)",tenant,operation,claim));
+        Assert.Equal(false,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,Guid.NewGuid()));
+        Assert.Equal(true,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
+        Assert.Equal(true,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
+        Assert.Equal(false,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,Guid.NewGuid()));
+        Assert.Equal(true,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
+        Assert.Equal(true,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
+        Assert.Equal(true,await Execute("SELECT platform.finish_installation_disable($1,$2,$3)",tenant,operation,claim));
         await Execute("UPDATE platform.installations SET revision=revision+1 WHERE tenant_id=$1 AND id=$2",tenant,id);
         Assert.Equal("stale",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3,active_generation_id=NULL,last_health_at=NULL WHERE id=$1",id);
