@@ -489,6 +489,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(true,await Execute("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",tenant,operation,claim,issuerClient));
         Assert.Equal(false,await Execute("SELECT platform.finish_installation_disable($1,$2,$3)",tenant,operation,claim));
         Assert.Equal(false,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,Guid.NewGuid()));
+        Assert.Equal(false,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
+        Assert.Equal(false,await Execute("SELECT platform.record_installation_vault_binding_verified($1,$2,$3,$4,$5,$6)",tenant,operation,claim,credentialOperation,generation,new string('b',64)));
+        Assert.Equal(true,await Execute("SELECT platform.record_installation_vault_binding_verified($1,$2,$3,$4,$5,$6)",tenant,operation,claim,credentialOperation,generation,new string('a',64)));
         Assert.Equal(true,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
         Assert.Equal(true,await Execute("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,generation));
         Assert.Equal(false,await Execute("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",tenant,operation,claim,credentialOperation,Guid.NewGuid()));
