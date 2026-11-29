@@ -2621,13 +2621,20 @@ print(r.stdout.strip())
     }
 
     [Fact]
-    public async Task Operator_configured_worker_fetches_signed_manifest_over_real_https()
+    public async Task Operator_configured_worker_fetches_signed_manifest_and_schemas_over_real_https()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");
-        var body=await File.ReadAllBytesAsync(Path.Combine(fixture,"manifest.json"));
-        var signature=await File.ReadAllBytesAsync(Path.Combine(fixture,"manifest.json.sig.json"));
-        var key=PublicKey.Import(SignatureAlgorithm.Ed25519,await File.ReadAllBytesAsync(Path.Combine(fixture,"public.pem")),KeyBlobFormat.PkixPublicKeyText).Export(KeyBlobFormat.RawPublicKey);
+        var template=await File.ReadAllTextAsync(Path.Combine(fixture,"manifest.json"));
+        using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
+        var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        byte[] body=[],signature=[];
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var schemas=new Dictionary<string,byte[]>();
+        foreach (var file in new[] { "demo-event.schema.json","demo-echo-input.schema.json","demo-echo-output.schema.json","demo-panel.schema.json" })
+            schemas["/schemas/"+file]=await File.ReadAllBytesAsync(Path.Combine(root.FullName,"docs/contracts",file));
         var ranges=new[] { "10.0.0.0/8","172.16.0.0/12","192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse).ToArray();
         var address=NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus==OperationalStatus.Up)
             .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
@@ -2642,10 +2649,18 @@ print(r.stdout.strip())
         builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
         await using var server=builder.Build();
         var requests=new ConcurrentQueue<string>();
-        server.Run(async http => { requests.Enqueue(http.Request.Path.Value!); await http.Response.Body.WriteAsync(http.Request.Path.Value!.EndsWith(".sig.json",StringComparison.Ordinal) ? signature : body); });
+        server.Run(async http =>
+        {
+            var path=http.Request.Path.Value!; requests.Enqueue(path);
+            var payload=path switch { "/manifest.json" => body, "/manifest.json.sig.json" => signature, _ => schemas.GetValueOrDefault(path) };
+            if (payload is null) { http.Response.StatusCode=404; return; }
+            await http.Response.Body.WriteAsync(payload);
+        });
         await server.StartAsync();
         var origin=new Uri(server.Urls.Single()).GetLeftPart(UriPartial.Authority);
-        var trust=new { publishers=new[] { new { moduleId="com.example.demo",keyId="fixture-publisher-1",publicKey=Convert.ToBase64String(key),status="active",allowedOrigins=new[] { "https://demo.example.net",origin } } }, namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } };
+        body=Encoding.UTF8.GetBytes(template.Replace("https://demo.example.net",origin,StringComparison.Ordinal));
+        signature=JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519",keyId="fixture-publisher-1",signature=Base64Url.EncodeToString(SignatureAlgorithm.Ed25519.Sign(signingKey,body)) });
+        var trust=new { publishers=new[] { new { moduleId="com.example.demo",keyId="fixture-publisher-1",publicKey=Convert.ToBase64String(key),status="active",allowedOrigins=new[] { origin } } }, namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } };
         var directory=Path.Combine(Path.GetTempPath(),"crm-worker-https-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
         var policy=Path.Combine(directory,"policy.json"); var ca=Path.Combine(directory,"ca.pem"); var connectionFile=Path.Combine(directory,"worker");
@@ -2673,16 +2688,18 @@ print(r.stdout.strip())
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
             try
             {
-                long snapshots=0;
+                object? phase=null;
                 while (!process.HasExited && !timeout.IsCancellationRequested)
                 {
-                    snapshots=(long)(await Exec(owner,"SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant))!;
-                    if (snapshots==1) break;
+                    phase=await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1",tenant);
+                    if (Equals(phase,"pending_approval") || Equals(phase,"failed")) break;
                     await Task.Delay(100,timeout.Token);
                 }
-                Assert.Equal(1L,snapshots);
+                var reason=await Exec(owner,"SELECT failure_reason FROM platform.installations WHERE tenant_id=$1",tenant);
+                Assert.True(Equals(phase,"pending_approval"),$"phase={phase}; reason={reason}; requests={requests.Count}");
                 Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)),await Exec(owner,"SELECT manifest_hash FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant));
-                Assert.Equal(new[] { "/manifest.json","/manifest.json.sig.json" },requests.ToArray());
+                Assert.Equal(4L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1",tenant));
+                Assert.Equal(6,requests.Count);
             }
             finally
             {
