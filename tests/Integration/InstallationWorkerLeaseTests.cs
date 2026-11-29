@@ -3202,6 +3202,20 @@ print(r.stdout.strip())
                                         Assert.NotNull(runtimeResult); Assert.Equal(runtimeInput.CheckId,runtimeResult.CheckId);
                                         Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput,Guid.NewGuid(),default));
                                         Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput with { CheckId=Guid.NewGuid(),Token=rawToken+"x" },Guid.NewGuid(),default));
+                                        var barrierCalls=0; var fencedInput=gateInput with { CheckId=Guid.NewGuid() }; var recoveryEpoch=Guid.NewGuid();
+                                        await vault.SetRecoveryBarrierAsync(recoveryEpoch,"open");
+                                        using var recoveryReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(),allowInsecureLoopback:true);
+                                        using (var fenced=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
+                                            liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true,
+                                            recoveryBarrier:async ct => {
+                                                if (Interlocked.Increment(ref barrierCalls)==2) await vault.SetRecoveryBarrierAsync(recoveryEpoch,"blocked");
+                                                return await recoveryReader.RecoveryBarrierMatchesAsync(recoveryEpoch,1,ct);
+                                            }))
+                                        {
+                                            await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => fenced.CheckAsync(receiverCert,fencedInput,Guid.NewGuid(),default));
+                                            Assert.Equal(2,barrierCalls);
+                                            Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,fencedInput.CheckId,default));
+                                        }
                                         var gateBuilder=WebApplication.CreateBuilder(); gateBuilder.Logging.ClearProviders(); gateBuilder.Services.AddSingleton<IIntegrationGateRuntime>(runtime);
                                         gateBuilder.WebHost.ConfigureKestrel(host => host.Listen(address,0,listen => listen.UseHttps(https => {
                                             https.ServerCertificate=certificate; https.ClientCertificateMode=ClientCertificateMode.AllowCertificate; https.ClientCertificateValidation=(_,_,_) => true;

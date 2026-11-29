@@ -36,6 +36,11 @@ public sealed class AuthorizationGateHttpTests
             introspection,"fixture","fixture"u8.ToArray(),vault,peer,() => true);
         var productionError=await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => configured.CheckAsync(peer,input,correlation,default));
         Assert.Equal(correlation,productionError.CorrelationId);
+        using var blocked=IntegrationGateRuntime.CreateFixture("Host=127.0.0.1;Database=fixture;Username=fixture","gate","app","https://issuer.example","audience",[],[],
+            introspection,"fixture","fixture"u8.ToArray(),vault,_ => throw new InvalidOperationException("must not access peer"),() => true,
+            restoreSafetyEstablished:true,recoveryBarrier:_ => Task.FromResult(false));
+        var barrierError=await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => blocked.CheckAsync(peer,input,correlation,default));
+        Assert.Equal(correlation,barrierError.CorrelationId);
     }
 
     [Fact]
