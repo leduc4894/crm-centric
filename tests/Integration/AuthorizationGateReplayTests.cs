@@ -58,6 +58,8 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
         var error=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT * FROM platform.get_installation_action_actor($1,$2,$3)",tenant,installation,generation));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
+        var trustError=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT * FROM platform.gate_lock_installation_trust()"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,trustError.SqlState);
     }
 
     [Fact]

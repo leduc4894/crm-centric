@@ -34,7 +34,7 @@ internal static class InstallationApprovalProofReader
             revision=reader.GetInt64(10); allowed=reader.GetFieldValue<string[]>(11); uris=reader.GetFieldValue<string[]>(12);
             versions=reader.GetFieldValue<string[]>(13); hashes=reader.GetFieldValue<string[]>(14); bytes=reader.GetFieldValue<byte[][]>(15);
         }
-        var trust=await InstallationTrustHeadReader.ReadLockedAsync(connection,transaction,ct);
+        var trust=await InstallationTrustHeadReader.ReadLockedAsync(connection,transaction,ct,gate:activeAction);
         if (trust.Revision!=revision) throw new InvalidDataException("INSTALL_SNAPSHOT_MISMATCH");
         var publisher=PublisherVerifier.Verify(manifest,sidecar,trust,exactSidecar:true);
         var candidate=ManifestValidator.Validate(manifest.Bytes.AsMemory(),publisher);
