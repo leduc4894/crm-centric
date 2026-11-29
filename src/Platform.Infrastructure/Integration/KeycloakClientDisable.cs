@@ -23,6 +23,8 @@ internal sealed class KeycloakClientDisable : IDisposable
 {
     private readonly HttpClient client;
     private KeycloakClientDisable(HttpClient client) => this.client=client;
+    internal bool MatchesOrigin(string expected) => client.BaseAddress is not null &&
+        string.Equals(client.BaseAddress.GetLeftPart(UriPartial.Authority),expected,StringComparison.Ordinal);
 
     internal static KeycloakClientDisable Create(Uri origin,IReadOnlyCollection<string> allowedOrigins,
         IReadOnlyCollection<IPNetwork> privateNetworks,Func<string,CancellationToken,Task<IPAddress[]>> resolve) =>

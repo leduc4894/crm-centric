@@ -48,7 +48,12 @@ public sealed class KeycloakClientDisableTests
             await Assert.ThrowsAsync<KeycloakClientDisableException>(() => untrusted.DisableAsync("fixture.header.signature","realm",id,"module",Guid.NewGuid(),default));
         Assert.Equal(0,calls);
         using var trusted=KeycloakClientDisable.Create(origin,permitted,privateNetwork,Resolve,certificate);
-        Assert.True(await trusted.DisableAsync("fixture.header.signature","realm",id,"module",Guid.NewGuid(),default));
+        var target=new InstallationDisableIssuer(permitted[0]+"/realms/realm","module","audience",permitted[0],"realm",id,Guid.NewGuid());
+        Assert.False(await InstallationDisableIssuerAdapter.DisableAsync(target with { AdminOrigin="https://other.example" },permitted[0],"realm",trusted,"fixture.header.signature",default));
+        Assert.False(await InstallationDisableIssuerAdapter.DisableAsync(target with { Issuer=permitted[0]+"/realms/other" },permitted[0],"realm",trusted,"fixture.header.signature",default));
+        Assert.False(await InstallationDisableIssuerAdapter.DisableAsync(target with { Issuer="https://other.example/realms/realm",AdminOrigin="https://other.example" },"https://other.example","realm",trusted,"fixture.header.signature",default));
+        Assert.Equal(0,calls);
+        Assert.True(await InstallationDisableIssuerAdapter.DisableAsync(target,permitted[0],"realm",trusted,"fixture.header.signature",default));
         Assert.Equal(1,writes); Assert.False(enabled);
         lock (connections) Assert.Equal(calls,connections.Count);
     }
