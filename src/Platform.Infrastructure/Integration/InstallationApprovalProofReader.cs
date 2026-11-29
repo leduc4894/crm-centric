@@ -11,13 +11,14 @@ internal sealed record VerifiedInstallationApprovalProof(ValidatedManifest Manif
 internal static class InstallationApprovalProofReader
 {
     internal static async Task<VerifiedInstallationApprovalProof?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
-        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct,bool activation=false)
+        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct,bool activation=false,bool activeAction=false)
     {
         if (transaction.Connection!=connection || transaction.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
         FetchResult manifest,sidecar; string hash,module,version; string[] scopes,origins,schemaOrigins,allowed,uris,versions,hashes;
         byte[][] bytes; long revision;
-        var sql=activation ? "SELECT * FROM platform.lock_installation_activation_proof(@tenant,@installation,@issuer,@subject)" : "SELECT * FROM platform.lock_installation_approval_proof(@tenant,@installation,@issuer,@subject)";
+        if (activation && activeAction) throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
+        var sql=activeAction ? "SELECT * FROM platform.lock_installation_action_proof(@tenant,@installation,@issuer,@subject)" : activation ? "SELECT * FROM platform.lock_installation_activation_proof(@tenant,@installation,@issuer,@subject)" : "SELECT * FROM platform.lock_installation_approval_proof(@tenant,@installation,@issuer,@subject)";
         await using (var command=new NpgsqlCommand(sql,connection,transaction))
         {
             command.Parameters.AddWithValue("tenant",tenant); command.Parameters.AddWithValue("installation",installation);

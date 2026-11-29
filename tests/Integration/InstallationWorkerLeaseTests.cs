@@ -3083,6 +3083,32 @@ print(r.stdout.strip())
                                         await transaction.RollbackAsync();
                                     }
                                     Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                                    // Fixture setup only: the real guarded activation transition is separate.
+                                    await Exec(owner,"UPDATE platform.installations SET phase='active',active_generation_id=$3,last_health_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,installation,generation);
+                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    {
+                                        var active=await InstallationActiveActionProofReader.ReadAsync(admin,transaction,tenant,installation,generation,default);
+                                        Assert.NotNull(active); Assert.Equal(generation,active.GenerationId);
+                                        await transaction.RollbackAsync();
+                                    }
+                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    {
+                                        Assert.Null(await InstallationActiveActionProofReader.ReadAsync(admin,transaction,tenant,installation,Guid.NewGuid(),default));
+                                        await transaction.RollbackAsync();
+                                    }
+                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    {
+                                        Assert.Null(await InstallationActiveActionProofReader.ReadAsync(admin,transaction,Guid.NewGuid(),installation,generation,default));
+                                        await transaction.RollbackAsync();
+                                    }
+                                    await Exec(owner,"UPDATE platform.installation_credential_intents SET state='vault_retiring' WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
+                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    {
+                                        Assert.Null(await InstallationActiveActionProofReader.ReadAsync(admin,transaction,tenant,installation,generation,default));
+                                        await transaction.RollbackAsync();
+                                    }
+                                    await Exec(owner,"UPDATE platform.installation_credential_intents SET state='stored' WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
+                                    await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
                                 finally { CryptographicOperations.ZeroMemory(challengeKey); challengeKey=null; }
                             }

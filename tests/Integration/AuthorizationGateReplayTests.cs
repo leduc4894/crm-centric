@@ -53,6 +53,14 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Active_action_actor_lookup_is_not_available_to_the_application_role()
+    {
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        var error=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT * FROM platform.get_installation_action_actor($1,$2,$3)",tenant,installation,generation));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
+    }
+
+    [Fact]
     public async Task Vault_and_postgres_reservations_bind_the_same_request_and_fail_closed()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -163,6 +171,10 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         await Exec(owner,$"REVOKE EXECUTE ON FUNCTION {safeSignature} FROM PUBLIC");
         const string certificateSignature="platform.reserve_integration_authorization_check_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,timestamptz,uuid)";
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION {certificateSignature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,$"REVOKE EXECUTE ON FUNCTION {certificateSignature} FROM PUBLIC");
+        const string actionSignature="platform.get_installation_action_approval(uuid,uuid,text,text,uuid)";
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION {actionSignature} TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
 
