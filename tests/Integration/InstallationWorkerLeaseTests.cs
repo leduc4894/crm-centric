@@ -866,6 +866,49 @@ print(r.stdout.strip())
             await proofApp.OpenAsync();
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() => Exec(proofApp,"SELECT * FROM platform.lock_installation_approval_proof($1,$2,$3,$4)",tenant,installation,"issuer","subject"))).SqlState);
         }
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },networks,Guid.NewGuid(),4L);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.store_installation_approval(uuid,uuid,text,text,bigint,text,text[],text[],text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        var approvalRevision=Assert.IsType<long>(await Exec(owner,"SELECT revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        var manifestHash=Convert.ToHexStringLower(SHA256.HashData(body));
+        var schemaHashes=new[] { Convert.ToHexStringLower(SHA256.HashData("{}"u8.ToArray())) };
+        async Task<string> Approve(NpgsqlTransaction tx,long revision,string hash,string[] hashes,string[] scopes,string[] origins) =>
+            await InstallationApprovalStore.ApproveAsync(admin,tx,tenant,installation,"issuer","subject",revision,hash,hashes,scopes,origins,Guid.NewGuid(),default);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("stale",await Approve(tx,approvalRevision-1,manifestHash,schemaHashes,["demo.events.publish"],[origin]));
+            Assert.Equal("conflict",await Approve(tx,approvalRevision,new string('a',64),schemaHashes,["demo.events.publish"],[origin]));
+            Assert.Equal("conflict",await Approve(tx,approvalRevision,manifestHash,[new string('a',64)],["demo.events.publish"],[origin]));
+            Assert.Equal("conflict",await Approve(tx,approvalRevision,manifestHash,schemaHashes,["unrequested.scope"],[origin]));
+            Assert.Equal("conflict",await Approve(tx,approvalRevision,manifestHash,schemaHashes,["demo.events.publish"],[]));
+            Assert.Equal("accepted",await Approve(tx,approvalRevision,manifestHash,schemaHashes,["demo.events.publish"],[origin]));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.approved'",tenant));
+        await Exec(owner,"CREATE FUNCTION platform.test_approval_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.approved' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Exec(owner,"CREATE CONSTRAINT TRIGGER test_approval_audit_failure AFTER INSERT ON audit.entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform.test_approval_audit_failure()");
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("accepted",await Approve(tx,approvalRevision,manifestHash,schemaHashes,["demo.events.publish"],[origin]));
+            await Assert.ThrowsAsync<PostgresException>(() => tx.CommitAsync());
+        }
+        Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        await Exec(owner,"DROP TRIGGER test_approval_audit_failure ON audit.entries");
+        await Exec(owner,"DROP FUNCTION platform.test_approval_audit_failure()");
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.Equal("accepted",await Approve(tx,approvalRevision,manifestHash,schemaHashes,["demo.events.publish"],[origin]));
+            await using var contenderConnection=await scanSource.OpenConnectionAsync();
+            await using var contenderTransaction=await contenderConnection.BeginTransactionAsync();
+            var contender=InstallationApprovalStore.ApproveAsync(contenderConnection,contenderTransaction,tenant,installation,"issuer","subject",approvalRevision,manifestHash,schemaHashes,["demo.events.publish"],[origin],Guid.NewGuid(),default);
+            Assert.NotSame(contender,await Task.WhenAny(contender,Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal("not_found",await contender.WaitAsync(TimeSpan.FromSeconds(4)));
+            await contenderTransaction.RollbackAsync();
+        }
+        Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.approved'",tenant));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
