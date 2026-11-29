@@ -313,21 +313,55 @@ internal sealed class VaultKv2SecretStore : IDisposable
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
             finally { CryptographicOperations.ZeroMemory(bytes); }
-            using var read=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/data/{suffix}");
-            using var current=await SendAsync(read,"VAULT_RECOVERY_UNAVAILABLE",ct);
-            if (current.StatusCode!=HttpStatusCode.OK) return false;
-            var content=await ReadBoundedAsync(current,"VAULT_RECOVERY_UNAVAILABLE",ct);
-            try
-            {
-                using var document=JsonDocument.Parse(content,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
-                var envelope=document.RootElement.GetProperty("data"); var data=envelope.GetProperty("data"); var metadata=envelope.GetProperty("metadata");
-                return data.ValueKind==JsonValueKind.Object && data.GetPropertyCount()==2 && data.GetProperty("epoch").GetString()==epoch.ToString("D") &&
-                    data.GetProperty("state").GetString()=="open" && metadata.GetProperty("version").GetInt64()==version && !metadata.GetProperty("destroyed").GetBoolean() && metadata.GetProperty("deletion_time").GetString()=="";
-            }
-            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
-            finally { CryptographicOperations.ZeroMemory(content); }
+            return await ReadRecoveryRecordMatchesAsync(epoch,version,"open",ct);
         }
         finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
+    // Privileged controller primitive, not registered with application or
+    // gate credentials. Unknown writes are errors, never permission to restore.
+    internal async Task<bool> BlockRecoveryBarrierAsync(Guid epoch,long version,CancellationToken ct)
+    {
+        if (epoch==Guid.Empty || version<1 || version==long.MaxValue || !await ReadRecoveryRecordMatchesAsync(epoch,version,"open",ct)) return false;
+        var body=JsonSerializer.SerializeToUtf8Bytes(new { options=new { cas=version },data=new { epoch=epoch.ToString("D"),state="blocked" } });
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,$"v1/{mount}/data/authorization-recovery/current");
+            request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            using var response=await SendAsync(request,"VAULT_RECOVERY_UNKNOWN",ct);
+            if (response.StatusCode==HttpStatusCode.BadRequest) return false;
+            if (response.StatusCode!=HttpStatusCode.OK) throw Failure("VAULT_RECOVERY_UNKNOWN");
+            var bytes=await ReadBoundedAsync(response,"VAULT_RECOVERY_UNKNOWN",ct);
+            try
+            {
+                using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var metadata=document.RootElement.GetProperty("data");
+                if (metadata.GetProperty("version").GetInt64()!=version+1 || metadata.GetProperty("destroyed").GetBoolean() || metadata.GetProperty("deletion_time").GetString()!="")
+                    throw Failure("VAULT_RECOVERY_UNKNOWN");
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_RECOVERY_UNKNOWN"); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+            if (!await ReadRecoveryRecordMatchesAsync(epoch,version+1,"blocked",ct)) throw Failure("VAULT_RECOVERY_UNKNOWN");
+            return true;
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
+    private async Task<bool> ReadRecoveryRecordMatchesAsync(Guid epoch,long version,string expectedState,CancellationToken ct)
+    {
+        using var read=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/data/authorization-recovery/current");
+        using var response=await SendAsync(read,"VAULT_RECOVERY_UNAVAILABLE",ct);
+        if (response.StatusCode!=HttpStatusCode.OK) return false;
+        var content=await ReadBoundedAsync(response,"VAULT_RECOVERY_UNAVAILABLE",ct);
+        try
+        {
+            using var document=JsonDocument.Parse(content,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+            var envelope=document.RootElement.GetProperty("data"); var data=envelope.GetProperty("data"); var metadata=envelope.GetProperty("metadata");
+            return data.ValueKind==JsonValueKind.Object && data.GetPropertyCount()==2 && data.GetProperty("epoch").GetString()==epoch.ToString("D") &&
+                data.GetProperty("state").GetString()==expectedState && metadata.GetProperty("version").GetInt64()==version && !metadata.GetProperty("destroyed").GetBoolean() && metadata.GetProperty("deletion_time").GetString()=="";
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
+        finally { CryptographicOperations.ZeroMemory(content); }
     }
 
     // A deleted value cannot prove its own binding. A caller may use Retired

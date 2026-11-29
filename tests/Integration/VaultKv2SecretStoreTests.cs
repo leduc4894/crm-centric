@@ -11,6 +11,20 @@ namespace Integration;
 public sealed class VaultKv2SecretStoreTests
 {
     [Fact]
+    public async Task Recovery_controller_blocks_only_expected_epoch_and_version_once()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
+        await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var controller=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var reader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(),allowInsecureLoopback:true);
+        Assert.False(await controller.BlockRecoveryBarrierAsync(Guid.NewGuid(),1,default));
+        Assert.False(await controller.BlockRecoveryBarrierAsync(epoch,2,default));
+        var results=await Task.WhenAll(controller.BlockRecoveryBarrierAsync(epoch,1,default),controller.BlockRecoveryBarrierAsync(epoch,1,default));
+        Assert.Single(results.Where(value => value)); Assert.False(await reader.RecoveryBarrierMatchesAsync(epoch,1,default));
+        Assert.False(await controller.BlockRecoveryBarrierAsync(epoch,1,default));
+    }
+
+    [Fact]
     public async Task Recovery_barrier_rejects_stale_epoch_changed_version_or_writable_token()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
