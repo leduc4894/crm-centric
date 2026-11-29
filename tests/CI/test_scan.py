@@ -117,6 +117,23 @@ class SecurityPolicyTests(unittest.TestCase):
         self.assertRegex(findings[0]['finding_id'], '^[a-f0-9]{64}$')
 
 class SafeExecutionTests(unittest.TestCase):
+    def test_candidate_archive_can_exceed_scanner_output_limit_without_relaxing_default(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for args in [['init','-q'],['config','user.name','test'],['config','user.email','test@example.invalid']]:
+                subprocess.run(['/usr/bin/git','-C',str(root),*args],check=True,capture_output=True)
+            for name in ('first.bin','second.bin'):
+                with (root/name).open('wb') as output: output.truncate(17*1024*1024)
+            subprocess.run(['/usr/bin/git','-C',str(root),'add','.'],check=True,capture_output=True)
+            subprocess.run(['/usr/bin/git','-C',str(root),'commit','-qm','fixture'],check=True,capture_output=True)
+            sha=subprocess.check_output(['/usr/bin/git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+            with self.assertRaises(SafeProcessError):
+                with private_command(['/usr/bin/git','-C',str(root),'archive','--format=tar',sha]): pass
+            with scan.candidate_tree(root,RunIdentity('42','1',sha,sha,None)) as tree:
+                self.assertEqual(17*1024*1024,(tree/'first.bin').stat().st_size)
+                self.assertEqual(17*1024*1024,(tree/'second.bin').stat().st_size)
+
     def test_raw_failure_and_parser_failure_never_escape_private_directory(self):
         sentinel='SENTINEL\nU0VOVElORUw=\\n'
         out=io.StringIO()

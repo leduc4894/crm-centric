@@ -22,12 +22,14 @@ class PrivateResult:
     returncode: int
 
 @contextmanager
-def private_command(command, *, timeout=300, cwd=None, accepted=(0,), env=None):
+def private_command(command, *, timeout=300, cwd=None, accepted=(0,), env=None, stdout_limit=32*1024*1024):
     """No inherited tokens/config; no exception contains commands or diagnostics.
 
     Temp directory is destroyed even when parsing fails. Never upload these paths.
     Scanner reports should use stdout, or a path inside this directory.
     """
+    if type(stdout_limit) is not int or not 0 < stdout_limit <= 64*1024*1024:
+        raise SafeProcessError()
     process = None
     with tempfile.TemporaryDirectory(prefix='ci-scan-') as directory:
         private = Path(directory)
@@ -47,7 +49,7 @@ def private_command(command, *, timeout=300, cwd=None, accepted=(0,), env=None):
                 process = subprocess.Popen(command, stdout=stdout, stderr=stderr, cwd=cwd,
                                            env=environment, start_new_session=True)
                 process.wait(timeout=timeout)
-            if process.returncode not in accepted or outpath.stat().st_size > 32*1024*1024 or errpath.stat().st_size > 32*1024*1024:
+            if process.returncode not in accepted or outpath.stat().st_size > stdout_limit or errpath.stat().st_size > 32*1024*1024:
                 raise SafeProcessError()
             yield PrivateResult(outpath,errpath,private,process.returncode)
         except (OSError, subprocess.SubprocessError, ValueError):
