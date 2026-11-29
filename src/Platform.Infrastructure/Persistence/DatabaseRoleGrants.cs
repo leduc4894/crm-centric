@@ -1,4 +1,5 @@
 using Npgsql;
+using Platform.Infrastructure.Integration;
 
 namespace Platform.Infrastructure.Persistence;
 
@@ -41,17 +42,28 @@ public static class DatabaseRoleGrants
     public static Task ValidateInstallationWorkerSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
         ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, WorkerFunctions, cancellationToken);
 
-    // Not wired to deployment. The caller must first establish an isolated trusted
-    // worker process and credential: these functions alone cannot verify signatures.
-    internal static async Task ApplyInstallationRuntimeAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
+    // Not wired to deployment. The caller must establish an isolated trusted process,
+    // credential and trusted function definitions, and serialize administrative ACL
+    // changes externally. These snapshot checks alone cannot provide those guarantees.
+    internal static Task ApplyInstallationRuntimeAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
+        ApplyInstallationRuntimeCoreAsync(connection,workerRole,applicationRole,null,cancellationToken);
+
+    internal static Task ApplyInstallationRuntimeAsync(NpgsqlConnection connection, string workerRole, string applicationRole,
+        Func<NpgsqlConnection,NpgsqlTransaction,CancellationToken,Task> afterGrant, CancellationToken cancellationToken) =>
+        ApplyInstallationRuntimeCoreAsync(connection,workerRole,applicationRole,afterGrant,cancellationToken);
+
+    private static async Task ApplyInstallationRuntimeCoreAsync(NpgsqlConnection connection, string workerRole, string applicationRole,
+        Func<NpgsqlConnection,NpgsqlTransaction,CancellationToken,Task>? afterGrant, CancellationToken cancellationToken)
     {
         await using var transaction=await connection.BeginTransactionAsync(cancellationToken);
         await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,false,false,RuntimeFunctions,cancellationToken);
         var role=new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
         await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",RuntimeFunctions)} TO {role}",connection,transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
+        if (afterGrant is not null) await afterGrant(connection,transaction,cancellationToken);
         await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,true,false,RuntimeFunctions,cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try { await transaction.CommitAsync(cancellationToken); }
+        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",Guid.NewGuid(),error); }
     }
 
     // Checks database privileges only. It neither proves credential/process isolation nor grants or registers a runtime.
@@ -85,8 +97,15 @@ public static class DatabaseRoleGrants
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
                 AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
+                    AND NOT has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION')
+                    AND (NOT @runtime OR (p.proowner=(SELECT nspowner FROM pg_namespace WHERE nspname='platform')
+                        AND NOT EXISTS (SELECT FROM pg_auth_members owner_members WHERE owner_members.roleid=p.proowner)
+                        AND NOT has_function_privilege(@app,p.oid,'EXECUTE')
+                        AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                            WHERE a.privilege_type='EXECUTE' AND a.grantee NOT IN (p.proowner,r.oid))))
                     AND (NOT @require_grants OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
                   FROM pg_proc p WHERE p.oid IN (SELECT oid FROM allowed WHERE oid IS NOT NULL))
+                AND NOT has_schema_privilege(r.oid,'platform','USAGE WITH GRANT OPTION')
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);

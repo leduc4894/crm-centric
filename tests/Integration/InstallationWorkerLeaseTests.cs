@@ -2536,6 +2536,120 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Runtime_role_provisioning_refuses_sensitive_application_privilege_without_partial_grants()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_delegable_function_privilege_without_partial_grants()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(workerRole)} WITH GRANT OPTION");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_delegable_schema_privilege_without_partial_grants()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,$"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(workerRole)} WITH GRANT OPTION");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_untrusted_function_owner_without_partial_grants()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        var other="other_"+Guid.NewGuid().ToString("N");
+        await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(other)} LOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin,$"ALTER FUNCTION platform.lock_installation_trust() OWNER TO {PostgresFixture.Quote(other)}");
+        var migratorRole=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString).Username;
+        await Exec(admin,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(migratorRole)} WITH GRANT OPTION");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_other_principal_with_sensitive_access()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        var other="other_"+Guid.NewGuid().ToString("N");
+        await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(other)} LOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO {PostgresFixture.Quote(other)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_untrusted_membership_in_function_owner()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        var other="other_"+Guid.NewGuid().ToString("N");
+        var migratorRole=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString).Username;
+        await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(other)} LOGIN NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin,$"GRANT {PostgresFixture.Quote(migratorRole)} TO {PostgresFixture.Quote(other)} WITH INHERIT FALSE, SET TRUE");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_rolls_back_grants_when_postcheck_fails()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        async Task AddUnexpectedGrant(NpgsqlConnection connection,NpgsqlTransaction transaction,CancellationToken ct)
+        {
+            await using var command=new NpgsqlCommand("GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO PUBLIC",connection,transaction);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,AddUnexpectedGrant,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege('public','platform.lock_installation_trust()','EXECUTE')"));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_detects_concurrent_privilege_change_before_postcheck()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        async Task ConcurrentGrant(NpgsqlConnection _,NpgsqlTransaction __,CancellationToken ct)
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            var options=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { Pooling=false };
+            await using var other=new NpgsqlConnection(options.ConnectionString); await other.OpenAsync(deadline.Token);
+            await using var command=new NpgsqlCommand($"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}",other);
+            await command.ExecuteNonQueryAsync(deadline.Token);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,ConcurrentGrant,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+        Assert.Equal(true,await Exec(owner,"SELECT has_table_privilege($1,'platform.installation_work','SELECT')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_reports_actual_lost_commit_and_revalidates_retry()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        var options=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+        options.Host="127.0.0.1"; options.Port=proxy.Port;
+        await using var uncertain=new NpgsqlConnection(options.ConnectionString); await uncertain.OpenAsync();
+        proxy.DropNextCommitAcknowledgement();
+        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(uncertain,workerRole,db.ApplicationRole,default));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId); Assert.True(proxy.DroppedCommit);
+        var log=new WorkerLog(); BootstrapFailureLogging.Write(log,error);
+        var message=Assert.Single(log.Messages); Assert.Contains(error.Reason,message); Assert.Contains(error.CorrelationId.ToString(),message);
+        Assert.DoesNotContain(options.Password,message); Assert.DoesNotContain(options.ConnectionString,message);
+        Assert.Equal(true,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync(); await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker,workerRole,db.ApplicationRole,default);
+    }
+
+    [Fact]
     public async Task Runtime_scans_work_with_one_verified_database_identity()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
