@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using Platform.Infrastructure.Integration;
 using Xunit;
 
@@ -14,6 +16,77 @@ namespace Integration;
 
 public sealed class IndependentReceiverTests
 {
+    [Fact]
+    public async Task Independent_receiver_checks_service_token_before_action_and_still_denies_without_gate()
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var dll=Path.Combine(root.FullName,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+        Assert.True(File.Exists(dll),"Build the independent receiver before running this test.");
+        var directory=Path.Combine(Path.GetTempPath(),"crm-receiver-auth-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+        var secret=RandomNumberGenerator.GetBytes(32); var secretPath=Path.Combine(directory,"challenge-key");
+        await File.WriteAllBytesAsync(secretPath,secret); File.SetUnixFileMode(secretPath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+        using var rsa=RSA.Create(2048); var publicPath=Path.Combine(directory,"issuer-key.pem");
+        await File.WriteAllTextAsync(publicPath,rsa.ExportSubjectPublicKeyInfoPem());
+        using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+        const string issuer="https://issuer.example/realms/demo",audience="demo-receiver",clientId="module-client",keyId="issuer-key";
+        var start=new ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
+        start.ArgumentList.Add(dll); start.Environment["ASPNETCORE_URLS"]=$"http://127.0.0.1:{port}"; start.Environment["ASPNETCORE_ENVIRONMENT"]="Testing";
+        start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=Guid.NewGuid().ToString("D");
+        start.Environment["DemoModule__ManifestHash"]=new string('a',64); start.Environment["DemoModule__ChallengeKeyFile"]=secretPath;
+        start.Environment["DemoModule__Auth__Issuer"]=issuer; start.Environment["DemoModule__Auth__Audience"]=audience;
+        start.Environment["DemoModule__Auth__ClientId"]=clientId; start.Environment["DemoModule__Auth__KeyId"]=keyId;
+        start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath; start.Environment["DemoModule__Auth__KeyValidUntil"]=DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeSeconds().ToString();
+        var securityKey=new RsaSecurityKey(rsa) { KeyId=keyId };
+        string Token(string identity,string purpose="Bearer",string scope="demo.actions.invoke",long? expiry=null,SecurityKey? signing=null) => new JsonWebTokenHandler().CreateToken(JsonSerializer.Serialize(new {
+            iss=issuer,aud=audience,typ=purpose,client_id=identity,scope,exp=expiry ?? DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds()
+        }),new SigningCredentials(signing ?? securityKey,SecurityAlgorithms.RsaSha256));
+        using var otherRsa=RSA.Create(2048); var otherKey=new RsaSecurityKey(otherRsa) { KeyId=keyId };
+        var valid=Token(clientId); var wrong=Token("other-client"); var wrongSignature=Token(clientId,signing:otherKey);
+        var expired=Token(clientId,expiry:DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeSeconds());
+        var wrongPurpose=Token(clientId,purpose:"ID"); var missingScope=Token(clientId,scope:"demo.panel.read");
+        var duplicatePayload=JsonSerializer.Serialize(new { iss=issuer,aud=audience,typ="Bearer",client_id=clientId,scope="demo.actions.invoke",exp=DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds() }).Insert(1,"\"client_id\":\"forged\",");
+        var duplicate=new JsonWebTokenHandler().CreateToken(duplicatePayload,new SigningCredentials(securityKey,SecurityAlgorithms.RsaSha256));
+        using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
+        try
+        {
+            using var http=new HttpClient { BaseAddress=new Uri($"http://127.0.0.1:{port}/"),Timeout=TimeSpan.FromSeconds(3) };
+            var ready=false;
+            for (var i=0;i<80 && !process.HasExited;i++)
+            {
+                try { using var health=await http.GetAsync("health"); if (health.StatusCode==HttpStatusCode.OK) { ready=true; break; } }
+                catch (HttpRequestException) { }
+                await Task.Delay(100);
+            }
+            Assert.True(ready,"Independent receiver did not start; process output withheld.");
+            async Task<HttpStatusCode> Action(string? token)
+            {
+                using var request=new HttpRequestMessage(HttpMethod.Post,"api/v1/actions/echo") { Content=JsonContent.Create(new { }) };
+                if (token is not null) request.Headers.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",token);
+                using var response=await http.SendAsync(request); return response.StatusCode;
+            }
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(null));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(wrong));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(wrongSignature));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(expired));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(wrongPurpose));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(missingScope));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(duplicate));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,await Action(valid));
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree:true);
+            await process.WaitForExitAsync(); var capture=await output+await error;
+            var leaked=new[] { valid,wrong,wrongSignature,expired,wrongPurpose,missingScope,duplicate,Convert.ToBase64String(secret) }.Any(value => capture.Contains(value,StringComparison.Ordinal));
+            CryptographicOperations.ZeroMemory(secret); Directory.Delete(directory,true);
+            Assert.False(leaked,"Secret material detected; capture withheld.");
+        }
+    }
+
     [Fact]
     public async Task Independent_receiver_rejects_key_file_readable_by_other_users()
     {

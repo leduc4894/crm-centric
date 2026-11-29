@@ -37,6 +37,14 @@ catch
     return 1;
 }
 var app=builder.Build();
+ReceiverTokenProfile? tokenProfile;
+try { tokenProfile=ReceiverTokenProfile.Load(builder.Configuration); }
+catch
+{
+    CryptographicOperations.ZeroMemory(key);
+    await Console.Error.WriteLineAsync(JsonSerializer.Serialize(new { reasonToken="DEMO_CONFIGURATION_INVALID",correlationId=Guid.NewGuid().ToString("N") }));
+    await app.DisposeAsync(); return 1;
+}
 app.Lifetime.ApplicationStopped.Register(() => CryptographicOperations.ZeroMemory(key));
 app.Use(async (context,next) => {
     context.Response.Headers.CacheControl="no-store";
@@ -46,7 +54,14 @@ app.Use(async (context,next) => {
     catch (Exception) { if (context.Response.HasStarted) context.Abort(); else await Problem(context,503,"DEMO_UNAVAILABLE"); }
 });
 app.MapGet("/health",() => Results.Json(new { status="ok" }));
-app.MapPost("/api/v1/actions/echo",(HttpContext context) => Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"));
+app.MapPost("/api/v1/actions/echo",async (HttpContext context) => {
+    if (tokenProfile is null) { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
+    var headers=context.Request.Headers.Authorization;
+    if (headers.Count!=1 || !AuthenticationHeaderValue.TryParse(headers[0],out var authentication) ||
+        !string.Equals(authentication.Scheme,"Bearer",StringComparison.OrdinalIgnoreCase) || authentication.Parameter is not { Length:>0 } token ||
+        !await tokenProfile.ValidateAsync(token)) { await Problem(context,401,"AUTHENTICATION_REQUIRED"); return; }
+    await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE");
+});
 app.MapPost("/.well-known/crm-installation-challenge",async (HttpContext context) => {
     var contentType=context.Request.Headers.ContentType;
     if (contentType.Count!=1 || !MediaTypeHeaderValue.TryParse(contentType[0],out var media) ||
