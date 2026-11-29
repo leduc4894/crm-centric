@@ -11,7 +11,7 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
     private readonly TcpListener listener;
     private readonly CancellationTokenSource cancellation=new();
     private readonly Task forwarding;
-    private int armed,dropped;
+    private int armed,dropped,delayMilliseconds;
     internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     internal bool DroppedCommit => Volatile.Read(ref dropped)==1;
 
@@ -23,6 +23,7 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
 
     internal static Task<PostgresCommitDropProxy> StartAsync(string host,int port) => Task.FromResult(new PostgresCommitDropProxy(host,port));
     internal void DropNextCommitAcknowledgement() => Interlocked.Exchange(ref armed,1);
+    internal void DelayNextCommitAcknowledgement(int milliseconds) => Interlocked.Exchange(ref delayMilliseconds,milliseconds);
 
     private async Task ForwardAsync(string host,int port,CancellationToken ct)
     {
@@ -40,6 +41,11 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
                 var length=BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1));
                 if (length is <4 or >16*1024*1024) throw new InvalidDataException("invalid test proxy frame");
                 var body=new byte[length-4]; await output.ReadExactlyAsync(body,ct);
+                if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8))
+                {
+                    var delay=Interlocked.Exchange(ref delayMilliseconds,0);
+                    if (delay>0) await Task.Delay(delay,ct);
+                }
                 if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8) && Interlocked.Exchange(ref armed,0)==1)
                 {
                     Interlocked.Exchange(ref dropped,1);

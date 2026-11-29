@@ -3162,6 +3162,18 @@ print(r.stdout.strip())
                                         Assert.True(gateProxy.DroppedCommit); Assert.Equal(uncertainCorrelation,failure.CorrelationId); Assert.DoesNotContain(rawToken,failure.ToString());
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,retryInput.CheckId,default));
                                     }
+                                    var slowOptions=new NpgsqlConnectionStringBuilder(gateConnection.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                    await using (var slowProxy=await PostgresCommitDropProxy.StartAsync(slowOptions.Host,slowOptions.Port))
+                                    {
+                                        slowOptions.Host="127.0.0.1"; slowOptions.Port=slowProxy.Port;
+                                        await using var slowGate=new NpgsqlConnection(slowOptions.ConnectionString); await slowGate.OpenAsync();
+                                        var slowInput=gateInput with { CheckId=Guid.NewGuid() };
+                                        var slowReplay=await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,slowInput.CheckId,default); Assert.NotNull(slowReplay);
+                                        using var slowLive=await IntegrationIntrospectionEvidence.ObtainAsync(liveClient,slowInput,verified,receiver,1,"introspection-fixture","secret-fixture"u8.ToArray(),Guid.NewGuid(),default); Assert.NotNull(slowLive);
+                                        slowProxy.DelayNextCommitAcknowledgement(3500);
+                                        Assert.Null(await IntegrationAuthorizationDecision.CommitAsync(slowGate,mapped,peer,slowInput,verified,slowReplay,slowLive,Guid.NewGuid(),default));
+                                        Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,slowInput.CheckId,default));
+                                    }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
                                 finally { CryptographicOperations.ZeroMemory(challengeKey); challengeKey=null; }
