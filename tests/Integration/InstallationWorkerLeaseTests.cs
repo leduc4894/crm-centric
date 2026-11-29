@@ -569,6 +569,57 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Same_origin_schema_processes_without_separate_egress_consent()
+    {
+        var address=NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus==OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .First(a => a.AddressFamily==AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var tlsKey=RSA.Create(2048);
+        var tlsRequest=new CertificateRequest("CN=module.example",tlsKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var names=new SubjectAlternativeNameBuilder(); names.AddDnsName("module.example"); tlsRequest.CertificateExtensions.Add(names.Build());
+        using var certificate=tlsRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
+        await using var server=builder.Build(); var requests=0;
+        server.Run(async http => { Interlocked.Increment(ref requests); await http.Response.WriteAsync("{}"); });
+        await server.StartAsync();
+        var origin=$"https://module.example:{new Uri(server.Urls.Single()).Port}";
+        var target=origin+"/schema.json";
+        var document=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json")))!;
+        document["baseUrl"]=origin;
+        foreach (var schema in new[] { document["events"]![0]!["schema"]!,document["actions"]![0]!["inputSchema"]!,document["actions"]![0]!["outputSchema"]!,document["panels"]![0]!["outputSchema"]! })
+        { schema["uri"]=target; schema["sha256"]=Convert.ToHexStringLower(SHA256.HashData("{}"u8.ToArray())); }
+        var body=Encoding.UTF8.GetBytes(document.ToJsonString());
+        using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
+        var rawKey=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var signature=SignatureAlgorithm.Ed25519.Sign(signingKey,body);
+        var sidecarBytes=JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519",keyId="key-1",signature=Base64Url.EncodeToString(signature) });
+        var snapshot=JsonSerializer.SerializeToUtf8Bytes(new { publishers=new[] { new { moduleId="com.example.demo",keyId="key-1",publicKey=Convert.ToBase64String(rawKey),status="active",allowedOrigins=new[] { origin } } },namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } });
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner,"UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,origin+"/manifest.json");
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.claim_installation_schema_work(uuid),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),platform.get_installation_schema_candidate(uuid,uuid,bigint),platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea),platform.bootstrap_sensitive_logging_safe() TO {PostgresFixture.Quote(workerRole)}");
+        var ranges=new[] { "10.0.0.0/8","172.16.0.0/12","192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse);
+        var networks=ranges.Any(range => range.Contains(address)) ? new[] { address+"/32" } : Array.Empty<string>();
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },networks,Guid.NewGuid(),0L);
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),0L);
+        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(admin,$"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant));
+        var manifest=new FetchResult([.. body],new Uri(origin+"/manifest.json"));
+        var sidecar=new FetchResult([.. sidecarBytes],new Uri(origin+"/manifest.json.sig.json"));
+        await using (var tx=await admin.BeginTransactionAsync()) { Assert.True(await InstallationSignedManifestStore.StoreAsync(admin,tx,tenant,work,token,manifest,sidecar,default)); await tx.CommitAsync(); }
+        Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1",tenant));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1",tenant));
+        token=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_schema_work($1)",tenant));
+        var connectionString=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await using var capability=new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address }));
+        var client=new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),certificate);
+        Assert.True(await InstallationSchemaProcessor.ProcessAsync(admin,capability,client,tenant,work,token,Guid.NewGuid(),default));
+        Assert.Equal(1,requests);
+        Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1",tenant));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1",tenant));
+    }
+    [Fact]
     public async Task Schema_processing_commits_empty_verified_graph_without_network()
     {
         var document=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json")))!;
@@ -613,8 +664,9 @@ print(r.stdout.strip())
         var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
         await using var server=builder.Build();
-        string? rawTarget=null; var observedCommitted=false; Guid permitId=default; var status=200; byte[] responseBody="{}"u8.ToArray();
+        string? rawTarget=null; var observedCommitted=false; Guid permitId=default; var status=200; var received=0; byte[] responseBody="{}"u8.ToArray();
         server.Run(async http => {
+            Interlocked.Increment(ref received);
             rawTarget=http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget;
             observedCommitted=await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_schema_permits WHERE tenant_id=$1 AND id=$2",tenant,permitId) is true;
             http.Response.StatusCode=status;
@@ -652,6 +704,16 @@ print(r.stdout.strip())
         var sidecar=new FetchResult([.. sidecarBytes],new Uri("https://demo.example.net/manifest.json.sig.json"));
         await using (var tx=await admin.BeginTransactionAsync()) { Assert.True(await InstallationSignedManifestStore.StoreAsync(admin,tx,tenant,work,token,manifest,sidecar,default)); await tx.CommitAsync(); }
         var installation=Assert.IsType<Guid>(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        var connectionString=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await Exec(owner,"UPDATE platform.installation_work SET state='leased',lease_until=clock_timestamp()+interval '1 minute',claim_token=claim_token+1 WHERE tenant_id=$1 AND id=$2",tenant,work);
+        token=Assert.IsType<long>(await Exec(owner,"SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        await using (var deniedCapability=new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address })))
+        {
+            var denied=await Assert.ThrowsAsync<InvalidOperationException>(() => deniedCapability.IssueAsync(tenant,work,token,target,Guid.NewGuid(),default));
+            Assert.Equal("INSTALL_PERMIT_DENIED",denied.Message);
+        }
+        Assert.Equal(0,received);
+        await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL WHERE tenant_id=$1 AND id=$2",tenant,work);
         await using (var tx=await admin.BeginTransactionAsync()) { Assert.Equal("accepted",await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,installation,"issuer","subject",2,Convert.ToHexStringLower(SHA256.HashData(body)),[origin],Guid.NewGuid(),default)); await tx.CommitAsync(); }
         await Exec(owner,"UPDATE platform.installation_work SET state='leased',lease_until=clock_timestamp()+interval '1 minute',claim_token=claim_token+1 WHERE tenant_id=$1 AND id=$2",tenant,work);
         token=Assert.IsType<long>(await Exec(owner,"SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
@@ -660,7 +722,6 @@ print(r.stdout.strip())
         Assert.Equal(originalCorrelation,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",tenant,work,token));
         Assert.Equal(DBNull.Value,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",tenant,work,token+1));
         Assert.Equal(DBNull.Value,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",other,work,token));
-        var connectionString=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
         await using var capability=new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address }));
         using var attempt=await capability.IssueAsync(tenant,work,token,target,Guid.NewGuid(),default); permitId=attempt.PermitId;
         var client=new SafeFetchClient((_,_) => Task.FromResult(new[] { address }),certificate);
