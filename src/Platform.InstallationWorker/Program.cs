@@ -10,6 +10,34 @@ using var terminate=OperatingSystem.IsWindows() ? null : PosixSignalRegistration
 { context.Cancel=true; stop.Cancel(); });
 try
 {
+    if (args.Length==1 && args[0]=="--disable-worker")
+    {
+        Guid? cursor=null;
+        while (true)
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            InstallationDisableProfile profile;
+            try { profile=InstallationDisableProfile.Load(Environment.GetEnvironmentVariable("InstallationDisable__ProfileFile") ?? ""); }
+            catch (ArgumentException)
+            {
+                ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_worker_failed",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_DISABLE_CONFIGURATION_INVALID");
+                return 1;
+            }
+            using (profile)
+            {
+                var pump=new InstallationDisablePump(profile.ScanAsync,async (item,ct) => {
+                    var completed=await profile.RunAsync(item.Tenant,item.Installation,item.Revision,ct);
+                    if (!completed) ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_pending",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_DISABLE_PENDING");
+                    return completed;
+                },
+                    (_,_) => ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_reconcile_failed",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_DISABLE_UNAVAILABLE"),cursor);
+                try { await pump.RunOnceAsync(stop.Token); cursor=pump.Cursor; }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+                catch (Exception) { ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_scan_failed",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_DISABLE_UNAVAILABLE"); }
+            }
+            await Task.Delay(TimeSpan.FromSeconds(5),stop.Token);
+        }
+    }
     if (args.Length!=0)
     {
         var correlation=Guid.NewGuid();

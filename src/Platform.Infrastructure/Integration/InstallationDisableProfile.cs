@@ -106,6 +106,15 @@ internal sealed class InstallationDisableProfile : IDisposable
             (target,token) => InstallationDisableIssuerAdapter.DisableAsync(target,origin,realm,issuer,adminToken,token),vault,IsFresh,ct);
     }
 
+    internal async Task<InstallationDisablePage> ScanAsync(Guid? cursor,CancellationToken ct)
+    {
+        if (!IsFresh()) throw Invalid();
+        await using var connection=await database.OpenConnectionAsync(ct);
+        var page=await InstallationDisableScan.ReadPageAsync(connection,role,appRole,cursor,100,ct);
+        if (!IsFresh()) throw Invalid();
+        return page;
+    }
+
     private static byte[] ReadProtected(string path,int limit)
     {
         if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(path) || new FileInfo(path).LinkTarget is not null) throw Invalid();

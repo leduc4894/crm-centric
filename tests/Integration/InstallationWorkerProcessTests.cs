@@ -6,8 +6,10 @@ namespace Integration;
 
 public sealed class InstallationWorkerProcessTests
 {
-    [Fact]
-    public async Task Disable_reconciliation_process_fails_closed_on_invalid_protected_profile()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disable_reconciliation_process_fails_closed_on_invalid_protected_profile(bool daemon)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
@@ -18,7 +20,8 @@ public sealed class InstallationWorkerProcessTests
 #else
         const string configuration="Release";
 #endif
-        foreach (var arg in new[] { "run","--project","src/Platform.InstallationWorker","--no-build","-c",configuration,"--","--reconcile-disable",Guid.NewGuid().ToString(),Guid.NewGuid().ToString(),"6" }) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "run","--project","src/Platform.InstallationWorker","--no-build","-c",configuration,"--" }) start.ArgumentList.Add(arg);
+        foreach (var arg in daemon ? new[] { "--disable-worker" } : new[] { "--reconcile-disable",Guid.NewGuid().ToString(),Guid.NewGuid().ToString(),"6" }) start.ArgumentList.Add(arg);
         start.Environment["InstallationDisable__ProfileFile"]=Path.Combine(Path.GetTempPath(),marker);
         using var process=Process.Start(start)!; var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -28,6 +31,7 @@ public sealed class InstallationWorkerProcessTests
         Assert.NotEqual(0,process.ExitCode); Assert.DoesNotContain(marker,output+error);
         using var diagnostic=JsonDocument.Parse(error.Trim());
         Assert.Equal("INSTALL_DISABLE_CONFIGURATION_INVALID",diagnostic.RootElement.GetProperty("reasonToken").GetString());
+        Assert.Equal(daemon ? "disable_worker_failed" : "disable_failed",diagnostic.RootElement.GetProperty("eventName").GetString());
         Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(),out _));
     }
 
