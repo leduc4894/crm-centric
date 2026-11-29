@@ -8,17 +8,17 @@
     },
     "candidate": {
       "contracts": "5b8b9bf5ce14ee474e8f457af154f6188fcdf72f4a9835026b11ee31806e0369",
-      "sdk": "2f1d5a7f3f2e9516edb0c89e3bed4fe17a03fab4d2a78fbea92bfee7121c8403",
-      "toolchain": "1b2e74002d4a039ce757d65cb58713d611bd0c00ceb328056437efd90cf58331"
+      "sdk": "e83562765a100d41ba9d2b30e75e433e9d852968dde6620c62040d71021a8792",
+      "toolchain": "613b014b34d36f7d5a669857975d52ffa76b683df6ad5d879798150cf2d723ce"
     },
-    "evaluator": "1b2e74002d4a039ce757d65cb58713d611bd0c00ceb328056437efd90cf58331"
+    "evaluator": "613b014b34d36f7d5a669857975d52ffa76b683df6ad5d879798150cf2d723ce"
   },
   "expiresAt": 1802304000,
   "independentVerification": false,
   "policyDelta": {
     "scripts/contracts/sdk_surface.py": [
       "460ae0d885a43024d5d2cd340c719902576381ad8229a13b23bf7d324b5a3a12",
-      "2bbf8bf39e7a40c8dd9743b40c525e1fa902b3ff6d74569b4a0b938ff269b914"
+      "c6dd3ca679d6ed83241eb86db3261d4ec6af3f0e20ca07027ba8786384c878a2"
     ],
     "tools/contracts/surface/compare-typescript.cjs": [
       "7ba4eb1c59844c0337a2f3d24f127aa2cb4bf60f4426a0eff58f66996aaccbd6",
