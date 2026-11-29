@@ -24,6 +24,7 @@ public sealed class InstallationChallengeVerifierTests
     {
         var (key,response,binding)=Fixture();
         var bytes=Encoding.UTF8.GetBytes(response.ToJsonString());
+        Assert.DoesNotContain(binding.Nonce,binding.ToString());
         Assert.True(InstallationChallengeVerifier.Verify(bytes,key,binding,binding.ExpiresAt-1));
         Assert.False(InstallationChallengeVerifier.Verify(bytes,key,binding,binding.ExpiresAt));
         Assert.False(InstallationChallengeVerifier.Verify(bytes,key,binding,binding.IssuedAt-1));

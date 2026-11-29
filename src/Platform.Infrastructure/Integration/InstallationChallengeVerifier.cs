@@ -6,7 +6,10 @@ using System.Text.Json;
 
 namespace Platform.Infrastructure.Integration;
 
-internal sealed record InstallationChallengeBinding(string ModuleId,Guid ChallengeId,Guid InstallationId,string ManifestHash,string Nonce,long IssuedAt,long ExpiresAt);
+internal sealed record InstallationChallengeBinding(string ModuleId,Guid ChallengeId,Guid InstallationId,string ManifestHash,string Nonce,long IssuedAt,long ExpiresAt)
+{
+    public override string ToString() => nameof(InstallationChallengeBinding);
+}
 
 // Pure cryptographic verification only. The caller must obtain the secret from
 // the provider and atomically consume the challenge under current trust and
