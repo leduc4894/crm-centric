@@ -2485,6 +2485,50 @@ print(r.stdout.strip())
         }
     }
 
+    [Fact]
+    public async Task Killed_worker_process_is_replaced_after_real_lease_expiry()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await GrantRuntimeFunctionsAsync();
+        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        using var first=StartWorkerProcess(connection,db.ApplicationRole);
+        var firstOut=first.StandardOutput.ReadToEndAsync(); var firstErr=first.StandardError.ReadToEndAsync();
+        System.Diagnostics.Process? second=null;
+        try
+        {
+            long firstToken=0;
+            while (!timeout.IsCancellationRequested && !first.HasExited)
+            {
+                var value=await Exec(owner,"SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2 AND state='leased'",tenant,work);
+                if (value is long token && token>0) { firstToken=token; break; }
+                await Task.Delay(50,timeout.Token);
+            }
+            Assert.True(firstToken>0);
+            first.Kill(entireProcessTree:true); await first.WaitForExitAsync(timeout.Token);
+            Assert.DoesNotContain(workerPassword,await firstOut); Assert.DoesNotContain(workerPassword,await firstErr);
+            second=StartWorkerProcess(connection,db.ApplicationRole);
+            var secondOut=second.StandardOutput.ReadToEndAsync(); var secondErr=second.StandardError.ReadToEndAsync();
+            long replacement=0;
+            while (!timeout.IsCancellationRequested && !second.HasExited)
+            {
+                replacement=(long)(await Exec(owner,"SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+                if (replacement>firstToken) break;
+                await Task.Delay(100,timeout.Token);
+            }
+            Assert.True(replacement>firstToken);
+            await using var worker=new NpgsqlConnection(connection); await worker.OpenAsync(timeout.Token);
+            Assert.Equal(false,await Exec(worker,"SELECT platform.heartbeat_installation_work($1,$2,$3)",tenant,work,firstToken));
+            second.Kill(entireProcessTree:true); await second.WaitForExitAsync(timeout.Token);
+            Assert.DoesNotContain(workerPassword,await secondOut); Assert.DoesNotContain(workerPassword,await secondErr);
+        }
+        finally
+        {
+            if (!first.HasExited) { first.Kill(entireProcessTree:true); await first.WaitForExitAsync(); }
+            if (second is not null) { if (!second.HasExited) { second.Kill(entireProcessTree:true); await second.WaitForExitAsync(); } second.Dispose(); }
+        }
+    }
+
     private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
