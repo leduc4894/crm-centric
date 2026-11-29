@@ -125,7 +125,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
-            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid), platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid) TO {role};
             GRANT EXECUTE ON FUNCTION platform.register_manifest(bytea,text,bigint,text[],text[],text[],bytea[],text,text,text[],bytea[]) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
             GRANT SELECT, INSERT, UPDATE ON crm.contacts TO {role};
@@ -172,6 +172,12 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
+            ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid)') IS NULL) OR
+              (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_consent_requests') AND c.relrowsecurity AND c.relforcerowsecurity)
+                AND (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid)')
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE'))
+                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='request_installation_consent'))
             ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])') IS NULL) OR
               (to_regprocedure('platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])') IS NOT NULL AND EXISTS (
@@ -255,7 +261,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

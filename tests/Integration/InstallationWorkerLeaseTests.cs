@@ -1820,6 +1820,36 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Consent_intent_is_tenant_scoped_durable_and_rejects_direct_app_access()
+    {
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        var installation=(Guid)(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+        await Exec(owner,"UPDATE platform.installations SET phase='awaiting_egress_consent',revision=2 WHERE tenant_id=$1 AND id=$2",tenant,installation);
+        await Exec(owner,"INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY[]::text[],ARRAY['https://schema.example'],1)",tenant,installation);
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        var correlation=Guid.NewGuid();
+        async Task<object?> Request(string subject,string[] origins) => await Exec(app,
+            "SELECT platform.request_installation_consent($1,'issuer',$2,2,repeat('a',64),$3,$4)",installation,subject,origins,correlation);
+        var id=Assert.IsType<Guid>(await Request("subject",["https://schema.example"]));
+        Assert.Equal(id,await Request("subject",["https://schema.example"]));
+        Assert.True(await Request("subject",["https://other.example"]) is null or DBNull);
+        Assert.True(await Request("other",["https://schema.example"]) is null or DBNull);
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_consent_requests WHERE tenant_id=$1 AND id=$2",tenant,id));
+        var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_consent_requests"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        await Exec(owner,$"GRANT SELECT ON platform.installation_consent_requests TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,$"REVOKE SELECT ON platform.installation_consent_requests FROM {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Exec(owner,"ALTER TABLE platform.installation_consent_requests NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,"ALTER TABLE platform.installation_consent_requests FORCE ROW LEVEL SECURITY");
+        await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        Assert.True(await Request("subject",["https://schema.example"]) is null or DBNull);
+    }
+
+    [Fact]
     public async Task Consent_storage_requires_exact_revision_hash_origins_and_active_admin()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
