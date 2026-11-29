@@ -8,7 +8,7 @@ namespace Platform.Infrastructure.Integration;
 internal static class InstallationWorkerScan
 {
     internal static async Task<Guid?> ScanAsync(NpgsqlDataSource source, Guid? after, int limit,
-        Func<Guid, Guid, long, Guid, CancellationToken, Task> process, ILogger logger, CancellationToken ct)
+        Func<Guid, Guid, long, Guid, CancellationToken, Task> process, ILogger logger, CancellationToken ct, bool schemaWork = false)
     {
         if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
         if (System.Transactions.Transaction.Current is not null)
@@ -29,12 +29,14 @@ internal static class InstallationWorkerScan
             var correlation = Guid.NewGuid();
             await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
             {
-                await using (var expire = new NpgsqlCommand("SELECT platform.expire_installation_work(@tenant)", connection, transaction))
+                var expireSql = schemaWork ? "SELECT platform.expire_installation_schema_work(@tenant)" : "SELECT platform.expire_installation_work(@tenant)";
+                await using (var expire = new NpgsqlCommand(expireSql, connection, transaction))
                 {
                     expire.Parameters.AddWithValue("tenant", tenant);
                     await expire.ExecuteScalarAsync(ct);
                 }
-                await using (var claim = new NpgsqlCommand("SELECT work_id,claim_token FROM platform.claim_installation_work(@tenant)", connection, transaction))
+                var claimSql = schemaWork ? "SELECT work_id,claim_token FROM platform.claim_installation_schema_work(@tenant)" : "SELECT work_id,claim_token FROM platform.claim_installation_work(@tenant)";
+                await using (var claim = new NpgsqlCommand(claimSql, connection, transaction))
                 {
                     claim.Parameters.AddWithValue("tenant", tenant);
                     await using var reader = await claim.ExecuteReaderAsync(ct);
@@ -54,7 +56,8 @@ internal static class InstallationWorkerScan
                 var reason = error.Reason switch { "INSTALL_FETCH_TIMEOUT" => "INSTALL_FETCH_TIMEOUT", "INSTALL_FETCH_TRANSPORT" => "INSTALL_FETCH_TRANSPORT", "INSTALL_SIGNATURE_INVALID" => "INSTALL_SIGNATURE_INVALID", "INSTALL_MANIFEST_INVALID" => "INSTALL_MANIFEST_INVALID", _ => "INSTALL_INTERNAL_ERROR" };
                 try
                 {
-                    await using var failure = new NpgsqlCommand("SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)", connection);
+                    var failureSql = schemaWork ? "SELECT platform.fail_installation_schema_work(@tenant,@work,@token,@reason)" : "SELECT platform.fail_installation_work(@tenant,@work,@token,@reason)";
+                    await using var failure = new NpgsqlCommand(failureSql, connection);
                     failure.Parameters.AddWithValue("tenant", tenant); failure.Parameters.AddWithValue("work", work);
                     failure.Parameters.AddWithValue("token", token); failure.Parameters.AddWithValue("reason", reason);
                     if (await failure.ExecuteScalarAsync(ct) is not true)

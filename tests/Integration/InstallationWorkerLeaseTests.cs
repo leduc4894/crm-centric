@@ -143,6 +143,26 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal("failed", await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
     }
     [Fact]
+    public async Task Schema_worker_scan_claims_committed_work_and_records_failures()
+    {
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1", tenant);
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_schema_work(uuid),platform.fail_installation_schema_work(uuid,uuid,bigint,text),platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var worker = NpgsqlDataSource.Create(connectionString);
+        var called = false;
+        async Task Handle(Guid selected, Guid item, long token, Guid correlation, CancellationToken ct)
+        {
+            called = true;
+            Assert.Equal("leased", await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",selected,item));
+            throw new BootstrapProcessingException("INSTALL_MANIFEST_INVALID",correlation,new InvalidDataException());
+        }
+        await InstallationWorkerScan.ScanAsync(worker,null,100,Handle,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,default,schemaWork:true);
+        Assert.True(called);
+        Assert.Equal("failed", await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        Assert.Equal("INSTALL_MANIFEST_INVALID", await Exec(owner,"SELECT failure_reason FROM platform.installations WHERE tenant_id=$1",tenant));
+    }
+    [Fact]
     public async Task Bounded_worker_scan_advances_wraps_and_claims_work_once()
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
