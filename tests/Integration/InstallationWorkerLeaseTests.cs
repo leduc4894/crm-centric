@@ -821,6 +821,30 @@ print(r.stdout.strip())
         Assert.DoesNotContain(log.Messages,message => message.Contains(target,StringComparison.Ordinal));
         Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_approval_proof(uuid,uuid,text,text) TO {PostgresFixture.Quote(workerRole)}");
+        async Task<object?> ApprovalProof(Guid selected,string approver) => await Exec(admin,"SELECT manifest_hash FROM platform.lock_installation_approval_proof($1,$2,$3,$4)",selected,installation,"issuer",approver);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)),await ApprovalProof(tenant,"subject"));
+        Assert.Null(await ApprovalProof(other,"subject"));
+        Assert.Null(await ApprovalProof(tenant,"unknown"));
+        await Exec(owner,"UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://wrong.example'] WHERE tenant_id=$1",tenant);
+        Assert.Null(await ApprovalProof(tenant,"subject"));
+        await Exec(owner,"UPDATE platform.installation_egress_consents SET approved_origins=$2 WHERE tenant_id=$1",tenant,new[] { origin });
+        await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        Assert.Null(await ApprovalProof(tenant,"subject"));
+        await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.NotNull(await ApprovalProof(tenant,"subject"));
+            var change=Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",Array.Empty<string>(),networks,Guid.NewGuid(),3L);
+            Assert.NotSame(change,await Task.WhenAny(change,Task.Delay(250)));
+            await tx.RollbackAsync();
+            Assert.Equal(4L,await change.WaitAsync(TimeSpan.FromSeconds(4)));
+        }
+        await using (var proofApp=new NpgsqlConnection(db.ApplicationConnectionString))
+        {
+            await proofApp.OpenAsync();
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() => Exec(proofApp,"SELECT * FROM platform.lock_installation_approval_proof($1,$2,$3,$4)",tenant,installation,"issuer","subject"))).SqlState);
+        }
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
