@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Platform.Infrastructure.Integration;
 
@@ -6,7 +7,7 @@ namespace Platform.Api.Integration;
 
 // Shape validation only. Authentication, JWT validation, live introspection,
 // mapping, replay reservation and authorization are separate mandatory steps.
-internal sealed record AuthorizationGateInput(Guid CheckId,Guid ActionRunId,string ActionId,Uri ActionEndpoint,string RequestHash,string Token)
+internal sealed record AuthorizationGateInput(Guid CheckId,Guid ActionRunId,string ActionId,Uri ActionEndpoint,string RequestHash,[property:JsonIgnore] string Token)
 {
     public override string ToString() => nameof(AuthorizationGateInput);
 

@@ -22,6 +22,7 @@ public sealed class AuthorizationGateInputTests
         Assert.Equal(data["actionEndpoint"]!.GetValue<string>(),parsed.ActionEndpoint.OriginalString);
         Assert.Equal(data["requestHash"]!.GetValue<string>(),parsed.RequestHash);
         Assert.DoesNotContain("sensitive-token-marker",parsed.ToString());
+        Assert.DoesNotContain("sensitive-token-marker",System.Text.Json.JsonSerializer.Serialize(parsed));
     }
 
     [Theory]
