@@ -178,6 +178,13 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.begin_installation_vault_retirement(uuid,uuid,uuid,text,text)') IS NULL AND to_regprocedure('platform.finish_installation_vault_retirement(uuid,uuid,uuid,text,text)') IS NULL) OR
+              (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.begin_installation_vault_retirement(uuid,uuid,uuid,text,text)'),
+                  to_regprocedure('platform.finish_installation_vault_retirement(uuid,uuid,uuid,text,text)'))
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('begin_installation_vault_retirement','finish_installation_vault_retirement'))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)') IS NULL) OR
               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)')
                 AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE

@@ -2796,6 +2796,10 @@ print(r.stdout.strip())
     [InlineData("write-missing")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
+    [InlineData("retire")]
+    [InlineData("retire-unavailable")]
+    [InlineData("retire-commit-unknown")]
+    [InlineData("retire-audit-failure")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2914,9 +2918,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2943,7 +2947,7 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -2974,6 +2978,54 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (scenario=="retire-audit-failure")
+                            {
+                                await Exec(owner,"CREATE FUNCTION audit.test_fail_vault_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.vault_retired' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+                                await Exec(owner,"CREATE TRIGGER test_fail_vault_retirement BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_fail_vault_retirement()");
+                                await Assert.ThrowsAsync<PostgresException>(() => InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retirement_requested'",tenant,installation));
+                                Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retired'",tenant,installation));
+                                await Assert.ThrowsAsync<VaultSecretException>(() => provider.ReadExactAsync(binding,1,default));
+                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                            }
+                            if (scenario=="retire-commit-unknown")
+                            {
+                                var settings=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                await using var proxy=await PostgresCommitDropProxy.StartAsync(settings.Host,settings.Port);
+                                settings.Host="127.0.0.1"; settings.Port=proxy.Port;
+                                await using var uncertain=new NpgsqlConnection(settings.ConnectionString); await uncertain.OpenAsync();
+                                await Exec(uncertain,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+                                proxy.DropNextCommitAcknowledgement();
+                                var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialRetirement.RetireAsync(uncertain,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.True(proxy.DroppedCommit);
+                                Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                using var remains=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,remains.Bytes.Length);
+                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                            }
+                            if (scenario=="retire-unavailable")
+                            {
+                                using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start();
+                                var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+                                using var unavailable=new VaultKv2SecretStore(new Uri($"http://127.0.0.1:{port}/"),"fixture",vault.Token,allowInsecureLoopback:true);
+                                await Assert.ThrowsAsync<VaultSecretException>(() => InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",unavailable,default));
+                                Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                using var remains=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,remains.Bytes.Length);
+                            }
+                            if (scenario=="retire")
+                            {
+                                var deniedRetire=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT * FROM platform.begin_installation_vault_retirement($1,$2,$3,'issuer','subject')",tenant,installation,operation));
+                                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRetire.SqlState);
+                                Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retirement_requested'",tenant,installation));
+                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retired'",tenant,installation));
+                                await Assert.ThrowsAsync<VaultSecretException>(() => provider.ReadExactAsync(binding,1,default));
+                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128500000_InstallationPendingUninstall"));
+                                Assert.Contains("forward fix",blocked.MessageText);
+                            }
                         }
                         else
                         {

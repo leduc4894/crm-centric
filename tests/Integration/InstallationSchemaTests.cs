@@ -124,6 +124,17 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Vault_retirement_functions_reject_application_or_public_execution()
+    {
+        const string signature="platform.begin_installation_vault_retirement(uuid,uuid,uuid,text,text)";
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Scalar(owner,$"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Uninstall_function_rejects_public_and_delegable_execution()
     {
         const string signature="platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)";
