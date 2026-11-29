@@ -25,6 +25,21 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Activation_targets_use_signed_authority_and_exact_health_url()
+    {
+        var demo=Demo();
+        demo["baseUrl"]="https://demo.example.net/sub/path";
+        demo["healthUrl"]="https://health.example.net/a%2Fb?x=1&x=2";
+        var candidate=Validate(demo);
+        Assert.Equal("https://demo.example.net/.well-known/crm-installation-challenge",InstallationActivationTarget.Challenge(candidate).OriginalString);
+        Assert.Equal("https://health.example.net/a%2Fb?x=1&x=2",InstallationActivationTarget.Health(candidate).OriginalString);
+        demo.AsObject().Remove("healthUrl");
+        var capabilities=demo["capabilities"]!.AsArray();
+        capabilities.RemoveAt(capabilities.ToList().FindIndex(value => value!.GetValue<string>()=="health"));
+        Assert.Throws<InvalidOperationException>(() => InstallationActivationTarget.Health(Validate(demo)));
+    }
+
+    [Fact]
     public void Schema_target_selection_requires_exact_signed_path_and_query()
     {
         var demo = Demo();
