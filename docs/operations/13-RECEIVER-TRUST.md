@@ -48,6 +48,8 @@ Set `IntegrationGate:ProfileFile` to an absolute path to an operator-owned JSON 
   "introspectionSecretFile": "/protected/introspection-secret",
   "vaultUrl": "https://vault.example/",
   "vaultMount": "replay",
+  "recoveryEpoch": "00000000-0000-4000-8000-000000000001",
+  "recoveryVersion": 1,
   "vaultTokenFile": "/protected/vault-token",
   "privateNetworks": ["10.0.0.0/8"]
 }

@@ -33,7 +33,7 @@ public sealed class IntegrationGateProfileTests
                 issuer="https://issuer.example/realm",audience="https://module.example",keyId="key-1",keyValidUntil=DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds(),
                 publicKeyFile=keyFile,receiverCaFile=caFile,databaseFile=database,databaseRole="gate",applicationRole="app",
                 introspectionUrl="https://issuer.example/introspect",introspectionClientId="crm-gate",introspectionSecretFile=introspection,
-                vaultUrl="https://vault.example/",vaultMount="fixture",vaultTokenFile=vaultToken,privateNetworks=new[] { "10.0.0.0/8" }
+                vaultUrl="https://vault.example/",vaultMount="fixture",vaultTokenFile=vaultToken,recoveryEpoch=Guid.NewGuid().ToString("D"),recoveryVersion=1,privateNetworks=new[] { "10.0.0.0/8" }
             }));
             using (var profile=IntegrationGateProfile.Load(profilePath))
             {
@@ -47,6 +47,13 @@ public sealed class IntegrationGateProfileTests
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
             File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=VerifyFull");
             var original=File.ReadAllText(profilePath); var invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!;
+            invalid["recoveryVersion"]=0; File.WriteAllText(profilePath,invalid.ToJsonString());
+            Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath)); File.WriteAllText(profilePath,original);
+            invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!; invalid["recoveryEpoch"]="invalid"; File.WriteAllText(profilePath,invalid.ToJsonString());
+            Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath)); File.WriteAllText(profilePath,original);
+            var missingBarrier=System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject(); missingBarrier.Remove("recoveryEpoch"); File.WriteAllText(profilePath,missingBarrier.ToJsonString());
+            Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath)); File.WriteAllText(profilePath,original);
+            invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!;
             var live=System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
             live.Remove("keyId"); live.Remove("keyValidUntil"); live.Remove("publicKeyFile"); live["jwksUrl"]="https://issuer.example/jwks";
             File.WriteAllText(profilePath,live.ToJsonString());
