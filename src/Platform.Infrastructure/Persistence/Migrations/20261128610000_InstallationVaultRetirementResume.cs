@@ -28,6 +28,7 @@ public sealed class InstallationVaultRetirementResume : Migration
         REVOKE ALL ON FUNCTION platform.begin_installation_vault_retirement(uuid,uuid,uuid,text,text) FROM PUBLIC;
         """);
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $b$ BEGIN IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'vault retirement resume downgrade requires read committed'; END IF; END $b$;
         LOCK TABLE platform.installation_credential_intents IN ACCESS EXCLUSIVE MODE;
         DO $b$ DECLARE definition text; updated text; tenant record; BEGIN
           FOR tenant IN SELECT id FROM platform.tenants LOOP

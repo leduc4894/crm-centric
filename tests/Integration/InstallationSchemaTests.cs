@@ -46,6 +46,22 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     [Theory]
     [InlineData(IsolationLevel.RepeatableRead)]
     [InlineData(IsolationLevel.Serializable)]
+    public async Task Vault_retirement_resume_downgrade_requires_read_committed(IsolationLevel level)
+    {
+        await using var connection=new NpgsqlConnection(db.MigrationConnectionString);
+        await connection.OpenAsync();
+        await using var transaction=await connection.BeginTransactionAsync(level);
+        var sql=context.GetService<IMigrator>().GenerateScript("20261128610000_InstallationVaultRetirementResume",
+            "20261128600000_IntegrationReceiverTrust",MigrationsSqlGenerationOptions.NoTransactions);
+        await using var command=new NpgsqlCommand(sql,connection,transaction);
+        var error=await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("read committed",error.MessageText,StringComparison.OrdinalIgnoreCase);
+        await transaction.RollbackAsync();
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.RepeatableRead)]
+    [InlineData(IsolationLevel.Serializable)]
     public async Task Audit_downgrade_rejects_stale_snapshot_and_preserves_concurrent_acceptance(IsolationLevel level)
     {
         await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString);
