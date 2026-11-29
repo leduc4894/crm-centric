@@ -592,7 +592,11 @@ print(r.stdout.strip())
         var target=$"https://schemas.example.net:{port}/a%2Fb.json?x=1&x=2";
         var origin=$"https://schemas.example.net:{port}";
         var document=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json")))!;
-        document["actions"]![0]!["inputSchema"]!["uri"]=target;
+        foreach (var schema in new[] { document["events"]![0]!["schema"]!, document["actions"]![0]!["inputSchema"]!, document["actions"]![0]!["outputSchema"]!, document["panels"]![0]!["outputSchema"]! })
+        {
+            schema["uri"]=target;
+            schema["sha256"]=Convert.ToHexStringLower(SHA256.HashData("{}"u8.ToArray()));
+        }
         var body=Encoding.UTF8.GetBytes(document.ToJsonString());
         using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
         var rawKey=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
@@ -625,6 +629,13 @@ print(r.stdout.strip())
         Assert.Equal("{}",Encoding.UTF8.GetString(response.Bytes.AsSpan()));
         Assert.Equal("/a%2Fb.json?x=1&x=2",rawTarget);
         Assert.True(observedCommitted);
+        var loaded=await InstallationSchemaProcessor.LoadAsync(admin,capability,client,tenant,work,token,Guid.NewGuid(),default);
+        Assert.Single(loaded.Schemas);
+        Assert.Equal("{}",Encoding.UTF8.GetString(loaded.Schemas[0].Bytes.AsSpan()));
+        responseBody="{ }"u8.ToArray();
+        var badHash=await Assert.ThrowsAsync<ManifestValidationException>(() => InstallationSchemaProcessor.LoadAsync(admin,capability,client,tenant,work,token,Guid.NewGuid(),default));
+        Assert.Equal(ManifestFailure.SchemaHash,badHash.Reason);
+        responseBody="{}"u8.ToArray();
         status=302;
         using (var redirect=await capability.IssueAsync(tenant,work,token,target,Guid.NewGuid(),default))
         {
