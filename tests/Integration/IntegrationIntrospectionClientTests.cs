@@ -132,15 +132,29 @@ public sealed class IntegrationIntrospectionClientTests
                 }
                 await using var vault=new VaultFixture(); await vault.StartAsync();
                 using var replayStore=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+                var certificateEvidence=new IntegrationReceiverCertificateEvidence(new string('a',64),DateTimeOffset.UtcNow.AddMinutes(1));
+                var snapshot=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+                    receivers=new[] { new { id=receiver,certificateSha256=certificateEvidence.CertificateSha256,status="active" } },
+                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=Array.Empty<string>(),status="active" } }
+                });
+                Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(db,snapshot,0,Guid.NewGuid(),default));
+                var revokedSnapshot=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+                    receivers=new[] { new { id=receiver,certificateSha256=certificateEvidence.CertificateSha256,status="revoked" } },
+                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=Array.Empty<string>(),status="active" } }
+                });
+                await using var concurrent=new NpgsqlConnection(networkFixture.MigrationConnectionString); await concurrent.OpenAsync();
                 var reserved=await replayStore.ReserveAuthorizationCheckWithTimeAsync(receiver,input.CheckId,default); Assert.NotNull(reserved);
                 using var live=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default); Assert.NotNull(live);
-                var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],DateTimeOffset.UtcNow.AddMinutes(1));
+                var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],certificateEvidence.ExpiresAt);
                 await using (var tx=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await using var durability=new NpgsqlCommand("SELECT current_setting('fsync')='on' AND current_setting('full_page_writes')='on'",db,tx);
                     Assert.Equal(true,await durability.ExecuteScalarAsync());
-                    var reservation=await IntegrationAuthorizationReservation.ReserveWithIntrospectionAsync(db,tx,binding,input,verified,reserved,live,Guid.NewGuid(),default);
-                    Assert.NotNull(reservation); await tx.CommitAsync();
+                    var reservation=await IntegrationAuthorizationReservation.ReserveWithCurrentReceiverAsync(db,tx,binding,certificateEvidence,input,verified,reserved,live,Guid.NewGuid(),default);
+                    Assert.NotNull(reservation);
+                    var revoke=IntegrationReceiverTrustStore.ReplaceAsync(concurrent,revokedSnapshot,1,Guid.NewGuid(),default);
+                    Assert.NotSame(revoke,await Task.WhenAny(revoke,Task.Delay(150)));
+                    await tx.CommitAsync(); Assert.Equal(2L,await revoke.WaitAsync(TimeSpan.FromSeconds(5)));
                     Assert.True(live.IsFreshForCommit); Assert.True(reserved.IsFreshForCommit(DateTimeOffset.UtcNow));
                 }
                 var staleInput=input with { CheckId=Guid.NewGuid() };
@@ -148,7 +162,7 @@ public sealed class IntegrationIntrospectionClientTests
                 using var staleLive=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,staleInput,verified,receiver,1,clientId,secret,Guid.NewGuid(),default); Assert.NotNull(staleLive);
                 await using (var tx=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
-                    Assert.Null(await IntegrationAuthorizationReservation.ReserveWithIntrospectionAsync(db,tx,binding with { Revision=2 },staleInput,verified,staleReservation,staleLive,Guid.NewGuid(),default));
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveWithCurrentReceiverAsync(db,tx,binding with { Revision=2 },certificateEvidence,staleInput,verified,staleReservation,staleLive,Guid.NewGuid(),default));
                     await tx.RollbackAsync();
                 }
             }

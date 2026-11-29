@@ -15,6 +15,23 @@ internal sealed record IntegrationAuthorizationReservationTimes(DateTimeOffset R
 // short-lived evidence before responding. No network is performed here.
 internal static class IntegrationAuthorizationReservation
 {
+    // Take the tenant/installation/approval locks before calling this: trust
+    // revision is read under a shared lock held through the caller's commit.
+    // Peer must have been verified from the actual mTLS connection.
+    internal static async Task<IntegrationAuthorizationReservationTimes?> ReserveWithCurrentReceiverAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
+        ResolvedIntegrationReceiver candidate,IntegrationReceiverCertificateEvidence peer,AuthorizationGateInput input,VerifiedIntegrationActionToken token,
+        VaultReplayTimeEvidence replay,IntegrationIntrospectionEvidence introspection,Guid correlation,CancellationToken ct)
+    {
+        if (candidate is null || peer is null || token is null) return null;
+        var current=await IntegrationReceiverTrustStore.ReadLockedAsync(connection,transaction,ct);
+        if (current is null) return null;
+        var resolved=IntegrationReceiverMapping.Resolve(current,peer,token.Issuer,token.ClientId,token.Audience);
+        if (resolved is null || resolved.Revision!=candidate.Revision || resolved.ReceiverId!=candidate.ReceiverId || resolved.TenantId!=candidate.TenantId ||
+            resolved.InstallationId!=candidate.InstallationId || resolved.GenerationId!=candidate.GenerationId || resolved.CertificateExpiresAt!=candidate.CertificateExpiresAt ||
+            !resolved.Scopes.SequenceEqual(candidate.Scopes,StringComparer.Ordinal)) return null;
+        return await ReserveWithIntrospectionAsync(connection,transaction,resolved,input,token,replay,introspection,correlation,ct);
+    }
+
     // The caller must still hold and recheck current tenant, installation,
     // approved action and receiver policy locks before invoking this method.
     internal static async Task<IntegrationAuthorizationReservationTimes?> ReserveWithIntrospectionAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
