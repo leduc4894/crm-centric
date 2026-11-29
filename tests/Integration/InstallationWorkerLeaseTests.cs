@@ -230,6 +230,32 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Schema_worker_heartbeat_renews_or_rejects_before_processing(bool uninstall)
+    {
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1", tenant);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = workerRole, Password = workerPassword, Pooling = false }.ConnectionString;
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var worker = await source.OpenConnectionAsync();
+        var token = Assert.IsType<long>(await Exec(worker, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", tenant));
+        if (uninstall) await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1", tenant);
+        var called = false;
+        async Task Work(CancellationToken ct) { called = true; await Task.Delay(150,ct); }
+        if (uninstall)
+        {
+            var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationLeaseHeartbeat.RunAsync(source,tenant,work,token,Guid.NewGuid(),TimeSpan.FromMilliseconds(50),Work,default,schemaWork:true));
+            Assert.Equal("INSTALL_LEASE_LOST", error.Reason);
+            Assert.False(called);
+        }
+        else
+        {
+            await InstallationLeaseHeartbeat.RunAsync(source,tenant,work,token,Guid.NewGuid(),TimeSpan.FromMilliseconds(50),Work,default,schemaWork:true);
+            Assert.True(called);
+        }
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Worker_heartbeat_renews_live_lease_and_cancels_when_uninstalled(bool uninstall)
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);

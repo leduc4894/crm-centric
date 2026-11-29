@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Integration;
 internal static class InstallationLeaseHeartbeat
 {
     internal static async Task RunAsync(NpgsqlDataSource source, Guid tenant, Guid work, long token, Guid correlation,
-        TimeSpan interval, Func<CancellationToken, Task> process, CancellationToken ct, TimeSpan? heartbeatTimeout = null)
+        TimeSpan interval, Func<CancellationToken, Task> process, CancellationToken ct, TimeSpan? heartbeatTimeout = null, bool schemaWork = false)
     {
         if (interval <= TimeSpan.Zero || interval > TimeSpan.FromSeconds(20)) throw new ArgumentOutOfRangeException(nameof(interval));
         var timeout = heartbeatTimeout ?? TimeSpan.FromSeconds(10);
@@ -21,7 +21,8 @@ internal static class InstallationLeaseHeartbeat
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
                 deadline.CancelAfter(timeout);
                 await using var connection = await source.OpenConnectionAsync(deadline.Token);
-                await using var command = new NpgsqlCommand("SELECT platform.heartbeat_installation_work(@tenant,@work,@token)", connection);
+                var sql = schemaWork ? "SELECT platform.heartbeat_installation_schema_work(@tenant,@work,@token)" : "SELECT platform.heartbeat_installation_work(@tenant,@work,@token)";
+                await using var command = new NpgsqlCommand(sql, connection);
                 command.Parameters.AddWithValue("tenant", tenant); command.Parameters.AddWithValue("work", work); command.Parameters.AddWithValue("token", token);
                 if (await command.ExecuteScalarAsync(deadline.Token) is not true)
                     throw new BootstrapProcessingException("INSTALL_LEASE_LOST", correlation, new InvalidOperationException("lease unavailable"));
