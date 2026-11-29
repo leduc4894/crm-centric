@@ -42,7 +42,9 @@ internal sealed class KeycloakClientDisable : IDisposable
             throw new ArgumentException("INSTALL_ISSUER_CONFIGURATION_INVALID");
         var policy=new FetchPolicy(origin,operatorPrivateNetworks:privateNetworks); policy.Validate(origin);
         var chainPolicy=new X509ChainPolicy {
-            DisableCertificateDownloads=true,RevocationMode=fixtureRoot is null ? X509RevocationMode.Online : X509RevocationMode.NoCheck,
+            // Do not let certificate-provided CRL URLs bypass the pinned egress
+            // policy. Production requires locally cached, current revocation data.
+            DisableCertificateDownloads=true,RevocationMode=fixtureRoot is null ? X509RevocationMode.Offline : X509RevocationMode.NoCheck,
             VerificationFlags=X509VerificationFlags.NoFlag,ApplicationPolicy={new Oid("1.3.6.1.5.5.7.3.1")}
         };
         if (fixtureRoot is not null) { chainPolicy.TrustMode=X509ChainTrustMode.CustomRootTrust; chainPolicy.CustomTrustStore.Add(fixtureRoot); }
