@@ -72,6 +72,14 @@ class Wave3PolicyReviewTests(unittest.TestCase):
                          'tests/Contract/tools/consumer.py','tests/Contract/fixtures/vector.json','tests/ClientConsumers/run.sh'):
                 p=root/name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(name)
             digest=compatibility.wave3_consumer_digest(root)
+            build=root/'tests/Contract/fixtures/sdk/obj/project.assets.json'
+            build.parent.mkdir(parents=True); build.write_text('local build output')
+            self.assertEqual(digest, compatibility.wave3_consumer_digest(root))
+            build.write_text('different local build output')
+            self.assertEqual(digest, compatibility.wave3_consumer_digest(root))
+            build.unlink(); build.symlink_to(root/'tests/ClientConsumers/run.sh')
+            with self.assertRaises(ValueError): compatibility.wave3_consumer_digest(root)
+            build.unlink()
             path=root/'tests/Contract/tools/consumer.py'; path.write_text('changed')
             self.assertNotEqual(digest, compatibility.wave3_consumer_digest(root))
             path.unlink(); path.symlink_to(root/'tests/ClientConsumers/run.sh')

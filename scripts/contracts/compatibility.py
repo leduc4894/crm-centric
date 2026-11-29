@@ -760,7 +760,7 @@ WAVE3_SDK_DIFF_HASHES = {
     'typescript/operations/index.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
     'typescript/operations/schema.d.ts': '9e5ad54229741f1db5bda1dfdd819142686c52f2935bd813ade0f8ce14b5e25f',
 }
-WAVE3_CONSUMER_DIGEST = '3ebdcfa06e1a31721d8a72e7fc31459fb1d4395d9a50965d7f3eedc273e8538a'
+WAVE3_CONSUMER_DIGEST = '28feeece33edb3974a947a93529b10e7ab08f686de67c32cbcbcea117200fa08'
 
 
 def wave3_consumer_digest(root):
@@ -774,6 +774,9 @@ def wave3_consumer_digest(root):
                 continue
             if entry.is_symlink():
                 raise ValueError('consumer symlink')
+            parts = entry.relative_to(root).parts
+            if parts[:4] == ('tests', 'Contract', 'fixtures', 'sdk') and parts[4:5] in (('bin',), ('obj',)):
+                continue
             if entry.is_file(): files.append(entry)
     manifest = {}
     for path in files:
