@@ -93,6 +93,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_schema_summary(uuid,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_schema_summary(uuid,uuid) FROM PUBLIC");
         await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_manifest_summary(uuid,uuid) TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_manifest_summary(uuid,uuid) FROM PUBLIC");
@@ -130,6 +133,26 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, fetching.StatusCode);
         using var fetchingJson = JsonDocument.Parse(await fetching.Content.ReadAsStringAsync());
         Assert.False(fetchingJson.RootElement.TryGetProperty("schemas", out _));
+        await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3 WHERE id=$1",id);
+        using var missingSchemas=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable,missingSchemas.StatusCode);
+        await Execute("INSERT INTO platform.installation_schema_snapshots(tenant_id,installation_id,ordinal,uri,version,sha256,bytes) VALUES($1,$2,0,'https://schemas.test/input.json','1',encode(sha256(convert_to('{}','UTF8')),'hex'),convert_to('{}','UTF8'))",tenant,id);
+        await Execute("UPDATE platform.installation_manifest_snapshots SET schemas_verified=true WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        using var approval=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.OK,approval.StatusCode);
+        Assert.Equal("\"v3\"",approval.Headers.ETag?.ToString());
+        var approvalBody=await approval.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("raw-private-fixture",approvalBody);
+        using var approvalJson=JsonDocument.Parse(approvalBody);
+        Assert.Equal("pending_approval",approvalJson.RootElement.GetProperty("phase").GetString());
+        Assert.Equal("https://schemas.test/input.json",approvalJson.RootElement.GetProperty("schemas")[0].GetProperty("uri").GetString());
+        using var approvalCross=await Get(id,other,"other");
+        Assert.Equal(HttpStatusCode.NotFound,approvalCross.StatusCode);
+        await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        using var empty=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.OK,empty.StatusCode);
+        using var emptyJson=JsonDocument.Parse(await empty.Content.ReadAsStringAsync());
+        Assert.Equal(0,emptyJson.RootElement.GetProperty("schemas").GetArrayLength());
         await Execute("UPDATE platform.installations SET phase='uninstalled' WHERE id=$1", id);
         using var tombstone = await Get(id, tenant);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, tombstone.StatusCode);

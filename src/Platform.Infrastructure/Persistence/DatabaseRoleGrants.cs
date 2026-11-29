@@ -57,7 +57,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
-            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid) TO {role};
             GRANT EXECUTE ON FUNCTION platform.register_manifest(bytea,text,bigint,text[],text[],text[],bytea[],text,text,text[],bytea[]) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
             GRANT SELECT, INSERT, UPDATE ON crm.contacts TO {role};
@@ -130,7 +130,8 @@ public static class DatabaseRoleGrants
                 SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_egress_consents')
                   AND c.relrowsecurity AND c.relforcerowsecurity))
             ) AND (
-              NOT @require_contact_schema OR to_regprocedure('platform.get_installation_manifest_summary(uuid,uuid)') IS NOT NULL
+              NOT @require_contact_schema OR (to_regprocedure('platform.get_installation_manifest_summary(uuid,uuid)') IS NOT NULL
+                AND to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL)
             ) AND (
               to_regclass('platform.installations') IS NULL OR
               (to_regprocedure('platform.accept_installation(uuid,text,text,uuid,text,uuid)') IS NOT NULL
@@ -158,7 +159,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('bind_installation_egress_consent','get_installation_schema_correlation','store_installation_schemas','consume_installation_schema_permit','issue_installation_schema_permit','expire_installation_schema_work','fail_installation_schema_work','heartbeat_installation_schema_work','claim_installation_schema_work','get_installation_schema_candidate','get_installation_work_source','get_installation_manifest_summary','lock_installation_actor','store_installation_signed_manifest','store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('bind_installation_egress_consent','get_installation_schema_correlation','store_installation_schemas','consume_installation_schema_permit','issue_installation_schema_permit','expire_installation_schema_work','fail_installation_schema_work','heartbeat_installation_schema_work','claim_installation_schema_work','get_installation_schema_candidate','get_installation_work_source','get_installation_schema_summary','get_installation_manifest_summary','lock_installation_actor','store_installation_signed_manifest','store_installation_manifest','lock_installation_trust','replace_installation_trust','claim_installation_work','heartbeat_installation_work','fail_installation_work','expire_installation_work','list_installation_work_tenants','audit_installation_acceptance','accept_installation','register_manifest','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (

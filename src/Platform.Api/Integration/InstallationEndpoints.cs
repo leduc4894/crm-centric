@@ -43,9 +43,10 @@ public static class InstallationEndpoints
         {
             await using var command = new NpgsqlCommand("""
                 SELECT i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
-                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text
                 FROM platform.installations i
                 LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,@id) s ON true
+                LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,@id) t ON true
                 WHERE i.tenant_id=@tenant AND i.id=@id
                 """, connection, transaction);
             command.Parameters.AddWithValue("tenant", tenant);
@@ -55,6 +56,19 @@ public static class InstallationEndpoints
             { await Error(context, 404, "NOT_FOUND"); return; }
             var phase = reader.GetString(0);
             var revision = reader.GetInt64(1);
+            if (phase == "pending_approval" && !reader.IsDBNull(5) && !reader.IsDBNull(11))
+            {
+                var moduleId=reader.GetString(5);
+                var version=reader.GetString(6);
+                var manifestHash=reader.GetString(7);
+                var requestedScopes=reader.GetFieldValue<string[]>(8);
+                var requestedOrigins=reader.GetFieldValue<string[]>(9);
+                var requestedSchemaOrigins=reader.GetFieldValue<string[]>(10);
+                var schemas=JsonSerializer.Deserialize<JsonElement>(reader.GetString(11));
+                context.Response.Headers.ETag=$"\"v{revision}\"";
+                await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemas,lastHealthAt=(string?)null },context.RequestAborted);
+                return;
+            }
             if (phase is "awaiting_egress_consent" or "fetching_schemas" && !reader.IsDBNull(5))
             {
                 var moduleId = reader.GetString(5);
