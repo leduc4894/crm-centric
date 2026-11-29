@@ -30,6 +30,31 @@ public static class DatabaseRoleGrants
         "platform.peek_installation_approval_request(uuid)", "platform.finish_installation_approval_request(uuid,uuid,text)",
         "platform.lock_installation_approval_proof(uuid,uuid,text,text)", "platform.store_installation_approval(uuid,uuid,text,text,bigint,text,text[],text[],text[],uuid,bigint)"
     ];
+    private static readonly string[] GateFunctions =
+    [
+        "platform.get_installation_action_actor(uuid,uuid,uuid)",
+        "platform.lock_installation_action_proof(uuid,uuid,text,text)",
+        "platform.get_installation_action_approval(uuid,uuid,text,text,uuid)",
+        "platform.gate_lock_installation_trust()", "platform.lock_integration_receiver_trust()",
+        "platform.reserve_integration_authorization_check_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,timestamptz,uuid)"
+    ];
+
+    // Narrow DB capability only; the caller must independently prove runtime,
+    // credentials, issuer, receiver and TLS configuration before enabling a gate.
+    internal static async Task ApplyIntegrationGateRuntimeAsync(NpgsqlConnection connection,string gateRole,string applicationRole,CancellationToken cancellationToken)
+    {
+        await using var transaction=await connection.BeginTransactionAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,gateRole,applicationRole,false,false,GateFunctions,cancellationToken);
+        var role=new NpgsqlCommandBuilder().QuoteIdentifier(gateRole);
+        await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",GateFunctions)} TO {role}",connection,transaction);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,gateRole,applicationRole,true,false,GateFunctions,cancellationToken);
+        try { await transaction.CommitAsync(cancellationToken); }
+        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",Guid.NewGuid(),error); }
+    }
+
+    internal static Task ValidateIntegrationGateRuntimeSelfAsync(NpgsqlConnection connection,string gateRole,string applicationRole,CancellationToken cancellationToken) =>
+        ValidateInstallationWorkerCoreAsync(connection,null,gateRole,applicationRole,true,true,GateFunctions,cancellationToken);
     public static async Task ApplyInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -119,7 +144,7 @@ public static class DatabaseRoleGrants
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
-        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions));
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions));
         command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");

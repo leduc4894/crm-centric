@@ -3127,21 +3127,29 @@ print(r.stdout.strip())
                                         bindings=new[] { new { issuer=gateIssuer,clientId=gateClient,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { gateScope },status="active" } }
                                     });
                                     Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,0,Guid.NewGuid(),default));
+                                    var gateRole="gate_"+Guid.NewGuid().ToString("N"); var gatePassword=Guid.NewGuid().ToString("N");
+                                    await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(gateRole)} LOGIN PASSWORD '{gatePassword}' NOSUPERUSER NOBYPASSRLS");
+                                    await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(gateRole)}");
+                                    await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length_on_error='0'");
+                                    await DatabaseRoleGrants.ApplyIntegrationGateRuntimeAsync(owner,gateRole,db.ApplicationRole,default);
+                                    var gateConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=gateRole,Password=gatePassword,Pooling=false };
+                                    await using var gateDb=new NpgsqlConnection(gateConnection.ConnectionString); await gateDb.OpenAsync();
+                                    await DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(gateDb,gateRole,db.ApplicationRole,default);
                                     var replay=await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,gateCheck,default); Assert.NotNull(replay);
                                     using var liveClient=new IntegrationIntrospectionClient(new Uri(origin+"/introspect"),[origin],[System.Net.IPNetwork.Parse(address+"/32")],Dns.GetHostAddressesAsync,certificate);
                                     using var liveGate=await IntegrationIntrospectionEvidence.ObtainAsync(liveClient,gateInput,verified,receiver,1,"introspection-fixture","secret-fixture"u8.ToArray(),Guid.NewGuid(),default); Assert.NotNull(liveGate);
                                     var mapped=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[gateScope],peer.ExpiresAt);
-                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    await using (var transaction=await gateDb.BeginTransactionAsync())
                                     {
-                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped,peer,gateInput with { ActionId="demo.other.v1" },verified,replay,liveGate,Guid.NewGuid(),default));
-                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped with { GenerationId=Guid.NewGuid() },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
+                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(gateDb,transaction,mapped,peer,gateInput with { ActionId="demo.other.v1" },verified,replay,liveGate,Guid.NewGuid(),default));
+                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(gateDb,transaction,mapped with { GenerationId=Guid.NewGuid() },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
                                         await transaction.RollbackAsync();
                                     }
-                                    var gateResult=await IntegrationAuthorizationDecision.CommitAsync(admin,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
+                                    var gateResult=await IntegrationAuthorizationDecision.CommitAsync(gateDb,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
                                     Assert.NotNull(gateResult); Assert.True(gateResult.ExpiresAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                                     Assert.True(gateResult.ExpiresAt<=verified.ExpiresAt.ToUnixTimeSeconds());
                                     Assert.True(liveGate.IsFreshForCommit); Assert.True(replay.IsFreshForCommit(DateTimeOffset.UtcNow));
-                                    var uncertainOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                    var uncertainOptions=new NpgsqlConnectionStringBuilder(gateConnection.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
                                     await using (var gateProxy=await PostgresCommitDropProxy.StartAsync(uncertainOptions.Host,uncertainOptions.Port))
                                     {
                                         uncertainOptions.Host="127.0.0.1"; uncertainOptions.Port=gateProxy.Port;

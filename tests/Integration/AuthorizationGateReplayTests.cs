@@ -63,6 +63,25 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Gate_role_has_only_narrow_capabilities_and_rejects_table_privilege_drift()
+    {
+        var role="gate_"+Guid.NewGuid().ToString("N"); var password=Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString); await admin.OpenAsync();
+        await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
+        var provision=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--integration-gate-role",role]);
+        Assert.Equal(0,provision.ExitCode);
+        var options=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=false };
+        await using var gate=new NpgsqlConnection(options.ConnectionString); await gate.OpenAsync();
+        await DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(gate,role,db.ApplicationRole,default);
+        var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(gate,"SELECT count(*) FROM platform.installations"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        Assert.Null(await Exec(gate,"SELECT * FROM platform.get_installation_action_actor($1,$2,$3)",tenant,installation,generation));
+        await Exec(owner,$"GRANT SELECT ON platform.installations TO {PostgresFixture.Quote(role)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(gate,role,db.ApplicationRole,default));
+    }
+
+    [Fact]
     public async Task Vault_and_postgres_reservations_bind_the_same_request_and_fail_closed()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();
