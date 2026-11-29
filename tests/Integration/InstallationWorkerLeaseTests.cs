@@ -90,6 +90,24 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() => Exec(app, "SELECT * FROM platform.claim_installation_schema_work($1)", tenant))).SqlState);
     }
     [Fact]
+    public async Task Schema_work_heartbeat_requires_current_live_lease()
+    {
+        var installation = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = Assert.IsType<long>(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", tenant));
+        async Task<object?> Beat(Guid selected, long value) => await Exec(admin, "SELECT platform.heartbeat_installation_schema_work($1,$2,$3)", selected, work, value);
+        Assert.Equal(false, await Beat(other,token));
+        Assert.Equal(false, await Beat(tenant,token+1));
+        Assert.Equal(true, await Beat(tenant,token));
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        Assert.Equal(false, await Beat(tenant,token));
+        token = Assert.IsType<long>(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", tenant));
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        Assert.Equal(false, await Beat(tenant,token));
+    }
+    [Fact]
     public async Task Bounded_worker_scan_advances_wraps_and_claims_work_once()
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
