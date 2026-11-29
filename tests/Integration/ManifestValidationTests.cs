@@ -24,6 +24,19 @@ public class ManifestValidationTests
         return ManifestValidator.Validate(bytes, Proof(bytes, prefix));
     }
 
+    [Fact]
+    public void Schema_target_selection_requires_exact_signed_path_and_query()
+    {
+        var demo = Demo();
+        const string target = "https://schemas.example.net/a%2Fb.json?x=1&x=2";
+        demo["actions"]![0]!["inputSchema"]!["uri"] = target;
+        var candidate = Validate(demo);
+        Assert.Equal(target, InstallationSchemaTarget.Select(candidate,target).OriginalString);
+        Assert.Throws<InvalidOperationException>(() => InstallationSchemaTarget.Select(candidate,"https://schemas.example.net/a%2Fb.json?x=2&x=1"));
+        Assert.Throws<InvalidOperationException>(() => InstallationSchemaTarget.Select(candidate,"https://schemas.example.net/a%2fb.json?x=1&x=2"));
+        Assert.Throws<InvalidOperationException>(() => InstallationSchemaTarget.Select(candidate,"https://schemas.example.net/a%2Fb.json?x=1&x=2#fragment"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
