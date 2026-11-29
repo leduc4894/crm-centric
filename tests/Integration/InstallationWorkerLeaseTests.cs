@@ -2601,7 +2601,7 @@ print(r.stdout.strip())
         finally { File.Delete(link); File.Delete(path); }
     }
 
-    private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole,string? connectionFile=null)
+    private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole,string? connectionFile=null,string? certificateFile=null)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
@@ -2615,8 +2615,82 @@ print(r.stdout.strip())
         start.ArgumentList.Add(Path.Combine(root.FullName,"src/Platform.InstallationWorker/bin",configuration,"net10.0/Platform.InstallationWorker.dll"));
         start.Environment["ConnectionStrings__InstallationWorker"]=connection;
         if (connectionFile is not null) start.Environment["InstallationWorker__ConnectionFile"]=connectionFile;
+        if (certificateFile is not null) start.Environment["SSL_CERT_FILE"]=certificateFile;
         start.Environment["Database__ApplicationRole"]=applicationRole;
         return System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("worker test process unavailable");
+    }
+
+    [Fact]
+    public async Task Operator_configured_worker_fetches_signed_manifest_over_real_https()
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");
+        var body=await File.ReadAllBytesAsync(Path.Combine(fixture,"manifest.json"));
+        var signature=await File.ReadAllBytesAsync(Path.Combine(fixture,"manifest.json.sig.json"));
+        var key=PublicKey.Import(SignatureAlgorithm.Ed25519,await File.ReadAllBytesAsync(Path.Combine(fixture,"public.pem")),KeyBlobFormat.PkixPublicKeyText).Export(KeyBlobFormat.RawPublicKey);
+        var ranges=new[] { "10.0.0.0/8","172.16.0.0/12","192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse).ToArray();
+        var address=NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus==OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .First(a => a.AddressFamily==AddressFamily.InterNetwork && ranges.Any(range => range.Contains(a)));
+        using var tlsKey=RSA.Create(2048);
+        var request=new CertificateRequest("CN=fixture-worker",tlsKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var names=new SubjectAlternativeNameBuilder(); names.AddIpAddress(address); request.CertificateExtensions.Add(names.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyCertSign,true));
+        using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
+        var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
+        await using var server=builder.Build();
+        var requests=new ConcurrentQueue<string>();
+        server.Run(async http => { requests.Enqueue(http.Request.Path.Value!); await http.Response.Body.WriteAsync(http.Request.Path.Value!.EndsWith(".sig.json",StringComparison.Ordinal) ? signature : body); });
+        await server.StartAsync();
+        var origin=new Uri(server.Urls.Single()).GetLeftPart(UriPartial.Authority);
+        var trust=new { publishers=new[] { new { moduleId="com.example.demo",keyId="fixture-publisher-1",publicKey=Convert.ToBase64String(key),status="active",allowedOrigins=new[] { "https://demo.example.net",origin } } }, namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } };
+        var directory=Path.Combine(Path.GetTempPath(),"crm-worker-https-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+        var policy=Path.Combine(directory,"policy.json"); var ca=Path.Combine(directory,"ca.pem"); var connectionFile=Path.Combine(directory,"worker");
+        try
+        {
+            await File.WriteAllTextAsync(policy,JsonSerializer.Serialize(new { trust,allowedOrigins=new[] { origin },privateNetworks=new[] { address+"/32" },expectedTrustRevision=0,expectedEgressRevision=0 }));
+            await File.WriteAllTextAsync(ca,certificate.ExportCertificatePem());
+            var workerConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+            await using (var file=new FileStream(connectionFile,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite }))
+            await using (var writer=new StreamWriter(file)) await writer.WriteAsync(workerConnection);
+            await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+            await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+            await Exec(owner,"UPDATE platform.installations SET manifest_url=$2 WHERE tenant_id=$1",tenant,origin+"/manifest.json");
+            var grant=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-worker-role",workerRole]);
+            Assert.Equal(0,grant.ExitCode);
+            var update=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-policy",policy]);
+            Assert.Equal(0,update.ExitCode);
+            await using (var check=new NpgsqlConnection(workerConnection))
+            {
+                await check.OpenAsync();
+                Assert.Equal(true,await Exec(check,"SELECT platform.bootstrap_sensitive_logging_safe() AND current_setting('fsync')='on' AND current_setting('full_page_writes')='on'"));
+            }
+            using var process=StartWorkerProcess("",db.ApplicationRole,connectionFile,ca);
+            var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            try
+            {
+                long snapshots=0;
+                while (!process.HasExited && !timeout.IsCancellationRequested)
+                {
+                    snapshots=(long)(await Exec(owner,"SELECT count(*) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant))!;
+                    if (snapshots==1) break;
+                    await Task.Delay(100,timeout.Token);
+                }
+                Assert.Equal(1L,snapshots);
+                Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)),await Exec(owner,"SELECT manifest_hash FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant));
+                Assert.Equal(new[] { "/manifest.json","/manifest.json.sig.json" },requests.ToArray());
+            }
+            finally
+            {
+                if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); }
+                Assert.DoesNotContain(workerPassword,await stdout); Assert.DoesNotContain(workerPassword,await stderr);
+            }
+        }
+        finally { await server.StopAsync(); Directory.Delete(directory,true); }
     }
 
     [Fact]
