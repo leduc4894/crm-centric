@@ -20,8 +20,10 @@ public sealed class InstallationWorkerOutageTests
         { Assert.Null(error); Messages.Enqueue(formatter(state,error)); }
     }
 
-    [Fact]
-    public async Task Runtime_rechecks_and_resumes_after_real_postgres_outage()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Runtime_rechecks_and_resumes_after_real_postgres_outage(bool pooled)
     {
         await using var db=new PostgresFixture(stableHostPort:true,durableCommits:true);
         await db.InitializeAsync();
@@ -52,7 +54,7 @@ public sealed class InstallationWorkerOutageTests
                 platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(role)}
                 """);
         }
-        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=false,Timeout=2 }.ConnectionString;
+        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=pooled,MinPoolSize=0,MaxPoolSize=3,Timeout=2 }.ConnectionString;
         var log=new SafeLog();
         await using var runtime=new InstallationWorkerRuntime(connection,db.ApplicationRole,log);
         using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(75));
