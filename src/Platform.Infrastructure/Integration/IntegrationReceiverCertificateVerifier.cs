@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Platform.Infrastructure.Integration;
 
-// Chain validation alone is not proof of a TLS handshake or current CA revocation.
+// Chain validation alone is not proof of a TLS handshake or an operator trust fence.
 internal sealed record IntegrationReceiverCertificateEvidence(string CertificateSha256, DateTimeOffset ExpiresAt)
 {
     public override string ToString() => nameof(IntegrationReceiverCertificateEvidence);
@@ -13,7 +13,17 @@ internal sealed record IntegrationReceiverCertificateEvidence(string Certificate
 internal static class IntegrationReceiverCertificateVerifier
 {
     internal static IntegrationReceiverCertificateEvidence? VerifyChain(
-        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now)
+        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now) =>
+        Verify(certificate,trustedRoots,now,X509RevocationMode.Offline);
+
+    // Deliberately restricted to synthetic tests that have no CRL. Never use
+    // this path as receiver authentication or production revocation evidence.
+    internal static IntegrationReceiverCertificateEvidence? VerifyFixtureChain(
+        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now) =>
+        Verify(certificate,trustedRoots,now,X509RevocationMode.NoCheck);
+
+    private static IntegrationReceiverCertificateEvidence? Verify(
+        X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> trustedRoots, DateTimeOffset now,X509RevocationMode revocation)
     {
         if (certificate is null || trustedRoots is null || trustedRoots.Count is < 1 or > 32)
             return null;
@@ -31,7 +41,7 @@ internal static class IntegrationReceiverCertificateVerifier
             chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
             foreach (var root in trustedRoots) chain.ChainPolicy.CustomTrustStore.Add(root);
             chain.ChainPolicy.DisableCertificateDownloads = true;
-            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.RevocationMode = revocation;
             chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
             chain.ChainPolicy.VerificationTime = now.UtcDateTime;
             chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
