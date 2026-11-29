@@ -9,10 +9,13 @@ using System.Data;
 using NSec.Cryptography;
 using Integration.Fixtures;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Platform.Api.Identity;
 using Platform.Api.Integration;
@@ -550,6 +553,26 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         await using var vault=new VaultFixture(); await vault.StartAsync();
         using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var upstream=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=vault.Endpoint };
+        var proxyBuilder=WebApplication.CreateBuilder(); proxyBuilder.Logging.ClearProviders();
+        proxyBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback,0));
+        await using var proxy=proxyBuilder.Build(); var dropped=0;
+        proxy.Run(async context => {
+            using var request=new HttpRequestMessage(new HttpMethod(context.Request.Method),context.Request.Path+context.Request.QueryString);
+            request.Headers.TryAddWithoutValidation("X-Vault-Token",context.Request.Headers["X-Vault-Token"].ToArray());
+            if (context.Request.ContentLength>0)
+            {
+                request.Content=new StreamContent(context.Request.Body);
+                if (context.Request.ContentType is not null) request.Content.Headers.TryAddWithoutValidation("Content-Type",context.Request.ContentType);
+            }
+            using var response=await upstream.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,context.RequestAborted);
+            if (context.Request.Path.Value!.Contains("/delete/",StringComparison.Ordinal)) { Interlocked.Increment(ref dropped); context.Abort(); return; }
+            context.Response.StatusCode=(int)response.StatusCode;
+            if (response.Content.Headers.ContentType is not null) context.Response.ContentType=response.Content.Headers.ContentType.ToString();
+            await response.Content.CopyToAsync(context.Response.Body,context.RequestAborted);
+        });
+        await proxy.StartAsync();
+        using var faultySecrets=new VaultKv2SecretStore(new Uri(proxy.Urls.Single()+"/"),"fixture",vault.Token,allowInsecureLoopback:true);
         var binding=new VaultSecretBinding(credential,generation,"challenge",new string('a',64));
         var key=RandomNumberGenerator.GetBytes(32);
         try
@@ -562,17 +585,14 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
                 await using var probe=await owner.BeginTransactionAsync(ct);
                 await probe.RollbackAsync(ct); return true;
             }
-            try { await InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default); }
-            catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN") { }
+            var error=await Assert.ThrowsAsync<VaultSecretException>(() => InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,faultySecrets,default));
+            Assert.Equal("VAULT_RETIRE_UNKNOWN",error.Reason); Assert.Equal(1,dropped);
             Assert.Equal(1,calls);
             var state=await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
-            if (Equals(state,"revoking"))
-            {
-                await Task.Delay(1200);
-                await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
-                Assert.True(await InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default));
-            }
-            else Assert.Equal("completed",state);
+            Assert.Equal("revoking",state);
+            await Task.Delay(1200);
+            await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+            Assert.True(await InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default));
             Assert.Equal("completed",await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
             Assert.Equal("vault_retired",await Execute("SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
             await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));
