@@ -824,6 +824,27 @@ print(r.stdout.strip())
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_approval_proof(uuid,uuid,text,text) TO {PostgresFixture.Quote(workerRole)}");
         async Task<object?> ApprovalProof(Guid selected,string approver) => await Exec(admin,"SELECT manifest_hash FROM platform.lock_installation_approval_proof($1,$2,$3,$4)",selected,installation,"issuer",approver);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)),await ApprovalProof(tenant,"subject"));
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            var proof=await InstallationApprovalProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default);
+            Assert.NotNull(proof); Assert.Single(proof.Schemas);
+            Assert.Equal(target,proof.Schemas[0].Reference.Uri.OriginalString);
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"UPDATE platform.installation_schema_snapshots SET bytes=convert_to('{ }','UTF8'),sha256=encode(sha256(convert_to('{ }','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationApprovalProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"UPDATE platform.installation_schema_snapshots SET bytes=convert_to('{}','UTF8'),sha256=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),3L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationApprovalProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),4L);
         Assert.Null(await ApprovalProof(other,"subject"));
         Assert.Null(await ApprovalProof(tenant,"unknown"));
         await Exec(owner,"UPDATE platform.installation_egress_consents SET approved_origins=ARRAY['https://wrong.example'] WHERE tenant_id=$1",tenant);
