@@ -324,6 +324,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("ALTER TABLE platform.installation_uninstall_requests NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("ALTER TABLE platform.installation_uninstall_requests FORCE ROW LEVEL SECURITY");
+        await Execute("GRANT EXECUTE ON FUNCTION platform.request_installation_uninstall(uuid,uuid,text,text,bigint,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.request_installation_uninstall(uuid,uuid,text,text,bigint,uuid) FROM PUBLIC");
         await Execute("GRANT EXECUTE ON FUNCTION platform.finish_installation_disable(uuid,uuid,bigint) TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("REVOKE EXECUTE ON FUNCTION platform.finish_installation_disable(uuid,uuid,bigint) FROM PUBLIC");
@@ -556,8 +562,10 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal("INSTALL_MANIFEST_INVALID",failedJson.RootElement.GetProperty("reason").GetString());
     }
 
-    [Fact]
-    public async Task Disable_worker_retires_real_vault_generation_after_issuer_confirmation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disable_worker_retires_real_vault_generation_after_issuer_confirmation(bool directUninstall)
     {
         using var accepted=await Post("{\"manifestUrl\":\"https://example.test/a\"}");
         using var receipt=JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
@@ -595,8 +603,6 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using (var activate=await Change(tenant,"admin","{\"state\":\"active\"}","\"v6\"")) Assert.Equal(HttpStatusCode.Conflict,activate.StatusCode);
         using (var cross=await Change(other,"other","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.NotFound,cross.StatusCode);
         using (var agent=await Change(tenant,"agent","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.Forbidden,agent.StatusCode);
-        using (var pending=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"")) Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
-        Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
         async Task<HttpResponseMessage> Delete(string revision)
         {
             using var request=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{id:D}");
@@ -604,6 +610,11 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match",revision);
             return await client.SendAsync(request);
         }
+        using (var pending=directUninstall ? await Delete("\"v6\"") : await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\""))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
+        Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        using (var retry=await Delete("\"v6\"")) Assert.Equal(directUninstall ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.PreconditionFailed,retry.StatusCode);
+        Assert.Equal(directUninstall ? 1L : 0L,await Execute("SELECT count(*) FROM platform.installation_uninstall_requests WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
         using (var blocked=await Delete("\"v7\"")) Assert.Equal(HttpStatusCode.Conflict,blocked.StatusCode);
         var workerRole="disable_"+Guid.NewGuid().ToString("N"); var workerPassword=Guid.NewGuid().ToString("N");
         await using var dbAdmin=new NpgsqlConnection(db.AdminConnectionString); await dbAdmin.OpenAsync();
@@ -680,9 +691,13 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             Assert.Equal("completed",await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
             Assert.Equal("vault_retired",await Execute("SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
             await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));
-            using var completed=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"");
-            Assert.Equal(HttpStatusCode.OK,completed.StatusCode); Assert.Equal("\"v7\"",completed.Headers.ETag?.ToString());
-            using var uninstalled=await Delete("\"v7\""); Assert.Equal(HttpStatusCode.NoContent,uninstalled.StatusCode);
+            if (!directUninstall)
+            {
+                using var completed=await Change(tenant,"admin","{\"state\":\"disabled\"}","\"v6\"");
+                Assert.Equal(HttpStatusCode.OK,completed.StatusCode); Assert.Equal("\"v7\"",completed.Headers.ETag?.ToString());
+            }
+            using var uninstalled=await Delete(directUninstall ? "\"v6\"" : "\"v7\""); Assert.Equal(HttpStatusCode.NoContent,uninstalled.StatusCode);
+            if (directUninstall) { using var retry=await Delete("\"v6\""); Assert.Equal(HttpStatusCode.NoContent,retry.StatusCode); }
             Assert.Equal("uninstalled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
             Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstalled'",tenant,id));
             await using var migrationContext=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,

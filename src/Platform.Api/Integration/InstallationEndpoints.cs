@@ -117,7 +117,15 @@ public static class InstallationEndpoints
             command.Parameters.AddWithValue("issuer",issuer); command.Parameters.AddWithValue("subject",subject);
             command.Parameters.AddWithValue("revision",revision); command.Parameters.AddWithValue("correlation",correlation);
             var outcome=(string?)await command.ExecuteScalarAsync(context.RequestAborted);
-            if (outcome!="uninstalled")
+            if (outcome is "remediation" or "stale")
+            {
+                await using var request=new NpgsqlCommand("SELECT platform.request_installation_uninstall(@tenant,@id,@issuer,@subject,@revision,@correlation)",connection,transaction);
+                request.Parameters.AddWithValue("tenant",tenant); request.Parameters.AddWithValue("id",installation);
+                request.Parameters.AddWithValue("issuer",issuer); request.Parameters.AddWithValue("subject",subject);
+                request.Parameters.AddWithValue("revision",revision); request.Parameters.AddWithValue("correlation",correlation);
+                outcome=(string?)await request.ExecuteScalarAsync(context.RequestAborted);
+            }
+            if (outcome is not ("uninstalled" or "pending"))
             {
                 var (status,reason)=outcome switch
                 {
@@ -130,7 +138,8 @@ public static class InstallationEndpoints
             try { await commit(); }
             catch (Exception error) when (error is NpgsqlException or TimeoutException)
             { await Error(context,503,"INSTALL_COMMIT_UNKNOWN"); return; }
-            context.Response.StatusCode=204;
+            if (outcome=="pending") await Error(context,503,"INSTALL_DISABLE_PENDING");
+            else context.Response.StatusCode=204;
         },TenantPermission.TeamManage,"INSTALL_STORE_UNAVAILABLE");
     }
 
