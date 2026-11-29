@@ -5,6 +5,9 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -58,6 +61,48 @@ internal sealed class VaultKv2SecretStore : IDisposable
     private const int ResponseLimit=16384;
     private readonly HttpClient client;
     private readonly string mount;
+
+    private VaultKv2SecretStore(HttpClient client,string mount) { this.client=client; this.mount=mount; }
+
+    internal static VaultKv2SecretStore CreatePinned(Uri endpoint,string mount,string token,IReadOnlyCollection<string> allowedOrigins,
+        IReadOnlyCollection<IPNetwork> privateNetworks,Func<string,CancellationToken,Task<IPAddress[]>> resolve,X509Certificate2? fixtureRoot=null)
+    {
+        if (endpoint is null || allowedOrigins is null || privateNetworks is null || resolve is null ||
+            (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) || !endpoint.IsAbsoluteUri || endpoint.Scheme!=Uri.UriSchemeHttps ||
+            endpoint.UserInfo.Length!=0 || endpoint.AbsolutePath!="/" || endpoint.Query.Length!=0 || endpoint.Fragment.Length!=0 ||
+            !Regex.IsMatch(mount ?? "","\\A[a-z][a-z0-9_-]{0,63}\\z",RegexOptions.CultureInvariant) || string.IsNullOrWhiteSpace(token) ||
+            token.Length>4096 || token.Any(c => c is '\r' or '\n' or '\0')) throw Failure("VAULT_CONFIGURATION_INVALID");
+        try
+        {
+            if (!InstallationEgressPolicyProfile.Validate(allowedOrigins).Contains(InstallationManifestProjection.Origin(endpoint),StringComparer.Ordinal))
+                throw Failure("VAULT_CONFIGURATION_INVALID");
+            IPNetwork[] permitted=[IPNetwork.Parse("10.0.0.0/8"),IPNetwork.Parse("172.16.0.0/12"),IPNetwork.Parse("192.168.0.0/16"),IPNetwork.Parse("fc00::/7")];
+            if (privateNetworks.Count>256 || privateNetworks.Any(network => !permitted.Any(range => network.PrefixLength>=range.PrefixLength && range.Contains(network.BaseAddress))))
+                throw Failure("VAULT_CONFIGURATION_INVALID");
+            var policy=new FetchPolicy(endpoint,operatorPrivateNetworks:privateNetworks); policy.Validate(endpoint);
+            var chain=new X509ChainPolicy { DisableCertificateDownloads=true,RevocationMode=fixtureRoot is null ? X509RevocationMode.Offline : X509RevocationMode.NoCheck,
+                VerificationFlags=X509VerificationFlags.NoFlag,ApplicationPolicy={new Oid("1.3.6.1.5.5.7.3.1")} };
+            if (fixtureRoot is not null) { chain.TrustMode=X509ChainTrustMode.CustomRootTrust; chain.CustomTrustStore.Add(fixtureRoot); }
+            var handler=new SocketsHttpHandler {
+                AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,
+                PooledConnectionLifetime=TimeSpan.Zero,ConnectTimeout=TimeSpan.FromSeconds(5),
+                SslOptions=new SslClientAuthenticationOptions { CertificateChainPolicy=chain,AllowTlsResume=false },
+                ConnectCallback=async (context,ct) => {
+                    if (!string.Equals(context.DnsEndPoint.Host,endpoint.IdnHost,StringComparison.OrdinalIgnoreCase) || context.DnsEndPoint.Port!=endpoint.Port)
+                        throw new InvalidOperationException("VAULT_UNAVAILABLE");
+                    var addresses=IPAddress.TryParse(endpoint.Host,out var literal) ? [literal] : await resolve(endpoint.IdnHost,ct);
+                    if (addresses.Length==0 || addresses.Any(address => !policy.Allows(address))) throw new InvalidOperationException("VAULT_UNAVAILABLE");
+                    var socket=new Socket(addresses[0].AddressFamily,SocketType.Stream,ProtocolType.Tcp);
+                    try { await socket.ConnectAsync(new IPEndPoint(addresses[0],endpoint.Port),ct); return new NetworkStream(socket,ownsSocket:true); }
+                    catch { socket.Dispose(); throw; }
+                }
+            };
+            var http=new HttpClient(handler) { BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(10) };
+            if (!http.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token)) { http.Dispose(); throw Failure("VAULT_CONFIGURATION_INVALID"); }
+            return new VaultKv2SecretStore(http,mount);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException) { throw Failure("VAULT_CONFIGURATION_INVALID"); }
+    }
 
     internal VaultKv2SecretStore(Uri endpoint,string mount,string token,bool allowInsecureLoopback=false)
     {
