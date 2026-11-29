@@ -84,6 +84,7 @@ public sealed class IntegrationReceiverCertificateTests
         var active=new VersionedIntegrationReceiverTrust(1,IntegrationReceiverTrustParser.Parse(Snapshot("active","active")));
         var resolved=IntegrationReceiverMapping.Resolve(active,evidence,"https://issuer.example/","client","aud");
         Assert.NotNull(resolved); Assert.Equal(receiver,resolved.ReceiverId); Assert.Equal(tenant,resolved.TenantId); Assert.Equal(installation,resolved.InstallationId); Assert.Equal(generation,resolved.GenerationId);
+        Assert.Null(IntegrationReceiverMapping.Resolve(active,evidence with { ExpiresAt=DateTimeOffset.UtcNow.AddSeconds(-1) },"https://issuer.example/","client","aud"));
         Assert.Null(IntegrationReceiverMapping.Resolve(active,otherEvidence,"https://issuer.example/","client","aud"));
         Assert.Null(IntegrationReceiverMapping.Resolve(active,evidence,"https://issuer.example/","other","aud"));
         Assert.Null(IntegrationReceiverMapping.Resolve(new(2,IntegrationReceiverTrustParser.Parse(Snapshot("revoked","active"))),evidence,"https://issuer.example/","client","aud"));

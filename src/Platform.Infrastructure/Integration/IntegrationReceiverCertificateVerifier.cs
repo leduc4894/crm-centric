@@ -37,7 +37,7 @@ internal static class IntegrationReceiverCertificateVerifier
             chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
             if (!chain.Build(certificate)) return null;
             return new(Convert.ToHexStringLower(certificate.GetCertHash(HashAlgorithmName.SHA256)),
-                new DateTimeOffset(certificate.NotAfter.ToUniversalTime()));
+                chain.ChainElements.Cast<X509ChainElement>().Select(element => new DateTimeOffset(element.Certificate.NotAfter.ToUniversalTime())).Min());
         }
         catch (CryptographicException) { return null; }
         catch (ArgumentException) { return null; }
@@ -55,6 +55,7 @@ internal static class IntegrationReceiverMapping
     internal static ResolvedIntegrationReceiver? Resolve(VersionedIntegrationReceiverTrust trust,
         IntegrationReceiverCertificateEvidence evidence, string issuer, string clientId, string audience)
     {
+        if (evidence.ExpiresAt <= DateTimeOffset.UtcNow) return null;
         var bindings = trust.Snapshot.Bindings.Where(b => b.Issuer == issuer && b.ClientId == clientId && b.Audience == audience).Take(2).ToArray();
         if (bindings.Length != 1 || !bindings[0].Active) return null;
         var binding = bindings[0];
