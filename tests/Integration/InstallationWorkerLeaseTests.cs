@@ -2808,6 +2808,9 @@ print(r.stdout.strip())
     [InlineData("retire-commit-unknown")]
     [InlineData("retire-audit-failure")]
     [InlineData("activation-permit")]
+    [InlineData("activation-connector")]
+    [InlineData("activation-connector-commit-unknown")]
+    [InlineData("activation-connector-real-unknown")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2926,9 +2929,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2955,7 +2958,7 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -2986,6 +2989,34 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (scenario is "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
+                            {
+                                var activationOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0" };
+                                await using var proxy=scenario=="activation-connector-real-unknown" ? await PostgresCommitDropProxy.StartAsync(activationOptions.Host,activationOptions.Port) : null;
+                                if (proxy is not null) { activationOptions.Host="127.0.0.1"; activationOptions.Port=proxy.Port; activationOptions.SslMode=SslMode.Disable; activationOptions.Pooling=true; }
+                                var opened=0;
+                                Func<IPAddress,int,CancellationToken,Task<Stream>> open=(ip,port,ct) =>
+                                {
+                                    Assert.Equal(address,ip); Assert.Equal(new Uri(origin).Port,port); Interlocked.Increment(ref opened);
+                                    return Task.FromResult<Stream>(new MemoryStream());
+                                };
+                                Func<NpgsqlTransaction,CancellationToken,Task>? commit=scenario=="activation-connector-commit-unknown" ? async (tx,ct) => { await tx.CommitAsync(ct); throw new IOException("lost acknowledgement"); } : null;
+                                await using var connector=new InstallationActivationCapabilityClient(activationOptions.ConnectionString,Dns.GetHostAddressesAsync,open,commit);
+                                using var attempt=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default);
+                                proxy?.DropNextCommitAcknowledgement();
+                                if (scenario=="activation-connector")
+                                {
+                                    await using var stream=await connector.ConnectAsync(attempt,default); Assert.Equal(1,opened);
+                                }
+                                else
+                                {
+                                    var error=await Assert.ThrowsAsync<InvalidOperationException>(() => connector.ConnectAsync(attempt,default));
+                                    Assert.Equal("INSTALL_PERMIT_COMMIT_UNKNOWN",error.Message); Assert.Equal(0,opened);
+                                    if (proxy is not null) Assert.True(proxy.DroppedCommit);
+                                }
+                                Assert.True(attempt.SecretDiscarded);
+                                await Assert.ThrowsAsync<InvalidOperationException>(() => connector.ConnectAsync(attempt,default));
+                            }
                             if (scenario=="activation-permit")
                             {
                                 await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
