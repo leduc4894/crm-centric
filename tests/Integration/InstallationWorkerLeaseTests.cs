@@ -3118,7 +3118,7 @@ print(r.stdout.strip())
                                     }
                                     await Exec(owner,"UPDATE platform.installation_credential_intents SET state='stored' WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
                                     using var jwtRsa=RSA.Create(2048); var jwtKey=new RsaSecurityKey(jwtRsa) { KeyId="gate-fixture" };
-                                    const string gateIssuer="https://issuer.example",gateClient="gate-fixture-client",gateScope="demo.actions.invoke";
+                                    const string gateIssuer="https://issuer.example/realms/fixture",gateClient="gate-fixture-client",gateScope="demo.actions.invoke";
                                     var tokenPayload=JsonSerializer.Serialize(new { iss=gateIssuer,aud=origin,typ="Bearer",client_id=gateClient,exp=DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds(),scope=gateScope });
                                     var rawToken=new JsonWebTokenHandler().CreateToken(tokenPayload,new SigningCredentials(jwtKey,SecurityAlgorithms.RsaSha256));
                                     var verified=await IntegrationActionTokenValidator.ValidateAsync(rawToken,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256]); Assert.NotNull(verified);
@@ -3138,6 +3138,15 @@ print(r.stdout.strip())
                                         bindings=new[] { new { issuer=gateIssuer,clientId=gateClient,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { gateScope },status="active" } }
                                     });
                                     Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,0,Guid.NewGuid(),default));
+                                    var issuerClientUuid=Guid.NewGuid();
+                                    Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
+                                    Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
+                                    Assert.False(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",Guid.NewGuid(),Guid.NewGuid(),default));
+                                    Assert.False(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,Guid.NewGuid(),gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
+                                    var immutableUpdate=await Assert.ThrowsAsync<PostgresException>(() => Exec(owner,"UPDATE platform.installation_issuer_bindings SET client_uuid=$3 WHERE tenant_id=$1 AND installation_id=$2",tenant,installation,Guid.NewGuid()));
+                                    Assert.Equal(PostgresErrorCodes.CheckViolation,immutableUpdate.SqlState);
+                                    var immutableDelete=await Assert.ThrowsAsync<PostgresException>(() => Exec(owner,"DELETE FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                                    Assert.Equal(PostgresErrorCodes.CheckViolation,immutableDelete.SqlState);
                                     var gateRole="gate_"+Guid.NewGuid().ToString("N"); var gatePassword=Guid.NewGuid().ToString("N");
                                     await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(gateRole)} LOGIN PASSWORD '{gatePassword}' NOSUPERUSER NOBYPASSRLS");
                                     await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(gateRole)}");
@@ -3252,6 +3261,8 @@ print(r.stdout.strip())
                                         var nextToken=new JsonWebTokenHandler().CreateToken(tokenPayload,new SigningCredentials(new RsaSecurityKey(nextRsa) { KeyId="gate-fixture" },SecurityAlgorithms.RsaSha256));
                                         Assert.NotNull(await rotatingRuntime.CheckAsync(receiverCert,gateInput with { CheckId=Guid.NewGuid(),Token=nextToken },Guid.NewGuid(),default));
                                     }
+                                    Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,1,Guid.NewGuid(),default));
+                                    Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
                                 finally { CryptographicOperations.ZeroMemory(challengeKey); challengeKey=null; }

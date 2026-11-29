@@ -319,6 +319,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("ALTER TABLE platform.installation_issuer_bindings NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("ALTER TABLE platform.installation_issuer_bindings FORCE ROW LEVEL SECURITY");
+        await Execute("GRANT EXECUTE ON FUNCTION platform.register_installation_issuer_binding(uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,uuid,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.register_installation_issuer_binding(uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,uuid,uuid) FROM PUBLIC");
         await Execute("ALTER TABLE platform.installations DISABLE TRIGGER fence_installation_disable_pending");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("ALTER TABLE platform.installations ENABLE ALWAYS TRIGGER fence_installation_disable_pending");
