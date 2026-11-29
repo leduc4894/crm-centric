@@ -659,6 +659,59 @@ print(r.stdout.strip())
             var error=await Assert.ThrowsAsync<ManifestFetchException>(() => untrusted.FetchSchemaAsync(wrongTls,capability,default));
             Assert.Equal(FetchFailure.Transport,error.Reason);
         }
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]) TO {PostgresFixture.Quote(workerRole)}");
+        var revokedSnapshot=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(snapshot).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),1L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),2L);
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",Array.Empty<string>(),networks,Guid.NewGuid(),1L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },networks,Guid.NewGuid(),2L);
+        await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        var tampered=loaded with { Schemas=[loaded.Schemas[0] with { Bytes=[1] }] };
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,tampered,default));
+            await tx.RollbackAsync();
+        }
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token+1,loaded,default));
+            Assert.True(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.True(await InstallationSchemaSnapshotStore.StoreAsync(admin,tx,tenant,work,token,loaded,default));
+            await tx.CommitAsync();
+        }
+        Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
+        Assert.Contains("forward fix",blocked.MessageText);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots"));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_schema_snapshots"))).SqlState);
+        await Exec(owner,$"GRANT SELECT ON platform.installation_schema_snapshots TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
     [Fact]
     public async Task Capability_https_fetch_reaches_server_only_after_permit_commit()
