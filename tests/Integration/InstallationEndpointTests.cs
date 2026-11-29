@@ -475,6 +475,15 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedReactivation.SqlState);
         var blockedProvisioning=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='activating' WHERE tenant_id=$1 AND id=$2",tenant,id));
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedProvisioning.SqlState);
+        await using (var vault=new VaultFixture())
+        {
+            await vault.StartAsync();
+            using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+            var result=await InstallationDisableWorker.RunAsync(owner,tenant,id,6,(_,_) => Task.FromResult(false),secrets,default);
+            Assert.False(result);
+            Assert.Equal(0L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2 AND (issuer_revoked_at IS NOT NULL OR vault_retired_at IS NOT NULL OR state='completed')",tenant,id));
+            await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        }
         var operation=Assert.IsType<Guid>(await Execute("SELECT operation_id FROM platform.claim_installation_disable($1,$2,6)",tenant,id));
         Assert.Null(await Execute("SELECT operation_id FROM platform.claim_installation_disable($1,$2,6)",tenant,id));
         var expiredClaim=Assert.IsType<long>(await Execute("SELECT claim_token FROM platform.installation_disable_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
@@ -523,6 +532,52 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK,failed.StatusCode);
         using var failedJson=JsonDocument.Parse(await failed.Content.ReadAsStringAsync());
         Assert.Equal("INSTALL_MANIFEST_INVALID",failedJson.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Disable_worker_retires_real_vault_generation_after_issuer_confirmation()
+    {
+        using var accepted=await Post("{\"manifestUrl\":\"https://example.test/a\"}");
+        using var receipt=JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
+        var id=receipt.RootElement.GetProperty("installationId").GetGuid();
+        var generation=Guid.NewGuid(); var credential=Guid.NewGuid(); var clientId=Guid.NewGuid();
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Execute("INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://example.test'],ARRAY[]::text[],1,convert_to('sidecar','UTF8'),encode(sha256(convert_to('sidecar','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')",tenant,id);
+        await Execute("INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY['demo.read'],ARRAY['https://example.test'],1,'issuer','subject',$3)",tenant,id,Guid.NewGuid());
+        await Execute("INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state,vault_version) SELECT $1,$3,$2,w.id,3,$4,'challenge',repeat('a',64),'issuer','subject',$5,'stored',1 FROM platform.installation_work w WHERE w.tenant_id=$1 AND w.installation_id=$2",tenant,id,credential,generation,Guid.NewGuid());
+        await Execute("UPDATE platform.installations SET phase='active',revision=6,active_approval_revision=3,active_generation_id=$2,last_health_at=clock_timestamp() WHERE id=$1",id,generation);
+        await Execute("INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,'https://issuer.example/realms/fixture','fixture-client','fixture-audience','https://issuer.example','fixture',$5,$6)",tenant,id,generation,Guid.NewGuid(),clientId,Guid.NewGuid());
+        Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var binding=new VaultSecretBinding(credential,generation,"challenge",new string('a',64));
+        var key=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await secrets.CreateAsync(binding,key,default));
+            var calls=0;
+            async Task<bool> Disable(InstallationDisableIssuer target,CancellationToken ct)
+            {
+                calls++; Assert.Equal(clientId,target.ClientUuid); Assert.Equal("fixture-client",target.ClientId);
+                await using var probe=await owner.BeginTransactionAsync(ct);
+                await probe.RollbackAsync(ct); return true;
+            }
+            try { await InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default); }
+            catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN") { }
+            Assert.Equal(1,calls);
+            var state=await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+            if (Equals(state,"revoking"))
+            {
+                await Task.Delay(1200);
+                await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+                Assert.True(await InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default));
+            }
+            else Assert.Equal("completed",state);
+            Assert.Equal("completed",await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+            Assert.Equal("vault_retired",await Execute("SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
+            await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
     }
 
     [Fact]
