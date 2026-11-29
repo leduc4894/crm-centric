@@ -108,6 +108,41 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(false, await Beat(tenant,token));
     }
     [Fact]
+    public async Task Schema_work_failure_is_fenced_and_retries_only_transient_errors()
+    {
+        var installation = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_schema_work(uuid),platform.fail_installation_schema_work(uuid,uuid,bigint,text) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token = Assert.IsType<long>(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", tenant));
+        async Task<object?> Fail(Guid selected, long value, string reason) => await Exec(admin, "SELECT platform.fail_installation_schema_work($1,$2,$3,$4)", selected, work, value, reason);
+        Assert.Equal(false, await Fail(other,token,"INSTALL_FETCH_TIMEOUT"));
+        Assert.Equal(false, await Fail(tenant,token+1,"INSTALL_FETCH_TIMEOUT"));
+        Assert.Equal(false, await Fail(tenant,token,"unexpected"));
+        Assert.Equal(true, await Fail(tenant,token,"INSTALL_FETCH_TIMEOUT"));
+        Assert.Equal("pending", await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        await Exec(owner, "UPDATE platform.installation_work SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        token = Assert.IsType<long>(await Exec(admin, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", tenant));
+        Assert.Equal(true, await Fail(tenant,token,"INSTALL_MANIFEST_INVALID"));
+        Assert.Equal("failed", await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal("INSTALL_MANIFEST_INVALID", await Exec(owner,"SELECT failure_reason FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+    }
+    [Fact]
+    public async Task Schema_work_expiration_records_exhaustion_without_stealing_live_lease()
+    {
+        var installation = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1 AND id=$2",tenant,installation);
+        await Exec(owner, "UPDATE platform.installation_work SET state='leased',attempt=12,claim_token=1,lease_until=clock_timestamp()+interval '1 minute' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        Assert.Equal(false, await Exec(admin,"SELECT platform.expire_installation_schema_work($1)",tenant));
+        Assert.Equal(false, await Exec(admin,"SELECT platform.expire_installation_schema_work($1)",other));
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        Assert.Equal(true, await Exec(admin,"SELECT platform.expire_installation_schema_work($1)",tenant));
+        Assert.Equal("INSTALL_RETRY_EXHAUSTED", await Exec(owner,"SELECT failure_reason FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal("failed", await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+    }
+    [Fact]
     public async Task Bounded_worker_scan_advances_wraps_and_claims_work_once()
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
