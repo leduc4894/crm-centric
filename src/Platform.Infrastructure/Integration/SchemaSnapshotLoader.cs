@@ -18,7 +18,8 @@ internal sealed class SchemaSnapshotLoader(Func<Uri, FetchPolicy, CancellationTo
         {
             ct.ThrowIfCancellationRequested();
             var result = await fetch(reference.Uri, policy, ct);
-            if (result.FinalUri != reference.Uri) throw new ManifestFetchException(FetchFailure.InvalidTarget);
+            if (!string.Equals(result.FinalUri.OriginalString,reference.Uri.OriginalString,StringComparison.Ordinal))
+                throw new ManifestFetchException(FetchFailure.InvalidTarget);
             if (result.Bytes.Length > SafeFetchClient.SchemaLimit) throw new ManifestValidationException(ManifestFailure.SchemaSize);
             if (Convert.ToHexStringLower(SHA256.HashData(result.Bytes.AsSpan())) != reference.Sha256)
                 throw new ManifestValidationException(ManifestFailure.SchemaHash);

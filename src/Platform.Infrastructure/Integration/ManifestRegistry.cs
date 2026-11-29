@@ -29,7 +29,8 @@ internal sealed class ManifestRegistry(NpgsqlDataSource dataSource)
 
         var schemas = snapshots.ToArray();
         if (schemas.Length != candidate.SchemaReferences.Length || schemas.Where((s, i) =>
-            s.Reference != candidate.SchemaReferences[i] ||
+            !string.Equals(s.Reference.Uri.OriginalString,candidate.SchemaReferences[i].Uri.OriginalString,StringComparison.Ordinal) ||
+            s.Reference.Version != candidate.SchemaReferences[i].Version || s.Reference.Sha256 != candidate.SchemaReferences[i].Sha256 ||
             Convert.ToHexStringLower(SHA256.HashData(s.Bytes.AsSpan())) != s.Reference.Sha256).Any())
             throw new RegistryException(RegistryFailure.InvalidSnapshot, correlationId);
 
@@ -40,7 +41,7 @@ internal sealed class ManifestRegistry(NpgsqlDataSource dataSource)
         cmd.Parameters.AddWithValue(candidate.Publisher.KeyId);
         cmd.Parameters.AddWithValue(candidate.Publisher.TrustRevision);
         cmd.Parameters.AddWithValue(candidate.RequestedOrigins.Select(o => o.AbsoluteUri).ToArray());
-        cmd.Parameters.AddWithValue(schemas.Select(s => s.Reference.Uri.AbsoluteUri).ToArray());
+        cmd.Parameters.AddWithValue(schemas.Select(s => s.Reference.Uri.OriginalString).ToArray());
         cmd.Parameters.AddWithValue(schemas.Select(s => s.Reference.Version).ToArray());
         cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bytea, schemas.Select(s => s.Bytes.ToArray()).ToArray());
         cmd.Parameters.AddWithValue(candidate.Publisher.ModuleId);

@@ -75,7 +75,10 @@ internal static class ManifestValidator
                     }
                 }
             }
-            return new(publisher, String(root, "version"), baseUrl, bytes, root.Clone(), [.. schemas.Distinct()], [.. requested]);
+            // Uri equality normalizes paths; distinct signed spellings must each
+            // be fetched and checked against their own pinned bytes.
+            return new(publisher, String(root, "version"), baseUrl, bytes, root.Clone(),
+                [.. schemas.DistinctBy(s => (s.Uri.OriginalString, s.Version, s.Sha256))], [.. requested]);
         }
         catch (InvalidOperationException) { throw new ManifestValidationException(ManifestFailure.InvalidManifest); }
         catch (JsonException) { throw new ManifestValidationException(ManifestFailure.InvalidManifest); }

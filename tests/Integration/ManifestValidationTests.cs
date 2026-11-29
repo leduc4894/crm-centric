@@ -40,6 +40,31 @@ public class ManifestValidationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void Signed_schema_references_preserve_distinct_raw_paths(bool normalizedFirst)
+    {
+        var demo=Demo();
+        var first=normalizedFirst ? "https://demo.example.net/b.json" : "https://demo.example.net/a/../b.json";
+        var second=normalizedFirst ? "https://demo.example.net/a/../b.json" : "https://demo.example.net/b.json";
+        var original=demo["events"]![0]!["schema"]!;
+        original["uri"]=first;
+        var duplicate=original.DeepClone(); duplicate["uri"]=second;
+        demo["actions"]![0]!["inputSchema"]=duplicate;
+        var references=Validate(demo).SchemaReferences.Select(r => r.Uri.OriginalString).ToArray();
+        Assert.Contains(first,references); Assert.Contains(second,references);
+    }
+    [Fact]
+    public async Task Schema_loader_rejects_normalized_target_when_signed_path_differs()
+    {
+        var demo=Demo();
+        demo["events"]![0]!["schema"]!["uri"]="https://demo.example.net/a/../b.json";
+        var candidate=Validate(demo);
+        var loader=new SchemaSnapshotLoader((uri,_,_) => Task.FromResult(new FetchResult([.. "{}"u8.ToArray()],new Uri(uri.AbsoluteUri))));
+        var error=await Assert.ThrowsAsync<ManifestFetchException>(() => loader.LoadAsync(candidate,new(Origin),default));
+        Assert.Equal(FetchFailure.InvalidTarget,error.Reason);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void Installation_projection_rejects_noncanonical_schema_even_when_uri_equality_deduplicates_it(bool canonicalFirst)
     {
         var demo = Demo();

@@ -143,6 +143,19 @@ public sealed partial class ManifestRegistryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Registry_preserves_exact_signed_schema_path()
+    {
+        var template=Candidate("1.0.0");
+        var uri=template.SchemaReferences[0].Uri;
+        var raw=uri.GetLeftPart(UriPartial.Authority)+"/tmp/.."+uri.AbsolutePath;
+        var bytes=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(template.Bytes.AsSpan()).Replace(uri.OriginalString,raw,StringComparison.Ordinal));
+        var candidate=ManifestValidator.Validate(bytes,new(Module,KeyId,1,Convert.ToHexStringLower(SHA256.HashData(bytes)),"demo.",[Origin]));
+        await Store(candidate);
+        await using var command=new NpgsqlCommand("SELECT count(*) FROM platform.manifest_schemas WHERE uri=$1",owner);
+        command.Parameters.AddWithValue(raw);
+        Assert.Equal(1L,await command.ExecuteScalarAsync());
+    }
+    [Fact]
     public async Task Database_failure_rolls_back_all_rows_and_tampering_fails_closed()
     {
         var candidate = Candidate("1.0.0");
@@ -158,6 +171,9 @@ public sealed partial class ManifestRegistryTests : IAsyncLifetime
         }
         await Failure(schemas.Skip(1).ToArray(), RegistryFailure.InvalidSnapshot);
         await Failure([schemas[0] with { Bytes = [1] }, .. schemas.Skip(1)], RegistryFailure.InvalidSnapshot);
+        var original=schemas[0].Reference.Uri;
+        var normalizedAlias=new Uri(original.GetLeftPart(UriPartial.Authority)+"/tmp/.."+original.AbsolutePath);
+        await Failure([schemas[0] with { Reference=schemas[0].Reference with { Uri=normalizedAlias } }, .. schemas.Skip(1)], RegistryFailure.InvalidSnapshot);
         await Scalar("ALTER TABLE platform.manifest_schemas ADD CHECK (uri NOT LIKE '%demo-panel%')");
         await Failure(schemas, RegistryFailure.Storage);
     }
