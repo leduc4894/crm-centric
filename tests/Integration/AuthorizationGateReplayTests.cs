@@ -42,6 +42,17 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],notBefore ?? DateTime.UnixEpoch,expires,Guid.NewGuid());
 
     [Fact]
+    public async Task Active_storage_requires_current_health_approval_and_matching_credential()
+    {
+        Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM information_schema.columns WHERE table_schema='platform' AND table_name='installations' AND column_name IN ('last_health_at','active_generation_id')"));
+        Assert.Equal(true,await Exec(owner,"SELECT pg_get_constraintdef(oid) LIKE '%active%' AND pg_get_constraintdef(oid) LIKE '%degraded%' FROM pg_constraint WHERE conrelid='platform.installations'::regclass AND conname='installations_phase_check'"));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        var invalid=await Assert.ThrowsAsync<PostgresException>(() => Exec(owner,"UPDATE platform.installations SET phase='active' WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(PostgresErrorCodes.CheckViolation,invalid.SqlState);
+        Assert.Equal("pending_manifest",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+    }
+
+    [Fact]
     public async Task Vault_and_postgres_reservations_bind_the_same_request_and_fail_closed()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();
