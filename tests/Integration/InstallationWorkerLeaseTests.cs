@@ -996,6 +996,12 @@ print(r.stdout.strip())
         Assert.Equal(true,await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,expiredId,expiredNonce));
         await Exec(owner,"UPDATE platform.installation_challenges SET issued_at=t.n-interval '130 seconds',expires_at=t.n-interval '10 seconds' FROM (SELECT clock_timestamp() AS n) t WHERE tenant_id=$1 AND id=$2",tenant,expiredId);
         Assert.Equal(false,await Exec(admin,"SELECT platform.consume_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,expiredId,expiredNonce));
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.get_installation_challenge(uuid,uuid,uuid,bigint,text,text,uuid) TO {PostgresFixture.Quote(workerRole)}");
+        var freshId=Guid.NewGuid(); var freshNonce=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        Assert.Equal(true,await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,freshId,freshNonce));
+        Assert.Equal(freshNonce,await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",freshId));
+        Assert.Null(await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement+1,"issuer","subject",freshId));
+        Assert.Null(await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",expiredId));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
