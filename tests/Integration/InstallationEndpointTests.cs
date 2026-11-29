@@ -319,6 +319,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("ALTER TABLE platform.installations DISABLE TRIGGER fence_installation_disable_pending");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("ALTER TABLE platform.installations ENABLE ALWAYS TRIGGER fence_installation_disable_pending");
+        await Execute("GRANT EXECUTE ON FUNCTION platform.begin_installation_disable(uuid,uuid,text,text,bigint,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.begin_installation_disable(uuid,uuid,text,text,bigint,uuid) FROM PUBLIC");
         await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_granted_scopes(uuid,uuid) TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_granted_scopes(uuid,uuid) FROM PUBLIC");
@@ -417,6 +423,47 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(JsonValueKind.String,activeListJson.RootElement.GetProperty("items")[0].GetProperty("lastHealthAt").ValueKind);
         Assert.Equal("demo.read",activeListJson.RootElement.GetProperty("items")[0].GetProperty("grantedScopes")[0].GetString());
         using var activeCross=await Get(id,other,"other"); Assert.Equal(HttpStatusCode.NotFound,activeCross.StatusCode);
+        Assert.Equal("not_found",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'agent',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        Assert.Equal("not_found",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'other',6,$4)",other,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        Assert.Equal("stale",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',5,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        await Execute("CREATE FUNCTION audit.test_disable_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.disable_requested' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+        await Execute("CREATE TRIGGER test_disable_failure BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_disable_failure()");
+        await Assert.ThrowsAsync<PostgresException>(() => Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        Assert.Equal("active",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        await Execute("DROP TRIGGER test_disable_failure ON audit.entries"); await Execute("DROP FUNCTION audit.test_disable_failure()");
+        await using (var first=new NpgsqlConnection(db.MigrationConnectionString))
+        await using (var second=new NpgsqlConnection(db.MigrationConnectionString))
+        await using (var third=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await first.OpenAsync(); await second.OpenAsync(); await third.OpenAsync();
+            await using (var selectTenant=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)",third)) { selectTenant.Parameters.AddWithValue(tenant.ToString()); await selectTenant.ExecuteNonQueryAsync(); }
+            await using var tx=await first.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            async Task<object?> Begin(NpgsqlConnection connection,NpgsqlTransaction? transaction)
+            {
+                await using var command=new NpgsqlCommand("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",connection,transaction);
+                command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(id); command.Parameters.AddWithValue(issuer.Issuer.AbsoluteUri); command.Parameters.AddWithValue(Guid.NewGuid());
+                return await command.ExecuteScalarAsync();
+            }
+            Assert.Equal("pending",await Begin(first,tx)); var concurrent=Begin(second,null);
+            async Task Reactivate()
+            {
+                await using var command=new NpgsqlCommand("UPDATE platform.installations SET phase='active' WHERE tenant_id=$1 AND id=$2",third);
+                command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(id); await command.ExecuteNonQueryAsync();
+            }
+            var reactivation=Reactivate();
+            Assert.NotSame(concurrent,await Task.WhenAny(concurrent,Task.Delay(200))); Assert.False(reactivation.IsCompleted); await tx.CommitAsync();
+            Assert.Equal("pending",await concurrent.WaitAsync(TimeSpan.FromSeconds(5)));
+            var race=await Assert.ThrowsAsync<PostgresException>(async () => await reactivation.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(PostgresErrorCodes.CheckViolation,race.SqlState);
+        }
+        Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
+        Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.disable_requested'",tenant,id));
+        var blockedReactivation=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='active' WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(PostgresErrorCodes.CheckViolation,blockedReactivation.SqlState);
+        var blockedProvisioning=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='activating' WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(PostgresErrorCodes.CheckViolation,blockedProvisioning.SqlState);
         await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3,active_generation_id=NULL,last_health_at=NULL WHERE id=$1",id);
         await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         using var empty=await Get(id,tenant);
