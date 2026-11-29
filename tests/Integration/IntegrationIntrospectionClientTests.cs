@@ -14,6 +14,10 @@ using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Platform.Api.Integration;
 using Platform.Infrastructure.Integration;
+using Platform.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using System.Data;
 using Xunit;
 
 namespace Integration;
@@ -37,7 +41,7 @@ public sealed class IntegrationIntrospectionClientTests
     [InlineData("revocation-unknown")]
     public async Task Introspection_uses_bound_token_safe_https_and_live_response(string scenario)
     {
-        await using var networkFixture=new PostgresFixture(); await networkFixture.InitializeAsync();
+        await using var networkFixture=new PostgresFixture(durableCommits:scenario=="evidence"); await networkFixture.InitializeAsync();
         var ranges=new[] { "10.0.0.0/8","172.16.0.0/12","192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse).ToArray();
         var address=NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus==OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
             .First(a => a.AddressFamily==AddressFamily.InterNetwork && ranges.Any(range => range.Contains(a)));
@@ -113,6 +117,40 @@ public sealed class IntegrationIntrospectionClientTests
                 using var final=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
                 Assert.NotNull(final); Assert.True(final.TryTake(input,receiver,1)); Assert.True(final.IsFreshForCommit); Assert.False(final.TryTake(input,receiver,1));
                 final.Dispose(); Assert.False(final.IsFreshForCommit);
+
+                await using var db=new NpgsqlConnection(networkFixture.MigrationConnectionString); await db.OpenAsync();
+                await using var dbContext=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(db,p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+                await dbContext.Database.MigrateAsync(); var tenant=Guid.NewGuid(); var installation=Guid.NewGuid(); var generation=Guid.NewGuid();
+                await using (var createTenant=new NpgsqlCommand("SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",db))
+                { createTenant.Parameters.AddWithValue(tenant); await createTenant.ExecuteNonQueryAsync(); }
+                await using (var selectTenant=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)",db))
+                { selectTenant.Parameters.AddWithValue(tenant.ToString()); await selectTenant.ExecuteNonQueryAsync(); }
+                await using (var setup=new NpgsqlCommand("INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://example.test/manifest','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)",db))
+                {
+                    setup.Parameters.AddWithValue(tenant); setup.Parameters.AddWithValue(installation);
+                    setup.Parameters.AddWithValue(Guid.NewGuid()); setup.Parameters.AddWithValue(Guid.NewGuid()); await setup.ExecuteNonQueryAsync();
+                }
+                await using var vault=new VaultFixture(); await vault.StartAsync();
+                using var replayStore=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+                var reserved=await replayStore.ReserveAuthorizationCheckWithTimeAsync(receiver,input.CheckId,default); Assert.NotNull(reserved);
+                using var live=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default); Assert.NotNull(live);
+                var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],DateTimeOffset.UtcNow.AddMinutes(1));
+                await using (var tx=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await using var durability=new NpgsqlCommand("SELECT current_setting('fsync')='on' AND current_setting('full_page_writes')='on'",db,tx);
+                    Assert.Equal(true,await durability.ExecuteScalarAsync());
+                    var reservation=await IntegrationAuthorizationReservation.ReserveWithIntrospectionAsync(db,tx,binding,input,verified,reserved,live,Guid.NewGuid(),default);
+                    Assert.NotNull(reservation); await tx.CommitAsync();
+                    Assert.True(live.IsFreshForCommit); Assert.True(reserved.IsFreshForCommit(DateTimeOffset.UtcNow));
+                }
+                var staleInput=input with { CheckId=Guid.NewGuid() };
+                var staleReservation=await replayStore.ReserveAuthorizationCheckWithTimeAsync(receiver,staleInput.CheckId,default); Assert.NotNull(staleReservation);
+                using var staleLive=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,staleInput,verified,receiver,1,clientId,secret,Guid.NewGuid(),default); Assert.NotNull(staleLive);
+                await using (var tx=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveWithIntrospectionAsync(db,tx,binding with { Revision=2 },staleInput,verified,staleReservation,staleLive,Guid.NewGuid(),default));
+                    await tx.RollbackAsync();
+                }
             }
             Assert.DoesNotContain(token,result.ToString());
         }

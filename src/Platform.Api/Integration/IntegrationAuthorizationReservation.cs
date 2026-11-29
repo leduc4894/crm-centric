@@ -15,6 +15,18 @@ internal sealed record IntegrationAuthorizationReservationTimes(DateTimeOffset R
 // short-lived evidence before responding. No network is performed here.
 internal static class IntegrationAuthorizationReservation
 {
+    // The caller must still hold and recheck current tenant, installation,
+    // approved action and receiver policy locks before invoking this method.
+    internal static async Task<IntegrationAuthorizationReservationTimes?> ReserveWithIntrospectionAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
+        ResolvedIntegrationReceiver binding,AuthorizationGateInput input,VerifiedIntegrationActionToken token,VaultReplayTimeEvidence replay,
+        IntegrationIntrospectionEvidence introspection,Guid correlation,CancellationToken ct)
+    {
+        if (binding is null || input is null || introspection is null || binding.Revision<=0 ||
+            !introspection.TryTake(input,binding.ReceiverId,binding.Revision)) return null;
+        var result=await ReserveAsync(connection,transaction,binding,input,token,replay,correlation,ct);
+        return result is not null && introspection.IsFreshForCommit ? result : null;
+    }
+
     internal static async Task<IntegrationAuthorizationReservationTimes?> ReserveAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
         ResolvedIntegrationReceiver binding,AuthorizationGateInput input,VerifiedIntegrationActionToken token,VaultReplayTimeEvidence evidence,Guid correlation,CancellationToken ct)
     {
