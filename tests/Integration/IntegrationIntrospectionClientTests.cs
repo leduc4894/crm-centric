@@ -59,10 +59,11 @@ public sealed class IntegrationIntrospectionClientTests
         using var leaf=unsignedLeaf.CopyWithPrivateKey(leafKey);
         using var signing=RSA.Create(2048); var key=new RsaSecurityKey(signing) { KeyId="fixture" };
         const string issuer="https://issuer.example",audience="https://receiver.example",clientId="operator-client",secretText="fixture-only-secret";
-        var payload=new JsonObject { ["iss"]=issuer,["aud"]=audience,["typ"]="Bearer",["client_id"]="module-client",["exp"]=DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds(),["scope"]="demo.read" };
+        var scopeText=scenario=="evidence" ? "demo.actions.invoke" : "demo.read";
+        var payload=new JsonObject { ["iss"]=issuer,["aud"]=audience,["typ"]="Bearer",["client_id"]="module-client",["exp"]=DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds(),["scope"]=scopeText };
         var token=new JsonWebTokenHandler().CreateToken(payload.ToJsonString(),new SigningCredentials(key,SecurityAlgorithms.RsaSha256));
         var verified=await IntegrationActionTokenValidator.ValidateAsync(token,issuer,audience,[key],[SecurityAlgorithms.RsaSha256]); Assert.NotNull(verified);
-        var response=new JsonObject { ["active"]=scenario!="inactive",["iss"]=issuer,["aud"]=audience,["client_id"]="module-client",["exp"]=verified.ExpiresAt.ToUnixTimeSeconds(),["scope"]="demo.read" }.ToJsonString();
+        var response=new JsonObject { ["active"]=scenario!="inactive",["iss"]=issuer,["aud"]=audience,["client_id"]="module-client",["exp"]=verified.ExpiresAt.ToUnixTimeSeconds(),["scope"]=scopeText }.ToJsonString();
         if (scenario=="duplicate") response=response.Insert(1,"\"active\":true,");
         var calls=0; var authenticated=false; var tokenMatched=false;
         var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
@@ -102,7 +103,7 @@ public sealed class IntegrationIntrospectionClientTests
             if (scenario=="stale") { await Task.Delay(TimeSpan.FromMilliseconds(5100)); Assert.False(result.IsFresh); }
             if (scenario=="evidence")
             {
-                var input=new AuthorizationGateInput(Guid.NewGuid(),Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),token);
+                var input=new AuthorizationGateInput(Guid.NewGuid(),Guid.NewGuid(),"demo.echo.v1",new Uri("https://demo.example.net/api/v1/actions/echo"),new string('a',64),token);
                 var receiver=Guid.NewGuid();
                 using var first=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default);
                 Assert.NotNull(first); Assert.DoesNotContain(token,first.ToString());
@@ -135,22 +136,28 @@ public sealed class IntegrationIntrospectionClientTests
                 var certificateEvidence=new IntegrationReceiverCertificateEvidence(new string('a',64),DateTimeOffset.UtcNow.AddMinutes(1));
                 var snapshot=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
                     receivers=new[] { new { id=receiver,certificateSha256=certificateEvidence.CertificateSha256,status="active" } },
-                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=Array.Empty<string>(),status="active" } }
+                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { scopeText },status="active" } }
                 });
                 Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(db,snapshot,0,Guid.NewGuid(),default));
                 var revokedSnapshot=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
                     receivers=new[] { new { id=receiver,certificateSha256=certificateEvidence.CertificateSha256,status="revoked" } },
-                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=Array.Empty<string>(),status="active" } }
+                    bindings=new[] { new { issuer,clientId="module-client",audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { scopeText },status="active" } }
                 });
                 await using var concurrent=new NpgsqlConnection(networkFixture.MigrationConnectionString); await concurrent.OpenAsync();
                 var reserved=await replayStore.ReserveAuthorizationCheckWithTimeAsync(receiver,input.CheckId,default); Assert.NotNull(reserved);
                 using var live=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,verified,receiver,1,clientId,secret,Guid.NewGuid(),default); Assert.NotNull(live);
-                var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],certificateEvidence.ExpiresAt);
+                var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[scopeText],certificateEvidence.ExpiresAt);
+                var manifestBytes=File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"../../../../../tests/Contract/fixtures/wave3-publisher/manifest.json"));
+                var manifest=ManifestValidator.Validate(manifestBytes,new VerifiedPublisher("com.example.demo","fixture-publisher-1",1,Convert.ToHexStringLower(SHA256.HashData(manifestBytes)),"demo.",[new Uri("https://demo.example.net")]));
                 await using (var tx=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await using var durability=new NpgsqlCommand("SELECT current_setting('fsync')='on' AND current_setting('full_page_writes')='on'",db,tx);
                     Assert.Equal(true,await durability.ExecuteScalarAsync());
-                    var reservation=await IntegrationAuthorizationReservation.ReserveWithCurrentReceiverAsync(db,tx,binding,certificateEvidence,input,verified,reserved,live,Guid.NewGuid(),default);
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveApprovedActionAsync(db,tx,binding,certificateEvidence,input,verified,reserved,live,manifest,[],Guid.NewGuid(),default));
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveApprovedActionAsync(db,tx,binding,certificateEvidence,input with { ActionId="demo.other.v1" },verified,reserved,live,manifest,[scopeText],Guid.NewGuid(),default));
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveApprovedActionAsync(db,tx,binding,certificateEvidence,input with { ActionEndpoint=new Uri("https://demo.example.net/api/v1/actions/echo?extra=1") },verified,reserved,live,manifest,[scopeText],Guid.NewGuid(),default));
+                    Assert.Null(await IntegrationAuthorizationReservation.ReserveApprovedActionAsync(db,tx,binding with { Scopes=[] },certificateEvidence,input,verified,reserved,live,manifest,[scopeText],Guid.NewGuid(),default));
+                    var reservation=await IntegrationAuthorizationReservation.ReserveApprovedActionAsync(db,tx,binding,certificateEvidence,input,verified,reserved,live,manifest,[scopeText],Guid.NewGuid(),default);
                     Assert.NotNull(reservation);
                     var revoke=IntegrationReceiverTrustStore.ReplaceAsync(concurrent,revokedSnapshot,1,Guid.NewGuid(),default);
                     Assert.NotSame(revoke,await Task.WhenAny(revoke,Task.Delay(150)));

@@ -15,6 +15,20 @@ internal sealed record IntegrationAuthorizationReservationTimes(DateTimeOffset R
 // short-lived evidence before responding. No network is performed here.
 internal static class IntegrationAuthorizationReservation
 {
+    // Manifest and approval must have been cryptographically reverified from
+    // the currently locked active installation in this same transaction.
+    internal static Task<IntegrationAuthorizationReservationTimes?> ReserveApprovedActionAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
+        ResolvedIntegrationReceiver candidate,IntegrationReceiverCertificateEvidence peer,AuthorizationGateInput input,VerifiedIntegrationActionToken token,
+        VaultReplayTimeEvidence replay,IntegrationIntrospectionEvidence introspection,ValidatedManifest manifest,IReadOnlyCollection<string> approvedScopes,
+        Guid correlation,CancellationToken ct)
+    {
+        if (candidate is null || input?.ActionEndpoint is null || token is null || manifest is null || approvedScopes is null ||
+            !IntegrationApprovedAction.Matches(manifest,input.ActionId,input.ActionEndpoint.OriginalString,token.Scopes,candidate.Scopes) ||
+            !IntegrationApprovedAction.Matches(manifest,input.ActionId,input.ActionEndpoint.OriginalString,token.Scopes,approvedScopes))
+            return Task.FromResult<IntegrationAuthorizationReservationTimes?>(null);
+        return ReserveWithCurrentReceiverAsync(connection,transaction,candidate,peer,input,token,replay,introspection,correlation,ct);
+    }
+
     // Take the tenant/installation/approval locks before calling this: trust
     // revision is read under a shared lock held through the caller's commit.
     // Peer must have been verified from the actual mTLS connection.
