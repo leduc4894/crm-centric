@@ -73,9 +73,16 @@ internal sealed class KeycloakClientDisable : IDisposable
     // Test-only seam for an isolated Keycloak with numeric loopback HTTP.
     internal static KeycloakClientDisable CreateLoopbackFixture(Uri origin)
     {
-        if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttp || !IPAddress.TryParse(origin.Host,out var address) || !IPAddress.IsLoopback(address) ||
+        if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttp ||
+            !(string.Equals(origin.Host,"localhost",StringComparison.OrdinalIgnoreCase) || IPAddress.TryParse(origin.Host,out var address) && IPAddress.IsLoopback(address)) ||
             origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0) throw new ArgumentException();
-        return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,PooledConnectionLifetime=TimeSpan.Zero }) {
+        return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,PooledConnectionLifetime=TimeSpan.Zero,
+            ConnectCallback=async (context,ct) => {
+                if (!string.Equals(context.DnsEndPoint.Host,origin.Host,StringComparison.OrdinalIgnoreCase) || context.DnsEndPoint.Port!=origin.Port) throw new InvalidOperationException();
+                var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+                try { await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback,origin.Port),ct); return new NetworkStream(socket,ownsSocket:true); }
+                catch { socket.Dispose(); throw; }
+            } }) {
             BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan
         });
     }

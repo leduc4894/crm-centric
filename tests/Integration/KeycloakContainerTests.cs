@@ -132,10 +132,12 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         var secondToken=secondEnvelope.RootElement.GetProperty("access_token").GetString()!;
         using (var beforeDisable=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(beforeDisable.RootElement.GetProperty("active").GetBoolean());
         var internalId=create.Headers.Location!.Segments.Last();
-        using var keycloak=Platform.Infrastructure.Integration.KeycloakClientDisable.CreateLoopbackFixture(new Uri($"http://127.0.0.1:{stack.Port}/"));
+        using var keycloak=Platform.Infrastructure.Integration.KeycloakClientDisable.CreateLoopbackFixture(new Uri(stack.BaseUrl+"/"));
         Assert.False(await keycloak.DisableAsync(admin.DefaultRequestHeaders.Authorization!.Parameter!,"crm-local",Guid.Parse(internalId),clientId+"-wrong",Guid.NewGuid(),default));
         using (var afterMismatch=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(afterMismatch.RootElement.GetProperty("active").GetBoolean());
-        var disable=await keycloak.DisableAsync(admin.DefaultRequestHeaders.Authorization!.Parameter!,"crm-local",Guid.Parse(internalId),clientId,Guid.NewGuid(),default);
+        var disableTarget=new Platform.Infrastructure.Integration.InstallationDisableIssuer(stack.BaseUrl+"/realms/crm-local",clientId,"fixture-receiver",stack.BaseUrl,"crm-local",Guid.Parse(internalId),Guid.NewGuid());
+        Assert.False(await Platform.Infrastructure.Integration.InstallationDisableIssuerAdapter.DisableAsync(disableTarget with { Issuer=stack.BaseUrl+"/realms/wrong" },stack.BaseUrl,"crm-local",keycloak,admin.DefaultRequestHeaders.Authorization!.Parameter!,default));
+        var disable=await Platform.Infrastructure.Integration.InstallationDisableIssuerAdapter.DisableAsync(disableTarget,stack.BaseUrl,"crm-local",keycloak,admin.DefaultRequestHeaders.Authorization!.Parameter!,default);
         Assert.True(disable);
         using var oldToken=await Introspect("fixture-crm-gate",gateSecret,secondToken);
         Assert.False(oldToken.RootElement.GetProperty("active").GetBoolean());
