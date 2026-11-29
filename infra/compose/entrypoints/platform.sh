@@ -34,11 +34,14 @@ if [[ "$service" == crm-bootstrap ]]; then
     unset value migrator_file application_file LOCAL_BOOTSTRAP_ADMIN_CONNECTION_FILE LOCAL_BOOTSTRAP_MIGRATOR_SECRET_FILE LOCAL_BOOTSTRAP_APPLICATION_SECRET_FILE
     exec dotnet "$assembly" --local-bootstrap
 fi
-# Do not allow .NET command-line configuration to replace the mounted file.
-[[ $# -eq 0 ]] || fail
+# Only the migrator's exact policy operation may receive arguments; arbitrary
+# .NET configuration overrides must not replace the mounted connection file.
+if [[ $# -ne 0 ]]; then
+    [[ "$service" == crm-migrate && $# -eq 2 && "$1" == --installation-policy && "$2" == /* ]] || fail
+fi
 [[ -z ${LocalBootstrap__AdminConnectionString:-} ]] || fail
 read_secret "${PLATFORM_CONNECTION_FILE:-/run/secrets/platform_connection}"
 [[ -z ${ConnectionStrings__Platform:-} ]] || fail
 export ConnectionStrings__Platform="$value"
 unset value PLATFORM_CONNECTION_FILE
-exec dotnet "$assembly"
+exec dotnet "$assembly" "$@"

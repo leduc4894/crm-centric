@@ -5,9 +5,42 @@ using Npgsql;
 using Platform.Infrastructure.Configuration;
 using Platform.Infrastructure.Persistence;
 using Platform.Infrastructure.Observability;
+using Platform.Infrastructure.Integration;
+using System.Text;
+using System.Text.Json;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.Length == 2 && args[0] == "--installation-policy")
+{
+    try
+    {
+        if (!Path.IsPathFullyQualified(args[1]) || new FileInfo(args[1]).Length is <1 or >1048576) throw new ArgumentException();
+        using var document=JsonDocument.Parse(await File.ReadAllBytesAsync(args[1]),new JsonDocumentOptions { MaxDepth=20,AllowDuplicateProperties=false });
+        var root=document.RootElement;
+        string[] names=["trust","allowedOrigins","privateNetworks","expectedTrustRevision","expectedEgressRevision"];
+        if (root.ValueKind!=JsonValueKind.Object || root.GetPropertyCount()!=names.Length ||
+            root.EnumerateObject().Any(property => !names.Contains(property.Name,StringComparer.Ordinal))) throw new ArgumentException();
+        static string[] Strings(JsonElement value) => value.EnumerateArray().Select(item => item.GetString() ?? throw new ArgumentException()).ToArray();
+        var trust=Encoding.UTF8.GetBytes(root.GetProperty("trust").GetRawText());
+        var origins=Strings(root.GetProperty("allowedOrigins")); var networks=Strings(root.GetProperty("privateNetworks"));
+        var expectedTrust=root.GetProperty("expectedTrustRevision").GetInt64(); var expectedEgress=root.GetProperty("expectedEgressRevision").GetInt64();
+        var connectionOptions=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        await using var connection=new NpgsqlConnection(connectionOptions.ConnectionString);
+        await connection.OpenAsync();
+        await using var transaction=await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+        await InstallationOperatorBootstrap.ApplyAsync(connection,transaction,trust,origins,networks,expectedTrust,expectedEgress,Guid.ParseExact(correlationId,"N"),CancellationToken.None);
+        try { await transaction.CommitAsync(); }
+        catch { ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_policy_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN"); return 1; }
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate","installation_policy_updated",correlationId,status:"updated");
+        return 0;
+    }
+    catch
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_policy_failed",correlationId,reasonToken:"INSTALL_OPERATOR_UNAVAILABLE");
+        return 1;
+    }
+}
 if (args.Length > 0)
 {
     var local = args.Length == 1 && args[0] == "--local-bootstrap";

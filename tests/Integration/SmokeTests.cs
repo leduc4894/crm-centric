@@ -9,6 +9,36 @@ namespace Integration;
 
 public sealed class SmokeTests
 {
+    [Fact]
+    public async Task Migrator_entrypoint_accepts_only_the_installation_policy_command()
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var directory=Path.Combine(Path.GetTempPath(),"crm-operator-entry-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var secret=Path.Combine(directory,"connection"); var policy=Path.Combine(directory,"policy.json"); var dotnet=Path.Combine(directory,"dotnet");
+        try
+        {
+            await File.WriteAllTextAsync(secret,"fixture-secret"); File.SetUnixFileMode(secret,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+            await File.WriteAllTextAsync(policy,"{}");
+            await File.WriteAllTextAsync(dotnet,"#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+            File.SetUnixFileMode(dotnet,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+            var start=new ProcessStartInfo("bash") { WorkingDirectory=root.FullName,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true };
+            start.ArgumentList.Add("infra/compose/entrypoints/platform.sh"); start.ArgumentList.Add("migrator");
+            start.ArgumentList.Add("--installation-policy"); start.ArgumentList.Add(policy);
+            start.Environment["PATH"]=directory+":"+Environment.GetEnvironmentVariable("PATH");
+            start.Environment["PLATFORM_CONNECTION_FILE"]=secret; start.Environment.Remove("ConnectionStrings__Platform");
+            start.Environment.Remove("LocalBootstrap__AdminConnectionString");
+            using var process=Process.Start(start)!; var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync(); var output=await stdout; var error=await stderr;
+            Assert.Equal(0,process.ExitCode); Assert.Contains("--installation-policy",output); Assert.Contains(policy,output);
+            Assert.DoesNotContain("fixture-secret",output+error);
+        }
+        finally { Directory.Delete(directory,true); }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

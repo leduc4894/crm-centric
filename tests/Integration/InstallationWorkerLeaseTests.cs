@@ -2620,6 +2620,52 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Operator_process_publishes_policy_using_the_migration_owner()
+    {
+        var path=Path.Combine(Path.GetTempPath(),"crm-policy-"+Guid.NewGuid().ToString("N")+".json");
+        var password=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString).Password!;
+        try
+        {
+            await File.WriteAllTextAsync(path,"""
+                {"trust":{"publishers":[],"namespaces":[]},"allowedOrigins":["https://module.example"],"privateNetworks":[],"expectedTrustRevision":0,"expectedEgressRevision":0}
+                """);
+            var result=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,
+                arguments:["--installation-policy",path]);
+            Assert.Equal(0,result.ExitCode);
+            Assert.DoesNotContain(password,result.StandardOutput+result.StandardError);
+            Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+            Assert.Equal(1L,await Exec(owner,"SELECT revision FROM platform.installation_egress_policy_head"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Operator_process_rejects_invalid_policy_and_untrusted_role_without_writes()
+    {
+        var path=Path.Combine(Path.GetTempPath(),"crm-policy-"+Guid.NewGuid().ToString("N")+".json");
+        var marker=Guid.NewGuid().ToString("N");
+        try
+        {
+            await File.WriteAllTextAsync(path,"{\"secret_marker\":\""+marker+"\"}");
+            var malformed=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-policy",path]);
+            Assert.NotEqual(0,malformed.ExitCode); Assert.DoesNotContain(marker,malformed.StandardOutput+malformed.StandardError);
+            using (var error=JsonDocument.Parse(malformed.StandardError.Trim()))
+            {
+                Assert.Equal("INSTALL_OPERATOR_UNAVAILABLE",error.RootElement.GetProperty("reasonToken").GetString());
+                Assert.True(Guid.TryParse(error.RootElement.GetProperty("correlationId").GetString(),out var id)); Assert.NotEqual(Guid.Empty,id);
+            }
+            await File.WriteAllTextAsync(path,"""
+                {"trust":{"publishers":[],"namespaces":[]},"allowedOrigins":["https://module.example"],"privateNetworks":[],"expectedTrustRevision":0,"expectedEgressRevision":0}
+                """);
+            var unauthorized=await MigratorProcess.RunAsync(db.AdminConnectionString,db.ApplicationRole,arguments:["--installation-policy",path]);
+            Assert.NotEqual(0,unauthorized.ExitCode);
+            Assert.Equal(0L,await Exec(owner,"SELECT revision FROM platform.installation_trust_head"));
+            Assert.Equal(0L,await Exec(owner,"SELECT revision FROM platform.installation_egress_policy_head"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task Operator_bootstrap_validates_and_atomically_publishes_trust_and_egress()
     {
         var snapshot="{\"publishers\":[],\"namespaces\":[]}"u8.ToArray();
