@@ -12,6 +12,19 @@ from unittest.mock import patch
 from scripts.ci.jobs import JobError, execute
 
 class ProcessTests(unittest.TestCase):
+    def test_python_suite_failure_diagnostics_hash_ids_without_disclosing_names(self):
+        import hashlib
+        from scripts.ci.jobs import python_suite_failure_diagnostic
+        rows=[{'id':'test_contract.TestCase.test_private_sentinel','outcome':'failed'},
+              {'id':'test_contract.TestCase.test_success','outcome':'passed'},
+              {'id':'test_contract.TestCase.test_skip','outcome':'skipped'}]
+        result=python_suite_failure_diagnostic(rows)
+        self.assertEqual(sorted([hashlib.sha256(rows[0]['id'].encode()).hexdigest(),
+                                 hashlib.sha256(rows[2]['id'].encode()).hexdigest()]),result['testIdentityHashes'])
+        self.assertNotIn('private_sentinel',str(result))
+        self.assertEqual(2,result['nonpassing'])
+        self.assertEqual({'nonpassing':1,'testIdentityHashes':[]},python_suite_failure_diagnostic([{'id':'x'*1025,'outcome':'failed'}]))
+        self.assertEqual({'nonpassing':0,'testIdentityHashes':[]},python_suite_failure_diagnostic('private_sentinel'))
     def test_timeout_terminates_child_that_ignores_term(self):
         self.assert_timeout_terminates_ready_child(startup_delay=0)
 

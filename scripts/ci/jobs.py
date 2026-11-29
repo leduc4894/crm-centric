@@ -1,5 +1,6 @@
 """Isolated locked job runner. Raw subprocess diagnostics never leave this process."""
 import argparse
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -23,6 +24,20 @@ def verify_versions(actual):
 
 class JobError(Exception):
     def __init__(self, token): self.token = token
+
+def python_suite_failure_diagnostic(rows):
+    """Expose bounded hashes of failing identities, never child-owned text."""
+    if not isinstance(rows,list) or len(rows)>100000:
+        return {'nonpassing':0,'testIdentityHashes':[]}
+    hashes=[]; nonpassing=0
+    for row in rows:
+        if not isinstance(row,dict) or row.get('outcome') not in ('failed','skipped'):
+            continue
+        nonpassing+=1
+        identity=row.get('id')
+        if isinstance(identity,str) and 0<len(identity)<=1024 and len(hashes)<100:
+            hashes.append(hashlib.sha256(identity.encode('utf-8',errors='replace')).hexdigest())
+    return {'nonpassing':nonpassing,'testIdentityHashes':sorted(set(hashes))}
 
 def merge_browser_evidence(regular, provider, contacts):
     from scripts.ci.summary import parse_cases
@@ -654,7 +669,11 @@ def main():
                     execute([sys.executable,'-m','scripts.ci.unittest_report',directory,str(output)])
                 finally:
                     if output.is_file():
-                        report['suites'].append({'name':name,'tests':json.loads(output.read_text())})
+                        cases=json.loads(output.read_text())
+                        report['suites'].append({'name':name,'tests':cases})
+                        diagnostic=python_suite_failure_diagnostic(cases)
+                        if diagnostic['nonpassing']:
+                            print(json.dumps({'reasonToken':'CI_PYTHON_TEST_IDENTITIES',**diagnostic}))
             if args.job == 'ci-tests':
                 for command in ci_tests_prerequisites():
                     execute(command)
