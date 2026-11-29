@@ -2432,6 +2432,77 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Worker_process_refuses_partial_privileges_without_exposing_connection()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        using var process=StartWorkerProcess(connection,db.ApplicationRole);
+        var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); throw; }
+        var output=await stdout; var error=await stderr;
+        Assert.NotEqual(0,process.ExitCode); Assert.DoesNotContain(workerPassword,output); Assert.DoesNotContain(workerPassword,error);
+        Assert.DoesNotContain(connection,output); Assert.DoesNotContain(connection,error);
+        using var diagnostic=JsonDocument.Parse(error.Trim());
+        Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",diagnostic.RootElement.GetProperty("reasonToken").GetString());
+        Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(),out var correlation)); Assert.NotEqual(Guid.Empty,correlation);
+        Assert.Equal("pending",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+    }
+
+    [Fact]
+    public async Task Worker_process_claims_guarded_work_and_stops_on_sigterm()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await GrantRuntimeFunctionsAsync();
+        var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        using var process=StartWorkerProcess(connection,db.ApplicationRole);
+        var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            object? state=null;
+            while (!process.HasExited && !timeout.IsCancellationRequested)
+            {
+                state=await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
+                if (Equals(state,"leased")) break;
+                await Task.Delay(50,timeout.Token);
+            }
+            Assert.Equal("leased",state); Assert.False(process.HasExited);
+            var signal=new System.Diagnostics.ProcessStartInfo("kill") { UseShellExecute=false };
+            signal.ArgumentList.Add("-TERM"); signal.ArgumentList.Add(process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using var sender=System.Diagnostics.Process.Start(signal)!; await sender.WaitForExitAsync(timeout.Token); Assert.Equal(0,sender.ExitCode);
+            await process.WaitForExitAsync(timeout.Token); Assert.Equal(0,process.ExitCode);
+            var output=await stdout; var error=await stderr;
+            Assert.DoesNotContain(workerPassword,output); Assert.DoesNotContain(workerPassword,error);
+            Assert.DoesNotContain(connection,output); Assert.DoesNotContain(connection,error);
+            using var diagnostic=JsonDocument.Parse(output.Trim());
+            Assert.Equal("stopped",diagnostic.RootElement.GetProperty("status").GetString());
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); }
+        }
+    }
+
+    private static System.Diagnostics.Process StartWorkerProcess(string connection,string applicationRole)
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        if (root is null) throw new InvalidOperationException("worker test root unavailable");
+        var start=new System.Diagnostics.ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
+#if DEBUG
+        const string configuration="Debug";
+#else
+        const string configuration="Release";
+#endif
+        start.ArgumentList.Add(Path.Combine(root.FullName,"src/Platform.InstallationWorker/bin",configuration,"net10.0/Platform.InstallationWorker.dll"));
+        start.Environment["ConnectionStrings__InstallationWorker"]=connection;
+        start.Environment["Database__ApplicationRole"]=applicationRole;
+        return System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("worker test process unavailable");
+    }
+
+    [Fact]
     public async Task Runtime_scans_work_with_one_verified_database_identity()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);

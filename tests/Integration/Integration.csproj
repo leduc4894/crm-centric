@@ -11,5 +11,6 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/Platform.Api/Platform.Api.csproj" />
+    <ProjectReference Include="../../src/Platform.InstallationWorker/Platform.InstallationWorker.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

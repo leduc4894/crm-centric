@@ -48,6 +48,12 @@ public sealed class ContainerImages : IAsyncLifetime
     }
 
     public static Task<Capture> Docker(params string[] args) => Docker(true, args);
+    public static async Task<Capture> BuildSerialized(params string[] args)
+    {
+        await BuildLock.WaitAsync();
+        try { return await Docker(args); }
+        finally { BuildLock.Release(); }
+    }
     public static Task<Capture> Docker(bool requireSuccess, params string[] args) => Docker(requireSuccess, args, null);
     public static async Task<Capture> Docker(bool requireSuccess, string[] args, IReadOnlyDictionary<string, string>? fixtureSecretFiles)
     {
