@@ -1009,6 +1009,29 @@ print(r.stdout.strip())
         Assert.Equal(SHA256.HashData(decoded),await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",issued.ChallengeId));
         Assert.True(issued.ExpiresAt>issued.IssuedAt);
         Assert.Null(await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement+1,"issuer","subject",generation,CancellationToken.None));
+        var key=RandomNumberGenerator.GetBytes(32);
+        var source=$"/modules/{issued.ModuleId}/installations/{installation:D}";
+        var frame=$"crm-install-challenge-v1\nPOST\n/.well-known/crm-installation-challenge\n{issued.ChallengeId:D}\n{installation:D}\n{issued.ManifestHash}\n{source}\n{issued.Nonce}\n{issued.ExpiresAt}\n";
+        var challengeResponse=new JsonObject { ["challengeId"]=issued.ChallengeId.ToString("D"),["installationId"]=installation.ToString("D"),["manifestHash"]=issued.ManifestHash,
+            ["source"]=source,["nonce"]=issued.Nonce,["expiresAt"]=issued.ExpiresAt,["signature"]=Base64Url.EncodeToString(HMACSHA256.HashData(key,Encoding.ASCII.GetBytes(frame))) };
+        var responseBytes=Encoding.UTF8.GetBytes(challengeResponse.ToJsonString());
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",Guid.NewGuid(),issued,responseBytes,key,CancellationToken.None));
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,new byte[32],CancellationToken.None));
+            Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            await tx.RollbackAsync();
+        }
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            await tx.CommitAsync();
+        }
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            await tx.RollbackAsync();
+        }
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
