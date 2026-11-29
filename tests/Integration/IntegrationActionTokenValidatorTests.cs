@@ -23,6 +23,7 @@ public sealed class IntegrationActionTokenValidatorTests
         var result=await IntegrationActionTokenValidator.ValidateAsync(token,Issuer,Audience,[key],[SecurityAlgorithms.RsaSha256]);
         Assert.NotNull(result); Assert.Equal("client-1",result.ClientId); Assert.Equal(Issuer,result.Issuer); Assert.Equal(Audience,result.Audience);
         Assert.Equal(new[] { "demo.read","demo.write" },result.Scopes); Assert.Null(result.NotBefore);
+        Assert.True(CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(token)),result.TokenHash.AsSpan()));
         var notBefore=DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds();
         var withNotBefore=Payload().Insert(1,$"\"nbf\":{notBefore},");
         var timed=await IntegrationActionTokenValidator.ValidateAsync(Sign(withNotBefore,key),Issuer,Audience,[key],[SecurityAlgorithms.RsaSha256]);

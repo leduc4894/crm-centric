@@ -1,12 +1,13 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Platform.Api.Integration;
 
-internal sealed record VerifiedIntegrationActionToken(string Issuer,string ClientId,string Audience,DateTimeOffset ExpiresAt,DateTimeOffset? NotBefore,ImmutableArray<string> Scopes)
+internal sealed record VerifiedIntegrationActionToken(string Issuer,string ClientId,string Audience,DateTimeOffset ExpiresAt,DateTimeOffset? NotBefore,ImmutableArray<string> Scopes,ImmutableArray<byte> TokenHash)
 {
     public override string ToString() => nameof(VerifiedIntegrationActionToken);
 }
@@ -64,7 +65,13 @@ internal static class IntegrationActionTokenValidator
                 scopes=[.. parts.Distinct(StringComparer.Ordinal)];
             }
             var notBefore=nbf.ValueKind==JsonValueKind.Number ? DateTimeOffset.FromUnixTimeSeconds(nbf.GetInt64()) : (DateTimeOffset?)null;
-            return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes);
+            var tokenBytes=Encoding.UTF8.GetBytes(token); byte[]? digest=null;
+            try
+            {
+                digest=SHA256.HashData(tokenBytes);
+                return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes,ImmutableArray.CreateRange(digest));
+            }
+            finally { CryptographicOperations.ZeroMemory(tokenBytes); if (digest is not null) CryptographicOperations.ZeroMemory(digest); }
         }
         catch (Exception error) when (error is JsonException or FormatException or ArgumentException or InvalidOperationException or SecurityTokenException)
         { return null; }
@@ -75,7 +82,7 @@ internal static class IntegrationActionTokenValidator
         }
     }
 
-    private static bool ValidAudience(JsonElement aud,string expected)
+    internal static bool ValidAudience(JsonElement aud,string expected)
     {
         if (aud.ValueKind==JsonValueKind.String) return aud.ValueEquals(expected);
         if (aud.ValueKind!=JsonValueKind.Array) return false;
