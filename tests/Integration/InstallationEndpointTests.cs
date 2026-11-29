@@ -472,6 +472,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         }
         Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         Assert.Equal("disabled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(id,await Execute("SELECT installation_id FROM platform.peek_installation_disable($1)",tenant));
+        Assert.Null(await Execute("SELECT installation_id FROM platform.peek_installation_disable($1)",other));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.list_installation_disable_tenants(NULL,100) WHERE tenant_id=$1",tenant));
         Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
         Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.disable_requested'",tenant,id));
         var blockedReactivation=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='active' WHERE tenant_id=$1 AND id=$2",tenant,id));
