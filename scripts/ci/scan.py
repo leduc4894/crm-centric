@@ -630,7 +630,8 @@ def mvp_evidence(reports, gaps, run, empty_restores=()):
 
 
 def run_repository_mvp(scanners, root, run):
-    reports={};gaps=[];empty_restores=()
+    reports={kind:ScanSummary(run,'incomplete','CI_SCAN_INCOMPLETE',str(uuid.uuid4()))
+             for kind in ('gitleaks','trivy')};gaps=[];empty_restores=()
     try:
         if set(scanners)!={'gitleaks','trivy'}: raise ScanError()
         # Scan both required classes independently, preserving findings even if
