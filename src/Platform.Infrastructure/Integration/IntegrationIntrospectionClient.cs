@@ -38,17 +38,20 @@ public sealed class IntegrationIntrospectionClient : IDisposable
     private readonly FetchPolicy policy;
     private readonly Func<string,CancellationToken,Task<IPAddress[]>> resolve;
     private readonly X509Certificate2? trustRoot;
+    private readonly bool strictRevocation;
 
     public IntegrationIntrospectionClient(Uri endpoint,IReadOnlyCollection<string> operatorOrigins,IReadOnlyCollection<IPNetwork> privateNetworks,
-        Func<string,CancellationToken,Task<IPAddress[]>> resolve) : this(endpoint,operatorOrigins,privateNetworks,resolve,null) { }
+        Func<string,CancellationToken,Task<IPAddress[]>> resolve) : this(endpoint,operatorOrigins,privateNetworks,resolve,null,true) { }
 
     // The custom root is a test seam only; production uses the system trust store.
     internal IntegrationIntrospectionClient(Uri endpoint,IReadOnlyCollection<string> operatorOrigins,IReadOnlyCollection<IPNetwork> privateNetworks,
-        Func<string,CancellationToken,Task<IPAddress[]>> resolve,X509Certificate2? trustRoot)
+        Func<string,CancellationToken,Task<IPAddress[]>> resolve,X509Certificate2? trustRoot,bool strictRevocation=false)
     {
         try
         {
             ArgumentNullException.ThrowIfNull(endpoint); ArgumentNullException.ThrowIfNull(operatorOrigins); ArgumentNullException.ThrowIfNull(privateNetworks); ArgumentNullException.ThrowIfNull(resolve);
+            if (trustRoot is null) strictRevocation=true;
+            if (strictRevocation && !OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) throw new ArgumentException();
             if (endpoint.OriginalString.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || endpoint.OriginalString.Contains('#') || privateNetworks.Count>256)
                 throw new ArgumentException();
             var origins=InstallationEgressPolicyProfile.Validate(operatorOrigins);
@@ -56,7 +59,7 @@ public sealed class IntegrationIntrospectionClient : IDisposable
             IPNetwork[] privateRanges=[IPNetwork.Parse("10.0.0.0/8"),IPNetwork.Parse("172.16.0.0/12"),IPNetwork.Parse("192.168.0.0/16"),IPNetwork.Parse("fc00::/7")];
             if (privateNetworks.Any(network => !privateRanges.Any(range => network.PrefixLength>=range.PrefixLength && range.Contains(network.BaseAddress)))) throw new ArgumentException();
             policy=new FetchPolicy(endpoint,operatorPrivateNetworks:privateNetworks); policy.Validate(endpoint);
-            this.endpoint=endpoint; this.resolve=resolve; this.trustRoot=trustRoot;
+            this.endpoint=endpoint; this.resolve=resolve; this.trustRoot=trustRoot; this.strictRevocation=strictRevocation;
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException)
         { throw new ArgumentException("INTEGRATION_AUTH_CONFIGURATION_INVALID"); }
@@ -95,8 +98,9 @@ public sealed class IntegrationIntrospectionClient : IDisposable
                 {
                     CertificateChainPolicy=new X509ChainPolicy
                     {
-                        DisableCertificateDownloads=true,ApplicationPolicy={new Oid("1.3.6.1.5.5.7.3.1")},RevocationMode=X509RevocationMode.Offline,
-                        VerificationFlags=X509VerificationFlags.IgnoreEndRevocationUnknown | X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown | X509VerificationFlags.IgnoreRootRevocationUnknown
+                        DisableCertificateDownloads=true,ApplicationPolicy={new Oid("1.3.6.1.5.5.7.3.1")},
+                        RevocationMode=strictRevocation ? X509RevocationMode.Offline : X509RevocationMode.NoCheck,
+                        VerificationFlags=X509VerificationFlags.NoFlag
                     }
                 }
             };

@@ -34,6 +34,7 @@ public sealed class IntegrationIntrospectionClientTests
     [InlineData("duplicate-type")]
     [InlineData("stale")]
     [InlineData("evidence")]
+    [InlineData("revocation-unknown")]
     public async Task Introspection_uses_bound_token_safe_https_and_live_response(string scenario)
     {
         await using var networkFixture=new PostgresFixture(); await networkFixture.InitializeAsync();
@@ -45,6 +46,13 @@ public sealed class IntegrationIntrospectionClientTests
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyCertSign,true));
         using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
+        using var leafKey=RSA.Create(2048);
+        var leafRequest=new CertificateRequest("CN=issuer-fixture.test",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        leafRequest.CertificateExtensions.Add(names.Build());
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
+        leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
+        using var unsignedLeaf=leafRequest.Create(certificate,DateTimeOffset.UtcNow.AddSeconds(-30),DateTimeOffset.UtcNow.AddMinutes(30),RandomNumberGenerator.GetBytes(16));
+        using var leaf=unsignedLeaf.CopyWithPrivateKey(leafKey);
         using var signing=RSA.Create(2048); var key=new RsaSecurityKey(signing) { KeyId="fixture" };
         const string issuer="https://issuer.example",audience="https://receiver.example",clientId="operator-client",secretText="fixture-only-secret";
         var payload=new JsonObject { ["iss"]=issuer,["aud"]=audience,["typ"]="Bearer",["client_id"]="module-client",["exp"]=DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds(),["scope"]="demo.read" };
@@ -54,7 +62,7 @@ public sealed class IntegrationIntrospectionClientTests
         if (scenario=="duplicate") response=response.Insert(1,"\"active\":true,");
         var calls=0; var authenticated=false; var tokenMatched=false;
         var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
+        builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(scenario=="revocation-unknown" ? leaf : certificate)));
         await using var server=builder.Build();
         server.Run(async http =>
         {
@@ -70,16 +78,16 @@ public sealed class IntegrationIntrospectionClientTests
         var port=new Uri(server.Urls.Single()).Port; var origin=$"https://issuer-fixture.test:{port}"; var endpoint=new Uri(origin+"/introspect");
         var networks=scenario=="address-denied" ? Array.Empty<System.Net.IPNetwork>() : new[] { System.Net.IPNetwork.Parse(address+"/32") };
         Task<IPAddress[]> Resolve(string host,CancellationToken ct) => Task.FromResult(scenario=="mixed-dns" ? new[] { address,IPAddress.Loopback } : new[] { address });
-        using var introspection=new IntegrationIntrospectionClient(endpoint,[origin],networks,Resolve,scenario=="untrusted" ? null : certificate);
+        using var introspection=new IntegrationIntrospectionClient(endpoint,[origin],networks,Resolve,scenario=="untrusted" ? null : certificate,scenario=="revocation-unknown");
         var secret=Encoding.UTF8.GetBytes(secretText);
         try
         {
-            if (scenario is "redirect" or "wrong-type" or "oversized" or "untrusted" or "wrong-token" or "address-denied" or "mixed-dns" or "duplicate-type")
+            if (scenario is "redirect" or "wrong-type" or "oversized" or "untrusted" or "wrong-token" or "address-denied" or "mixed-dns" or "duplicate-type" or "revocation-unknown")
             {
                 var error=await Assert.ThrowsAsync<IntegrationIntrospectionException>(() => introspection.IntrospectAsync(scenario=="wrong-token" ? token+"x" : token,verified.TokenHash.ToArray(),clientId,secret,Guid.NewGuid(),default));
                 Assert.Equal("INTEGRATION_AUTH_UNAVAILABLE",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
                 Assert.DoesNotContain(secretText,error.ToString()); Assert.DoesNotContain(token,error.ToString());
-                if (scenario is "wrong-token" or "address-denied" or "mixed-dns" or "untrusted") Assert.Equal(0,calls);
+                if (scenario is "wrong-token" or "address-denied" or "mixed-dns" or "untrusted" or "revocation-unknown") Assert.Equal(0,calls);
                 if (scenario=="redirect") Assert.Equal(1,calls);
                 return;
             }
