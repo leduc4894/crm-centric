@@ -1040,6 +1040,20 @@ print(r.stdout.strip())
             Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
             await tx.RollbackAsync();
         }
+        var beforeRevocation=await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement,"issuer","subject",generation,CancellationToken.None);
+        Assert.NotNull(beforeRevocation);
+        Assert.Equal(8L,await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),7L));
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,beforeRevocation,responseBytes,key,CancellationToken.None));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal(9L,await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),8L));
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,beforeRevocation,responseBytes,key,CancellationToken.None));
+            await tx.RollbackAsync();
+        }
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
