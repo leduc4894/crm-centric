@@ -118,6 +118,9 @@ public sealed class KeycloakContainerTests(ContainerImages images)
             ["grant_type"]="client_credentials",["client_id"]=clientId,["client_secret"]=secret
         }));
         Assert.NotEqual(HttpStatusCode.OK,afterDisable.StatusCode);
+        var logs=await ContainerImages.Docker(false,"logs",stack.Keycloak);
+        var capture=logs.Output+logs.Error;
+        Assert.False(new[] { secret,receiverSecret,gateSecret,token,secondToken }.Any(capture.Contains),"Sensitive issuer material detected; capture withheld.");
     }
     [Fact]
     public async Task Nonlocal_hostname_fails_before_startup_without_secret_output()
