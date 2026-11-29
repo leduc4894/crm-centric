@@ -1625,6 +1625,21 @@ print(r.stdout.strip())
             Assert.True(attempt.SecretDiscarded);
             Assert.Equal(1,connected);
         }
+        // A real lost COMMIT acknowledgement must not let the schema connector open a socket.
+        await using (var issuer = new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") })))
+        {
+            using var attempt = await issuer.IssueAsync(tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),default);
+            var options = new NpgsqlConnectionStringBuilder(connectionString) { SslMode=SslMode.Disable };
+            await using var proxy = await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+            options.Host="127.0.0.1"; options.Port=proxy.Port;
+            await using var consumer = new SchemaCapabilityClient(options.ConnectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),Open);
+            proxy.DropNextCommitAcknowledgement();
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.ConnectAsync(attempt,default));
+            Assert.Equal("INSTALL_PERMIT_COMMIT_UNKNOWN",unknown.Message);
+            Assert.True(proxy.DroppedCommit); Assert.True(attempt.SecretDiscarded); Assert.Equal(1,connected);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.ConnectAsync(attempt,default));
+            Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_schema_permits WHERE tenant_id=$1 AND id=$2",tenant,attempt.PermitId));
+        }
         var permitDowngrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128290000_InstallationSchemaPolicyLock"));
         Assert.Contains("forward fix", permitDowngrade.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
