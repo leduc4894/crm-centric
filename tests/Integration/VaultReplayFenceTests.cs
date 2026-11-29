@@ -8,6 +8,19 @@ namespace Integration;
 public sealed class VaultReplayFenceTests
 {
     [Fact]
+    public async Task Replay_writer_policy_rejects_root_and_accepts_narrow_create_only_profile()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var root=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var writer=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+        using var unsafeWriter=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(canDeleteMetadata:true),allowInsecureLoopback:true);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid();
+        Assert.False(await root.ReplayPolicyIsSafeAsync(receiver,check,default));
+        Assert.True(await writer.ReplayPolicyIsSafeAsync(receiver,check,default));
+        Assert.False(await unsafeWriter.ReplayPolicyIsSafeAsync(receiver,check,default));
+    }
+
+    [Fact]
     public async Task Vault_reservation_survives_restoring_an_older_separate_database_snapshot()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();

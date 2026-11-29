@@ -175,6 +175,43 @@ internal sealed class VaultKv2SecretStore : IDisposable
         return new VaultReplayTimeEvidence(receiver,check,time.Value,started);
     }
 
+    // The token may create a replay reservation but must not remove its
+    // metadata or restore/destroy its version. Privileged Vault administration
+    // and state recovery remain independently controlled responsibilities.
+    internal async Task<bool> ReplayPolicyIsSafeAsync(Guid receiver,Guid check,CancellationToken ct)
+    {
+        if (receiver==Guid.Empty || check==Guid.Empty) return false;
+        var suffix=$"authorization-replay/{receiver:N}/{check:N}";
+        var paths=new[] { $"{mount}/data/{suffix}",$"{mount}/metadata/{suffix}",$"{mount}/delete/{suffix}",$"{mount}/undelete/{suffix}",$"{mount}/destroy/{suffix}" };
+        var body=JsonSerializer.SerializeToUtf8Bytes(new { paths });
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"v1/sys/capabilities-self");
+            request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            using var response=await SendAsync(request,"VAULT_REPLAY_UNKNOWN",ct);
+            if (response.StatusCode!=HttpStatusCode.OK) return false;
+            var bytes=await ReadBoundedAsync(response,"VAULT_REPLAY_UNKNOWN",ct);
+            try
+            {
+                using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var capabilities=document.RootElement.GetProperty("data");
+                if (capabilities.ValueKind!=JsonValueKind.Object || capabilities.GetPropertyCount()!=paths.Length) return false;
+                for (var index=0;index<paths.Length;index++)
+                {
+                    var value=capabilities.GetProperty(paths[index]);
+                    if (value.ValueKind!=JsonValueKind.Array || value.EnumerateArray().Any(v => v.ValueKind!=JsonValueKind.String)) return false;
+                    var names=value.EnumerateArray().Select(v => v.GetString()).ToArray();
+                    if (index==0 ? names.Length!=2 || !names.Contains("create",StringComparer.Ordinal) || !names.Contains("update",StringComparer.Ordinal)
+                        : names.Length!=1 || names[0]!="deny") return false;
+                }
+                return true;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
     private async Task<(VaultCreateResult result,DateTimeOffset? time)> ReserveAuthorizationCheckCoreAsync(Guid receiver,Guid check,CancellationToken ct)
     {
         if (receiver==Guid.Empty || check==Guid.Empty) throw Failure("VAULT_REPLAY_INVALID");

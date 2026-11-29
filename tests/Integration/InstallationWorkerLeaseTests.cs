@@ -3218,6 +3218,14 @@ print(r.stdout.strip())
                                         Assert.NotNull(runtimeResult); Assert.Equal(runtimeInput.CheckId,runtimeResult.CheckId);
                                         Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput,Guid.NewGuid(),default));
                                         Assert.Null(await runtime.CheckAsync(receiverCert,runtimeInput with { CheckId=Guid.NewGuid(),Token=rawToken+"x" },Guid.NewGuid(),default));
+                                        var unsafePolicyInput=gateInput with { CheckId=Guid.NewGuid() };
+                                        using (var unsafePolicy=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
+                                            liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true,
+                                            replayPolicy:(_,_,_) => Task.FromResult(false)))
+                                        {
+                                            await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => unsafePolicy.CheckAsync(receiverCert,unsafePolicyInput,Guid.NewGuid(),default));
+                                            Assert.NotNull(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,unsafePolicyInput.CheckId,default));
+                                        }
                                         var barrierCalls=0; var fencedInput=gateInput with { CheckId=Guid.NewGuid() }; var recoveryEpoch=Guid.NewGuid();
                                         await vault.SetRecoveryBarrierAsync(recoveryEpoch,"open");
                                         using var recoveryReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(),allowInsecureLoopback:true);
