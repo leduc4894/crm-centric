@@ -3,8 +3,15 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Integration.Fixtures;
@@ -57,7 +64,8 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         using var envelope=JsonDocument.Parse(await tokenResponse.Content.ReadAsByteArrayAsync());
         var token=envelope.RootElement.GetProperty("access_token").GetString()!;
         var jwt=new JsonWebTokenHandler().ReadJsonWebToken(token);
-        using var keys=JsonDocument.Parse(await issuer.GetByteArrayAsync("realms/crm-local/protocol/openid-connect/certs"));
+        var jwksBytes=await issuer.GetByteArrayAsync("realms/crm-local/protocol/openid-connect/certs");
+        using var keys=JsonDocument.Parse(jwksBytes);
         var jwk=Assert.Single(keys.RootElement.GetProperty("keys").EnumerateArray(),item => item.GetProperty("kid").GetString()==jwt.Kid);
         using var rsa=System.Security.Cryptography.RSA.Create();
         rsa.ImportParameters(new System.Security.Cryptography.RSAParameters {
@@ -66,6 +74,25 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         var verified=await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(token,stack.BaseUrl+"/realms/crm-local","fixture-receiver",
             [new RsaSecurityKey(rsa) { KeyId=jwt.Kid }],[SecurityAlgorithms.RsaSha256]);
         Assert.NotNull(verified);
+        var privateRanges=new[] { "10.0.0.0/8","172.16.0.0/12","192.168.0.0/16" }.Select(System.Net.IPNetwork.Parse).ToArray();
+        var privateAddress=NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus==OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .First(a => a.AddressFamily==AddressFamily.InterNetwork && privateRanges.Any(range => range.Contains(a)));
+        using var tlsKey=RSA.Create(2048); var tlsRequest=new CertificateRequest("CN=issuer-fixture.test",tlsKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var tlsNames=new SubjectAlternativeNameBuilder(); tlsNames.AddDnsName("issuer-fixture.test"); tlsRequest.CertificateExtensions.Add(tlsNames.Build());
+        tlsRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
+        tlsRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyCertSign,true));
+        using var tls=tlsRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
+        var jwksBuilder=WebApplication.CreateBuilder(); jwksBuilder.Logging.ClearProviders();
+        jwksBuilder.WebHost.ConfigureKestrel(server => server.Listen(privateAddress,0,listen => listen.UseHttps(tls)));
+        await using (var jwksServer=jwksBuilder.Build())
+        {
+            jwksServer.Run(async context => { context.Response.ContentType="application/json"; await context.Response.Body.WriteAsync(jwksBytes); });
+            await jwksServer.StartAsync(); var jwksOrigin=$"https://issuer-fixture.test:{new Uri(jwksServer.Urls.Single()).Port}";
+            using var jwksClient=new Platform.Api.Integration.IntegrationJwksClient(new Uri(jwksOrigin+"/jwks"),[jwksOrigin],[System.Net.IPNetwork.Parse(privateAddress+"/32")],(_,_) => Task.FromResult(new[] { privateAddress }),tls);
+            using var liveKeys=await jwksClient.FetchAsync(Guid.NewGuid(),default);
+            Assert.NotNull(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(token,stack.BaseUrl+"/realms/crm-local","fixture-receiver",liveKeys.Keys,[SecurityAlgorithms.RsaSha256]));
+        }
         var bytes=Base64UrlEncoder.DecodeBytes(jwt.EncodedPayload);
         try
         {
