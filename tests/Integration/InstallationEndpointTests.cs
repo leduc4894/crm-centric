@@ -573,6 +573,7 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             await Assert.ThrowsAsync<PostgresException>(() => denied.ExecuteScalarAsync());
         await using (var grant=new NpgsqlCommand($"GRANT SELECT ON platform.installations TO {PostgresFixture.Quote(workerRole)}",dbAdmin)) await grant.ExecuteNonQueryAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationDisableRuntimeSelfAsync(workerDb,workerRole,db.ApplicationRole,default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,(_,_) => Task.FromResult(true),null!,default));
         await using (var revoke=new NpgsqlCommand($"REVOKE SELECT ON platform.installations FROM {PostgresFixture.Quote(workerRole)}",dbAdmin)) await revoke.ExecuteNonQueryAsync();
         await DatabaseRoleGrants.ValidateInstallationDisableRuntimeSelfAsync(workerDb,workerRole,db.ApplicationRole,default);
         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -609,19 +610,19 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
                 await using (var probe=await workerDb.BeginTransactionAsync(ct)) await probe.RollbackAsync(ct);
                 return await InstallationDisableIssuerAdapter.DisableAsync(target,issuerOrigin,"fixture",issuerClient,"fixture.header.signature",ct);
             }
-            var issuerError=await Assert.ThrowsAsync<KeycloakClientDisableException>(() => InstallationDisableWorker.RunAsync(workerDb,tenant,id,6,Disable,secrets,default));
+            var issuerError=await Assert.ThrowsAsync<KeycloakClientDisableException>(() => InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,Disable,secrets,default));
             Assert.Equal("INSTALL_ISSUER_UNAVAILABLE",issuerError.Reason); Assert.Equal(1,issuerWrites);
             Assert.Equal(0L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2 AND issuer_revoked_at IS NOT NULL",tenant,id));
             using (await secrets.ReadExactAsync(binding,1,default)) { }
             await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
-            var error=await Assert.ThrowsAsync<VaultSecretException>(() => InstallationDisableWorker.RunAsync(workerDb,tenant,id,6,Disable,faultySecrets,default));
+            var error=await Assert.ThrowsAsync<VaultSecretException>(() => InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,Disable,faultySecrets,default));
             Assert.Equal("VAULT_RETIRE_UNKNOWN",error.Reason); Assert.Equal(1,dropped);
             Assert.Equal(2,calls); Assert.Equal(1,issuerWrites);
             var state=await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
             Assert.Equal("revoking",state);
             await Task.Delay(1200);
             await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
-            Assert.True(await InstallationDisableWorker.RunAsync(workerDb,tenant,id,6,Disable,secrets,default));
+            Assert.True(await InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,Disable,secrets,default));
             Assert.Equal("completed",await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id));
             Assert.Equal("vault_retired",await Execute("SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,credential));
             await Assert.ThrowsAsync<VaultSecretException>(() => secrets.ReadExactAsync(binding,1,default));

@@ -1,5 +1,6 @@
 using System.Data;
 using Npgsql;
+using Platform.Infrastructure.Persistence;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -10,6 +11,13 @@ internal sealed record InstallationDisableIssuer(string Issuer,string ClientId,s
 // enforce Vault metadata immutability. It is not a registered worker or API.
 internal static class InstallationDisableWorker
 {
+    internal static async Task<bool> RunAuthorizedAsync(NpgsqlConnection connection,string workerRole,string applicationRole,Guid tenant,Guid installation,long revision,
+        Func<InstallationDisableIssuer,CancellationToken,Task<bool>> disableIssuer,VaultKv2SecretStore vault,CancellationToken ct)
+    {
+        await DatabaseRoleGrants.ValidateInstallationDisableRuntimeSelfAsync(connection,workerRole,applicationRole,ct);
+        return await RunAsync(connection,tenant,installation,revision,disableIssuer,vault,ct);
+    }
+
     internal static async Task<bool> RunAsync(NpgsqlConnection connection,Guid tenant,Guid installation,long revision,
         Func<InstallationDisableIssuer,CancellationToken,Task<bool>> disableIssuer,VaultKv2SecretStore vault,CancellationToken ct)
     {
