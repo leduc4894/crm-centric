@@ -1821,6 +1821,7 @@ print(r.stdout.strip())
 
     [Theory]
     [InlineData("valid")]
+    [InlineData("concurrent")]
     [InlineData("membership-revoked")]
     [InlineData("trust-revoked")]
     public async Task Consent_worker_reverifies_intent_and_records_result_atomically(string scenario)
@@ -1838,8 +1839,8 @@ print(r.stdout.strip())
         await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",trust,Guid.NewGuid(),0L);
         await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
         await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
-        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint),platform.peek_installation_consent_request(uuid),platform.finish_installation_consent_request(uuid,uuid,text) TO {PostgresFixture.Quote(workerRole)}");
-        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        var workerConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await using var worker=new NpgsqlConnection(workerConnection);
         await worker.OpenAsync();
         var token=(long)(await Exec(worker,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
         var source=new Uri("https://demo.example.net/manifest.json");
@@ -1854,8 +1855,41 @@ print(r.stdout.strip())
         var request=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_consent($1,'issuer','subject',2,$2,$3,$4)",installation,Convert.ToHexStringLower(SHA256.HashData(body)),new[] { "https://schemas.example.net" },Guid.NewGuid()));
         if (scenario=="membership-revoked") await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
         if (scenario=="trust-revoked") await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal)),Guid.NewGuid(),1L);
-        Assert.True(await InstallationConsentWorker.ProcessOneAsync(worker,tenant,default));
-        if (scenario!="valid")
+        if (scenario=="concurrent")
+        {
+            await using var otherWorker=new NpgsqlConnection(workerConnection); await otherWorker.OpenAsync();
+            async Task<bool> Process(NpgsqlConnection connection)
+            {
+                try { return await InstallationConsentWorker.ProcessOneAsync(connection,tenant,default); }
+                catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_GUARD_REJECTED") { return false; }
+            }
+            var results=await Task.WhenAll(Process(worker),Process(otherWorker));
+            Assert.Single(results.Where(result => result));
+        }
+        else if (scenario=="valid")
+        {
+            using var process=StartWorkerProcess(workerConnection,db.ApplicationRole);
+            var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                object? result=null;
+                while (!process.HasExited && !timeout.IsCancellationRequested)
+                {
+                    result=await Exec(owner,"SELECT result FROM platform.installation_consent_requests WHERE tenant_id=$1 AND id=$2",tenant,request);
+                    if (Equals(result,"accepted")) break;
+                    await Task.Delay(50,timeout.Token);
+                }
+                Assert.Equal("accepted",result);
+            }
+            finally
+            {
+                if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); }
+                Assert.DoesNotContain(workerPassword,await stdout); Assert.DoesNotContain(workerPassword,await stderr);
+            }
+        }
+        else Assert.True(await InstallationConsentWorker.ProcessOneAsync(worker,tenant,default));
+        if (scenario is "membership-revoked" or "trust-revoked")
         {
             Assert.Equal("awaiting_egress_consent",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
             Assert.Equal(scenario=="membership-revoked" ? "forbidden" : "trust_changed",await Exec(owner,"SELECT result FROM platform.installation_consent_requests WHERE tenant_id=$1 AND id=$2",tenant,request));

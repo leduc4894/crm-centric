@@ -39,6 +39,10 @@ internal static class InstallationConsentWorker
     internal static async Task<bool> ProcessOneAsync(NpgsqlConnection connection,Guid tenant,CancellationToken ct)
     {
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await using (var durability=new NpgsqlCommand("SELECT current_setting('fsync')='on' AND current_setting('full_page_writes')='on'",connection,transaction))
+            if (await durability.ExecuteScalarAsync(ct) is not true) throw new InvalidDataException("INSTALL_DURABILITY_UNAVAILABLE");
+        await using (var synchronous=new NpgsqlCommand("SET LOCAL synchronous_commit=on",connection,transaction))
+            await synchronous.ExecuteNonQueryAsync(ct);
         Guid request,installation,correlation; string issuer,subject,hash; long revision; string[] origins;
         await using (var peek=new NpgsqlCommand("SELECT * FROM platform.peek_installation_consent_request(@tenant)",connection,transaction))
         {
