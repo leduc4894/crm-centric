@@ -67,9 +67,11 @@
 
 **Consumes:** Task 1 contract và Plan 1 candidate pipeline. **Produces:** tenant-scoped installation, immutable snapshot reference, version và durable work với stable ID/lease; chưa cấp active credential.
 
-- [ ] Viết test PostgreSQL: tenant A/B isolation, RLS/FORCE và app role; 202 chỉ sau installation + work commit, DB fail/rollback không partial; idempotency semantics theo Task 1 và timeout/unknown commit; 2 workers/lease expiry/crash recovery không tạo candidate sai. Revoke membership/trust trong khi fetch ngăn guarded commit. Snapshot/version không ghi đè và worker error có reason/correlation an toàn.
-- [ ] `dotnet test tests/Integration/Integration.csproj --filter 'FullyQualifiedName~InstallationSchemaTests|FullyQualifiedName~InstallationWorkerTests'` RED; implement migration, tenant-aware FKs và worker, fetch ngoài transaction, claim với bounded lease/fencing và retry theo contract đã duyệt. Lưu failure trạng thái có thể quan sát, không ACK khi commit không chắc.
-- [ ] Chạy lại focused tests PASS; kiểm upgrade, guarded rollback có dữ liệu, grants/readiness và audit transaction. Commit migration/store/worker/tests.
+- [x] Viết test PostgreSQL: tenant A/B isolation, RLS/FORCE và app role; 202 chỉ sau installation + work commit, DB fail/rollback không partial; idempotency semantics theo Task 1 và timeout/unknown commit; 2 workers/lease expiry/crash recovery không tạo candidate sai. Revoke membership/trust trong khi fetch ngăn guarded commit. Snapshot/version không ghi đè và worker error có reason/correlation an toàn.
+- [x] Implement migration, tenant-aware FKs và worker, fetch ngoài transaction, claim với bounded lease/fencing và retry theo contract đã duyệt. Lưu failure trạng thái có thể quan sát, không ACK khi commit không chắc. Test RED/GREEN và các lớp worker thực tế được ghi trong handoff; `InstallationWorkerTests` trong lệnh ban đầu không phải tên lớp hiện tại.
+- [x] Kiểm upgrade, guarded rollback có dữ liệu, grants/readiness và audit transaction; các test lỗi ban đầu được sửa fixture và chạy lại PASS theo handoff. Commit migration/store/worker/tests.
+
+**Kiểm chứng Task 2 (2026-11-29):** triển khai và các test local liên quan đã được kiểm tra; chi tiết kết quả, hai test fixture đã sửa và giới hạn deployment tại [handoff](../../handoff/2026-11-29-wave-3-installation-store-handoff.md). Đây chỉ là trạng thái Task 2; nghiệm thu toàn bộ ứng dụng và Wave 3 vẫn mở theo AGENTS.md. Không chạy GitHub CI hoặc full suite.
 
 ## Task 3: Approval, current trust và lifecycle API
 
