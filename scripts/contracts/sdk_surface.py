@@ -89,7 +89,7 @@ def surface_digest(value):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def sdk_snapshot_hashes(root, allow_build=False):
+def sdk_snapshot_hashes(root, allow_build=False, *, toolchain_only=False):
     """Hash exact generated source, input contracts and toolchain; no review authority."""
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
@@ -106,7 +106,7 @@ def sdk_snapshot_hashes(root, allow_build=False):
             raise ValueError('snapshot file invalid')
         return hashlib.sha256(path.read_bytes()).hexdigest()
     try:
-        for name in required:
+        for name in (required[:-1] if toolchain_only else required):
             checked(root / name)
         def walk(directory, ignore_build=False):
             start = root / directory
@@ -143,6 +143,8 @@ def sdk_snapshot_hashes(root, allow_build=False):
         toolchain = {name: checked(root / name) for name in required[:5]}
         toolchain.update(walk('scripts/contracts'))
         toolchain.update(walk('tools/contracts'))
+        if toolchain_only:
+            return {'toolchain': surface_digest(toolchain)}
         return {'contracts': surface_digest(walk('docs/contracts')),
                 'sdk': surface_digest(walk('sdks', ignore_build=True)),
                 'toolchain': surface_digest(toolchain)}
@@ -242,7 +244,7 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
         run(['npm', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], snapshot)
     try:
         snapshot_hashes = {'base': sdk_snapshot_hashes(base_root), 'candidate': sdk_snapshot_hashes(candidate_root)}
-        evaluator_hashes = sdk_snapshot_hashes(current_source)['toolchain']
+        evaluator_hashes = sdk_snapshot_hashes(current_source, toolchain_only=True)['toolchain']
     except ValueError:
         raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
     report['sdkSnapshotHashes'] = snapshot_hashes
@@ -360,7 +362,7 @@ def compare(base_root, candidate_root, current_source, work, has_base_toolchain,
     try:
         if (not reviewed_sdk_bytes_match(snapshot_hashes['base'], sdk_snapshot_hashes(base_root, allow_build=True))
                 or not reviewed_sdk_bytes_match(snapshot_hashes['candidate'], sdk_snapshot_hashes(candidate_root, allow_build=True))
-                or evaluator_hashes != sdk_snapshot_hashes(current_source)['toolchain']):
+                or evaluator_hashes != sdk_snapshot_hashes(current_source, toolchain_only=True)['toolchain']):
             raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
     except ValueError:
         raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None

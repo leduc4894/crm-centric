@@ -38,6 +38,12 @@ class SurfaceRecordTests(unittest.TestCase):
                          'scripts/contracts/generate.py', 'tools/contracts/toolchain.json', 'docs/contracts/crm-api.openapi.yaml'):
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(name)
             expected = sdk_surface.sdk_snapshot_hashes(root)
+            self.assertEqual(expected['toolchain'], sdk_surface.sdk_snapshot_hashes(root, toolchain_only=True)['toolchain'])
+            sdk.unlink()
+            (root / 'docs/contracts/crm-api.openapi.yaml').unlink()
+            self.assertEqual(expected['toolchain'], sdk_surface.sdk_snapshot_hashes(root, toolchain_only=True)['toolchain'])
+            sdk.write_text('export type Alias = { name: string };')
+            (root / 'docs/contracts/crm-api.openapi.yaml').write_text('docs/contracts/crm-api.openapi.yaml')
             record = root / 'tools/contracts/wave3-sdk-policy-review.json'
             record.write_text('{"status":"draft"}')
             self.assertEqual(expected, sdk_surface.sdk_snapshot_hashes(root))
