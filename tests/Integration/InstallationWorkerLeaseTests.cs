@@ -2431,6 +2431,47 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Runtime_self_readiness_accepts_only_the_exact_worker_authority_functions()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await Exec(owner, $"""
+            GRANT EXECUTE ON FUNCTION platform.lock_installation_trust(), platform.lock_installation_actor(uuid,uuid),
+            platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),
+            platform.bootstrap_sensitive_logging_safe(), platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),
+            platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea), platform.get_installation_work_source(uuid,uuid,bigint),
+            platform.get_installation_schema_candidate(uuid,uuid,bigint), platform.claim_installation_schema_work(uuid),
+            platform.heartbeat_installation_schema_work(uuid,uuid,bigint), platform.fail_installation_schema_work(uuid,uuid,bigint,text),
+            platform.expire_installation_schema_work(uuid), platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),
+            platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea), platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),
+            platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
+            """);
+        await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.get_installation_work_source(uuid,uuid,bigint) FROM {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.get_installation_work_source(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE SELECT ON platform.installation_work FROM {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[]) TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[]) FROM {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "GRANT EXECUTE ON FUNCTION platform.get_installation_work_source(uuid,uuid,bigint) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, "REVOKE EXECUTE ON FUNCTION platform.get_installation_work_source(uuid,uuid,bigint) FROM PUBLIC");
+        await Exec(owner, "CREATE SCHEMA runtime_probe; CREATE FUNCTION runtime_probe.extra() RETURNS integer LANGUAGE sql AS 'SELECT 1'");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, "REVOKE EXECUTE ON FUNCTION runtime_probe.extra() FROM PUBLIC; CREATE TABLE runtime_probe.extra_table(id integer)");
+        await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default);
+        await Exec(owner, $"GRANT CREATE ON SCHEMA runtime_probe TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+        await Exec(owner, $"REVOKE CREATE ON SCHEMA runtime_probe FROM {PostgresFixture.Quote(workerRole)}; GRANT SELECT ON runtime_probe.extra_table TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+    }
+
+    [Fact]
     public async Task Worker_self_readiness_requires_its_own_login_and_rejects_privilege_drift()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);

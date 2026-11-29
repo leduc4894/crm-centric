@@ -4,26 +4,51 @@ namespace Platform.Infrastructure.Persistence;
 
 public static class DatabaseRoleGrants
 {
+    private static readonly string[] WorkerFunctions =
+    [
+        "platform.claim_installation_work(uuid)", "platform.heartbeat_installation_work(uuid,uuid,bigint)",
+        "platform.fail_installation_work(uuid,uuid,bigint,text)", "platform.expire_installation_work(uuid)",
+        "platform.list_installation_work_tenants(uuid,integer)"
+    ];
+    private static readonly string[] RuntimeFunctions =
+    [
+        .. WorkerFunctions,
+        "platform.lock_installation_trust()", "platform.lock_installation_actor(uuid,uuid)",
+        "platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text)",
+        "platform.bootstrap_sensitive_logging_safe()", "platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea)",
+        "platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea)", "platform.get_installation_work_source(uuid,uuid,bigint)",
+        "platform.get_installation_schema_candidate(uuid,uuid,bigint)", "platform.claim_installation_schema_work(uuid)",
+        "platform.heartbeat_installation_schema_work(uuid,uuid,bigint)", "platform.fail_installation_schema_work(uuid,uuid,bigint,text)",
+        "platform.expire_installation_schema_work(uuid)", "platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea)",
+        "platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea)",
+        "platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[])",
+        "platform.get_installation_schema_correlation(uuid,uuid,bigint)"
+    ];
     public static async Task ApplyInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, false, cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, false, WorkerFunctions, cancellationToken);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
         await using var command = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint), platform.fail_installation_work(uuid,uuid,bigint,text), platform.expire_installation_work(uuid), platform.list_installation_work_tenants(uuid,integer) TO {role}", connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, false, cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, false, WorkerFunctions, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
     public static Task ValidateInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
-        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, false, cancellationToken);
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, false, WorkerFunctions, cancellationToken);
 
     public static Task ValidateInstallationWorkerSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
-        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, cancellationToken);
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, WorkerFunctions, cancellationToken);
 
-    private static async Task ValidateInstallationWorkerCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string workerRole, string applicationRole, bool requireGrants, bool self, CancellationToken cancellationToken)
+    // Checks database privileges only. It neither proves credential/process isolation nor grants or registers a runtime.
+    public static Task ValidateInstallationRuntimePrivilegesSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, RuntimeFunctions, cancellationToken);
+
+    private static async Task ValidateInstallationWorkerCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string workerRole, string applicationRole, bool requireGrants, bool self, string[] functions, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
+            WITH allowed AS (SELECT to_regprocedure(signature) AS oid FROM unnest(@functions::text[]) AS signature)
             SELECT EXISTS (
               SELECT FROM pg_roles r WHERE r.rolname=@worker AND r.rolname<>@app
                 AND ((@self AND r.rolname=current_user AND r.rolname=session_user) OR (NOT @self AND r.rolname<>current_user))
@@ -32,20 +57,23 @@ public static class DatabaseRoleGrants
                 AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid=r.oid)
                 AND NOT pg_has_role(@app,r.oid,'MEMBER') AND NOT pg_has_role(r.oid,@app,'MEMBER')
                 AND has_database_privilege(r.oid,current_database(),'CONNECT') AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
-                AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('public','platform','crm','audit','outbox')
+                AND NOT EXISTS (SELECT FROM pg_namespace n WHERE (n.nspname IN ('public','platform','crm','audit','outbox')
+                      OR (@runtime AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_'))
                     AND (has_schema_privilege(r.oid,n.oid,'CREATE') OR pg_has_role(r.oid,n.nspowner,'MEMBER')))
                 AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname IN ('platform','crm','audit','outbox')
+                    WHERE (n.nspname IN ('platform','crm','audit','outbox')
+                      OR (@runtime AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_'))
                       AND (pg_has_role(r.oid,c.relowner,'MEMBER') OR has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                 AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname IN ('platform','crm','audit','outbox')
-                      AND p.oid NOT IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)'),to_regprocedure('platform.list_installation_work_tenants(uuid,integer)'))
+                    WHERE (n.nspname IN ('platform','crm','audit','outbox')
+                      OR (@runtime AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_'))
+                      AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL)
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                AND (SELECT count(*)=5 AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
                     AND (NOT @require_grants OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                  FROM pg_proc p WHERE p.oid IN (to_regprocedure('platform.claim_installation_work(uuid)'),to_regprocedure('platform.heartbeat_installation_work(uuid,uuid,bigint)'),to_regprocedure('platform.fail_installation_work(uuid,uuid,bigint,text)'),to_regprocedure('platform.expire_installation_work(uuid)'),to_regprocedure('platform.list_installation_work_tenants(uuid,integer)')))
+                  FROM pg_proc p WHERE p.oid IN (SELECT oid FROM allowed WHERE oid IS NOT NULL))
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);
@@ -53,6 +81,8 @@ public static class DatabaseRoleGrants
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions));
+        command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
     }
