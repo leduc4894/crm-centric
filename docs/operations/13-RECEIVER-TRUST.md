@@ -1,0 +1,7 @@
+# Receiver trust configuration
+
+The migrator can store the operator's receiver identity mapping. This stores configuration only: the authorization gate, actual mTLS peer authentication, current issuer and receiver revocation, receiver enforcement and activation are not yet available. Do not treat a stored mapping as proof of any of them.
+
+Prepare an absolute-path JSON file with `expectedRevision` and `trust`. The latter contains `receivers` and `bindings`, as defined by the receiver trust parser. Receiver certificate fingerprints are lowercase SHA-256 hashes of DER leaf certificates. Bindings use exact issuer, client ID and audience and identify the receiver, tenant, installation, generation, scopes and status. Establish these values independently; do not take tenant or receiver identity from a module request. The first expected revision is zero; subsequent updates use the current revision.
+
+Run the migrator as the platform schema owner with `--receiver-trust /absolute/path/to/config.json`. The command validates the complete snapshot, atomically records the next revision and emits a correlation ID without printing the file. A stale revision fails without overwriting newer configuration. If the result is `INSTALL_COMMIT_UNKNOWN`, inspect the stored revision and contents through the controlled operator database path before retrying; do not assume the update failed. Revocation requires a new revision marking the appropriate receiver or binding revoked; actual CA revocation checks and deployment enforcement remain separate prerequisites.
