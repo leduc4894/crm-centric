@@ -22,6 +22,18 @@ public sealed class InstallationWorkerPumpTests
         Assert.Equal("INSTALL_WORKER_CONFIGURATION_INVALID",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
     }
 
+    [Theory]
+    [InlineData("Pooling=true;Maximum Pool Size=1")]
+    [InlineData("Pooling=true;Maximum Pool Size=2")]
+    [InlineData("Pooling=true;Minimum Pool Size=10;Maximum Pool Size=1")]
+    [InlineData("Pooling=true;Minimum Pool Size=10;Maximum Pool Size=3")]
+    public void Runtime_rejects_unsafe_pool_configuration_with_safe_reason(string pool)
+    {
+        var error=Assert.Throws<BootstrapProcessingException>(() => new InstallationWorkerRuntime(
+            $"Host=database.example;Database=fixture;Username=fixture;{pool}", "app", new TestLog()));
+        Assert.Equal("INSTALL_WORKER_CONFIGURATION_INVALID",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+    }
+
     private sealed class TestLog : ILogger
     {
         public readonly List<string> Messages=[];

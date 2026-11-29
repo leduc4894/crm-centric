@@ -15,31 +15,45 @@ internal sealed class InstallationWorkerRuntime : IAsyncDisposable
     private readonly BootstrapCapabilityClient bootstrap;
     private readonly SchemaCapabilityClient schema;
     private readonly InstallationWorkerPump pump;
+    private readonly ILogger logger;
     private readonly string workerRole, applicationRole;
     private int started,ready;
-    internal bool IsReady => Volatile.Read(ref ready)==1;
+    // This is the last privilege-check result, not a current database health signal.
+    internal bool HasPassedLatestPrivilegeCheck => Volatile.Read(ref ready)==1;
 
     internal InstallationWorkerRuntime(string connectionString,string applicationRole,ILogger logger)
     {
-        NpgsqlConnectionStringBuilder options;
+        NpgsqlDataSource? allocatedSource=null;
+        BootstrapCapabilityClient? allocatedBootstrap=null;
+        SchemaCapabilityClient? allocatedSchema=null;
         try
         {
             if (string.IsNullOrWhiteSpace(applicationRole)) throw new ArgumentException();
             ArgumentNullException.ThrowIfNull(logger);
-            options = new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(connectionString).ConnectionString)
+            var options = new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(connectionString).ConnectionString)
             { IncludeErrorDetail=false, NoResetOnClose=false, Multiplexing=false };
-            if (options.Host.Contains(',')) throw new ArgumentException();
+            // A scan, its processor and a concurrent heartbeat can hold three source connections.
+            if (options.Host.Contains(',') || (options.Pooling && options.MaxPoolSize<3)) throw new ArgumentException();
+            workerRole=options.Username;
+            this.applicationRole=applicationRole;
+            this.logger=logger;
+            var builder=new NpgsqlDataSourceBuilder(options.ConnectionString);
+            builder.UseLoggerFactory(NullLoggerFactory.Instance).EnableParameterLogging(false);
+            allocatedSource=builder.Build();
+            allocatedBootstrap=new BootstrapCapabilityClient(options.ConnectionString,Dns.GetHostAddressesAsync);
+            allocatedSchema=new SchemaCapabilityClient(options.ConnectionString,Dns.GetHostAddressesAsync);
+            pump=InstallationWorkerPump.Create(allocatedSource,allocatedBootstrap,allocatedSchema,new SafeFetchClient(),logger);
+            source=allocatedSource; bootstrap=allocatedBootstrap; schema=allocatedSchema;
         }
-        catch (Exception error) when (error is ArgumentException or FormatException or NotSupportedException)
-        { throw new BootstrapProcessingException("INSTALL_WORKER_CONFIGURATION_INVALID",Guid.NewGuid(),error); }
-        workerRole=options.Username;
-        this.applicationRole=applicationRole;
-        var builder=new NpgsqlDataSourceBuilder(options.ConnectionString);
-        builder.UseLoggerFactory(NullLoggerFactory.Instance).EnableParameterLogging(false);
-        source=builder.Build();
-        bootstrap=new BootstrapCapabilityClient(options.ConnectionString,Dns.GetHostAddressesAsync);
-        schema=new SchemaCapabilityClient(options.ConnectionString,Dns.GetHostAddressesAsync);
-        pump=InstallationWorkerPump.Create(source,bootstrap,schema,new SafeFetchClient(),logger);
+        catch (Exception error)
+        {
+            var failures=new List<Exception> { error };
+            try { allocatedSchema?.Dispose(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            try { allocatedBootstrap?.Dispose(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            try { allocatedSource?.Dispose(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            throw new BootstrapProcessingException("INSTALL_WORKER_CONFIGURATION_INVALID",Guid.NewGuid(),
+                failures.Count==1 ? error : new AggregateException(failures));
+        }
     }
 
     internal async Task RunAsync(TimeSpan interval,CancellationToken ct)
@@ -61,6 +75,12 @@ internal sealed class InstallationWorkerRuntime : IAsyncDisposable
                     await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(connection,workerRole,applicationRole,ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception error) when (error is NpgsqlException { IsTransient: true } or TimeoutException or IOException)
+                {
+                    BootstrapFailureLogging.Write(logger,new BootstrapProcessingException("INSTALL_WORKER_UNAVAILABLE",Guid.NewGuid(),error));
+                    await Task.Delay(interval,ct);
+                    continue;
+                }
                 catch (Exception error)
                 {
                     var reason = error is InvalidOperationException { Message: "INSTALL_WORKER_ROLE_UNSAFE" }
@@ -77,8 +97,10 @@ internal sealed class InstallationWorkerRuntime : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await schema.DisposeAsync();
-        await bootstrap.DisposeAsync();
-        await source.DisposeAsync();
+        var failures=new List<Exception>();
+        try { await schema.DisposeAsync(); } catch (Exception error) { failures.Add(error); }
+        try { await bootstrap.DisposeAsync(); } catch (Exception error) { failures.Add(error); }
+        try { await source.DisposeAsync(); } catch (Exception error) { failures.Add(error); }
+        if (failures.Count>0) throw new BootstrapProcessingException("INSTALL_WORKER_UNAVAILABLE",Guid.NewGuid(),new AggregateException(failures));
     }
 }

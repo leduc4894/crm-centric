@@ -10,7 +10,7 @@ using Npgsql;
 namespace Platform.Infrastructure.Integration;
 
 // Internal testable connector; no production registration or grant is provided.
-internal sealed class SchemaCapabilityClient : IAsyncDisposable
+internal sealed class SchemaCapabilityClient : IAsyncDisposable, IDisposable
 {
     private readonly NpgsqlDataSource source;
     private readonly Func<string,CancellationToken,Task<IPAddress[]>> resolve;
@@ -93,4 +93,5 @@ internal sealed class SchemaCapabilityClient : IAsyncDisposable
         catch { socket.Dispose(); throw; }
     }
     public ValueTask DisposeAsync() => source.DisposeAsync();
+    public void Dispose() => source.Dispose();
 }

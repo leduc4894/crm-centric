@@ -29,7 +29,7 @@ internal sealed class BootstrapCapabilityAttempt : IDisposable
 // Testable internal capability client, not registered for production. Its DB
 // principal, network path, log configuration and process lifecycle still need
 // independent deployment evidence before any grant or network enablement.
-internal sealed class BootstrapCapabilityClient : IAsyncDisposable
+internal sealed class BootstrapCapabilityClient : IAsyncDisposable, IDisposable
 {
     private readonly NpgsqlDataSource source;
     private readonly Func<string,CancellationToken,Task<IPAddress[]>> resolve;
@@ -123,4 +123,5 @@ internal sealed class BootstrapCapabilityClient : IAsyncDisposable
         catch { socket.Dispose(); throw; }
     }
     public ValueTask DisposeAsync() => source.DisposeAsync();
+    public void Dispose() => source.Dispose();
 }

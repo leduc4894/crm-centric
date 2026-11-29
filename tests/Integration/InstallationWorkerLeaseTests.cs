@@ -1,4 +1,5 @@
 using Integration.Fixtures;
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -29,11 +30,11 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
 {
     private sealed class WorkerLog : ILogger
     {
-        internal readonly List<string> Messages = [];
+        internal readonly ConcurrentQueue<string> Messages = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel level) => true;
         public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        { Assert.Null(exception); Messages.Add(formatter(state, exception)); }
+        { Assert.Null(exception); Messages.Enqueue(formatter(state, exception)); }
     }
     private readonly PostgresFixture db = new(durableCommits: true);
     private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid(), work = Guid.NewGuid();
@@ -2435,8 +2436,9 @@ print(r.stdout.strip())
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
         await GrantRuntimeFunctionsAsync();
-        var options = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false };
-        await using var runtime = new InstallationWorkerRuntime(options.ConnectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var options = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=true,MinPoolSize=0,MaxPoolSize=3 };
+        var log = new WorkerLog();
+        await using var runtime = new InstallationWorkerRuntime(options.ConnectionString,db.ApplicationRole,log);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
         object? state = null;
@@ -2445,14 +2447,16 @@ print(r.stdout.strip())
             while (!running.IsCompleted && !cancel.IsCancellationRequested)
             {
                 state=await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
-                if (Equals(state,"leased")) break;
+                if (Equals(state,"leased") && log.Messages.Any(message => message.Contains("INSTALL_GUARD_REJECTED",StringComparison.Ordinal))) break;
                 await Task.Delay(25,cancel.Token);
             }
-            Assert.Equal("leased",state); Assert.False(running.IsCompleted);
+            Assert.Equal("leased",state); Assert.Contains(log.Messages,message => message.Contains("INSTALL_GUARD_REJECTED",StringComparison.Ordinal));
+            Assert.DoesNotContain(log.Messages,message => message.Contains("INSTALL_LEASE_UNAVAILABLE",StringComparison.Ordinal));
+            Assert.False(running.IsCompleted);
         }
         finally { cancel.Cancel(); }
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
-        Assert.False(runtime.IsReady);
+        Assert.False(runtime.HasPassedLatestPrivilegeCheck);
     }
 
     [Fact]
@@ -2466,7 +2470,7 @@ print(r.stdout.strip())
         var log = new WorkerLog(); BootstrapFailureLogging.Write(log,error);
         var message = Assert.Single(log.Messages); Assert.Contains(error.Reason,message); Assert.Contains(error.CorrelationId.ToString(),message);
         Assert.DoesNotContain(workerPassword,message); Assert.DoesNotContain(options.ConnectionString,message);
-        Assert.False(runtime.IsReady);
+        Assert.False(runtime.HasPassedLatestPrivilegeCheck);
     }
 
     [Fact]
@@ -2497,21 +2501,21 @@ print(r.stdout.strip())
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
-            while (!runtime.IsReady && !running.IsCompleted) await Task.Delay(25,cancel.Token);
-            Assert.True(runtime.IsReady);
+            while (!runtime.HasPassedLatestPrivilegeCheck && !running.IsCompleted) await Task.Delay(25,cancel.Token);
+            Assert.True(runtime.HasPassedLatestPrivilegeCheck);
             await Exec(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
             var stopped = await Assert.ThrowsAsync<BootstrapProcessingException>(() => running);
-            Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",stopped.Reason); Assert.False(runtime.IsReady);
+            Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",stopped.Reason); Assert.False(runtime.HasPassedLatestPrivilegeCheck);
             await Exec(owner, $"REVOKE SELECT ON platform.installation_work FROM {PostgresFixture.Quote(workerRole)}");
         }
         await using (var runtime = new InstallationWorkerRuntime(connectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
-            while (!runtime.IsReady && !running.IsCompleted) await Task.Delay(25,cancel.Token);
-            Assert.True(runtime.IsReady); cancel.Cancel();
+            while (!runtime.HasPassedLatestPrivilegeCheck && !running.IsCompleted) await Task.Delay(25,cancel.Token);
+            Assert.True(runtime.HasPassedLatestPrivilegeCheck); cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
-            Assert.False(runtime.IsReady);
+            Assert.False(runtime.HasPassedLatestPrivilegeCheck);
             var again = await Assert.ThrowsAsync<BootstrapProcessingException>(() => runtime.RunAsync(TimeSpan.FromSeconds(1),default));
             Assert.Equal("INSTALL_WORKER_ALREADY_STARTED",again.Reason); Assert.NotEqual(Guid.Empty,again.CorrelationId);
         }
