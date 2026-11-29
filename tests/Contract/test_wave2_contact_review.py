@@ -269,10 +269,18 @@ class ContactReviewScopeTests(unittest.TestCase):
             def simulated_run(command, cwd, timeout=300):
                 calls.append(command)
                 if command[0] == 'docker' and '/work/scanner' in command[-1]:
-                    return b'{"compatible":true}\n{"compatible":true}\n'
+                    return b'{"compatible":true,"removed":[],"added":[]}\n{"compatible":true,"removed":[],"added":[]}\n'
                 return b''
+            def simulated_typescript(scanner, base, candidate, cwd, capture):
+                capture.append({'compatible': False, 'differences': [{
+                    'kind': 'removed', 'path': 'Example', 'segments': ['Example'],
+                    'before': {'type': 'string', 'optional': False}}]})
+                return False
+            snapshot = {'contracts': 'a'*64, 'sdk': 'b'*64, 'toolchain': 'c'*64}
             report = {}
-            with patch.object(sdk_surface, 'run', side_effect=simulated_run), patch.object(sdk_surface, 'scan_typescript', return_value=False):
+            with patch.object(sdk_surface, 'run', side_effect=simulated_run), \
+                 patch.object(sdk_surface, 'sdk_snapshot_hashes', return_value=snapshot), \
+                 patch.object(sdk_surface, 'scan_typescript', side_effect=simulated_typescript):
                 self.assertFalse(sdk_surface.compare(old, new, source, work, False, report))
             self.assertIn('sdkChecks', report, 'dotnet surface was skipped after TypeScript break')
             self.assertEqual(False, report['sdkChecks']['typescriptSurface'])
