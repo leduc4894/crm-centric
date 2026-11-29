@@ -41,18 +41,7 @@ public sealed class InstallationWorkerOutageTests
             await Execute(owner,"SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",tenant);
             await Execute(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
             await Execute(owner,"INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)",tenant,installation,Guid.NewGuid(),Guid.NewGuid());
-            await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,role,db.ApplicationRole,default);
-            await Execute(owner,$"""
-                GRANT EXECUTE ON FUNCTION platform.lock_installation_trust(), platform.lock_installation_actor(uuid,uuid),
-                platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),
-                platform.bootstrap_sensitive_logging_safe(), platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),
-                platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea), platform.get_installation_work_source(uuid,uuid,bigint),
-                platform.get_installation_schema_candidate(uuid,uuid,bigint), platform.claim_installation_schema_work(uuid),
-                platform.heartbeat_installation_schema_work(uuid,uuid,bigint), platform.fail_installation_schema_work(uuid,uuid,bigint,text),
-                platform.expire_installation_schema_work(uuid), platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),
-                platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea), platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),
-                platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(role)}
-                """);
+            await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,role,db.ApplicationRole,default);
         }
         var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=role,Password=password,Pooling=pooled,MinPoolSize=0,MaxPoolSize=3,Timeout=2 }.ConnectionString;
         var log=new SafeLog();
