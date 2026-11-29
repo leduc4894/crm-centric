@@ -50,7 +50,8 @@ internal sealed class KeycloakClientDisable : IDisposable
         if (fixtureRoot is not null) { chainPolicy.TrustMode=X509ChainTrustMode.CustomRootTrust; chainPolicy.CustomTrustStore.Add(fixtureRoot); }
         var handler=new SocketsHttpHandler {
             AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,
-            SslOptions=new SslClientAuthenticationOptions { CertificateChainPolicy=chainPolicy },
+            PooledConnectionLifetime=TimeSpan.Zero,
+            SslOptions=new SslClientAuthenticationOptions { CertificateChainPolicy=chainPolicy,AllowTlsResume=false },
             ConnectCallback=async (context,ct) => {
                 if (!string.Equals(context.DnsEndPoint.Host,origin.IdnHost,StringComparison.OrdinalIgnoreCase) || context.DnsEndPoint.Port!=origin.Port)
                     throw new InvalidOperationException("INSTALL_ISSUER_UNAVAILABLE");
@@ -72,7 +73,7 @@ internal sealed class KeycloakClientDisable : IDisposable
     {
         if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttp || !IPAddress.TryParse(origin.Host,out var address) || !IPAddress.IsLoopback(address) ||
             origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0) throw new ArgumentException();
-        return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16 }) {
+        return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,PooledConnectionLifetime=TimeSpan.Zero }) {
             BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan
         });
     }

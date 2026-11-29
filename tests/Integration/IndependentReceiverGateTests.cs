@@ -76,6 +76,7 @@ public sealed class IndependentReceiverGateTests
         await File.WriteAllTextAsync(passwordPath,password);
         File.SetUnixFileMode(pfxPath,UnixFileMode.UserRead|UnixFileMode.UserWrite); File.SetUnixFileMode(passwordPath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
         var gateCalls=0; var gateMatched=false; var uniqueChecks=true; var seenChecks=new HashSet<string>(StringComparer.Ordinal);
+        var connections=new HashSet<string>(StringComparer.Ordinal);
         var decision="allow"; Guid expectedRun=Guid.Empty; string expectedHash="",expectedToken="";
         var gateBuilder=WebApplication.CreateBuilder(); gateBuilder.Logging.ClearProviders();
         gateBuilder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback,0,endpoint => endpoint.UseHttps(https => {
@@ -85,6 +86,7 @@ public sealed class IndependentReceiverGateTests
         await using var gate=gateBuilder.Build();
         gate.Run(async context => {
             Interlocked.Increment(ref gateCalls);
+            lock (connections) connections.Add(context.Connection.Id);
             using var document=await JsonDocument.ParseAsync(context.Request.Body,new JsonDocumentOptions { AllowDuplicateProperties=false });
             var body=document.RootElement; var check=body.GetProperty("checkId").GetString();
             lock (seenChecks) { if (check is null || !seenChecks.Add(check)) uniqueChecks=false; }
@@ -182,6 +184,7 @@ public sealed class IndependentReceiverGateTests
             }
             var expectedCalls=withStore ? 21 : 11;
             Assert.Equal(expectedCalls,gateCalls); Assert.True(uniqueChecks);
+            lock (connections) Assert.Equal(gateCalls,connections.Count);
             if (database is not null)
             {
                 await using (var runtime=new NpgsqlConnection(database.ApplicationConnectionString))

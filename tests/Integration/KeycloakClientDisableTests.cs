@@ -29,12 +29,13 @@ public sealed class KeycloakClientDisableTests
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyCertSign,true));
         using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
-        var id=Guid.NewGuid(); var enabled=true; var writes=0; var calls=0;
+        var id=Guid.NewGuid(); var enabled=true; var writes=0; var calls=0; var connections=new HashSet<string>(StringComparer.Ordinal);
         var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(address,0,listen => listen.UseHttps(certificate)));
         await using var server=builder.Build();
         server.Run(async context => {
             Interlocked.Increment(ref calls);
+            lock (connections) connections.Add(context.Connection.Id);
             if (context.Request.Method=="PUT") { Interlocked.Increment(ref writes); enabled=false; context.Response.StatusCode=204; return; }
             context.Response.ContentType="application/json";
             await context.Response.WriteAsync($"{{\"id\":\"{id:D}\",\"clientId\":\"module\",\"enabled\":{enabled.ToString().ToLowerInvariant()}}}");
@@ -49,6 +50,7 @@ public sealed class KeycloakClientDisableTests
         using var trusted=KeycloakClientDisable.Create(origin,permitted,privateNetwork,Resolve,certificate);
         Assert.True(await trusted.DisableAsync("fixture.header.signature","realm",id,"module",Guid.NewGuid(),default));
         Assert.Equal(1,writes); Assert.False(enabled);
+        lock (connections) Assert.Equal(calls,connections.Count);
     }
 
     [Fact]

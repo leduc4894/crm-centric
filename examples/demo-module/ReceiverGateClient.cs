@@ -77,7 +77,8 @@ internal sealed class ReceiverGateClient : IDisposable
             if (root is not null) { chain.TrustMode=X509ChainTrustMode.CustomRootTrust; chain.CustomTrustStore.Add(root); }
             var handler=new SocketsHttpHandler {
                 AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,
-                SslOptions=new SslClientAuthenticationOptions { ClientCertificates=new X509CertificateCollection { certificate },CertificateChainPolicy=chain },
+                PooledConnectionLifetime=TimeSpan.Zero,
+                SslOptions=new SslClientAuthenticationOptions { ClientCertificates=new X509CertificateCollection { certificate },CertificateChainPolicy=chain,AllowTlsResume=false },
                 ConnectCallback=async (context,ct) => {
                     if (!string.Equals(context.DnsEndPoint.Host,endpoint.IdnHost,StringComparison.OrdinalIgnoreCase) || context.DnsEndPoint.Port!=endpoint.Port) throw new InvalidOperationException();
                     var addresses=IPAddress.TryParse(endpoint.Host,out var literal) ? [literal] : await Dns.GetHostAddressesAsync(endpoint.IdnHost,ct);
