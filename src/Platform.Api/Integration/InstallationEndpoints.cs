@@ -83,7 +83,7 @@ public static class InstallationEndpoints
                         item["moduleId"]=reader.GetString(6); item["version"]=reader.GetString(7); item["manifestHash"]=reader.GetString(8);
                         item["requestedScopes"]=reader.GetFieldValue<string[]>(9); item["requestedOrigins"]=reader.GetFieldValue<string[]>(10);
                         item["requestedSchemaOrigins"]=reader.GetFieldValue<string[]>(11); item["lastHealthAt"]=null;
-                        if (phase=="pending_approval")
+                        if (phase is "pending_approval" or "activating")
                         {
                             if (reader.IsDBNull(12)) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
                             item["schemas"]=JsonSerializer.Deserialize<JsonElement>(reader.GetString(12));
@@ -137,7 +137,7 @@ public static class InstallationEndpoints
             { await Error(context, 404, "NOT_FOUND"); return; }
             var phase = reader.GetString(0);
             var revision = reader.GetInt64(1);
-            if (phase == "pending_approval" && !reader.IsDBNull(5) && !reader.IsDBNull(11))
+            if (phase is "pending_approval" or "activating" && !reader.IsDBNull(5) && !reader.IsDBNull(11))
             {
                 var moduleId=reader.GetString(5);
                 var version=reader.GetString(6);

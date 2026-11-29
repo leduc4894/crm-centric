@@ -190,6 +190,15 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal("https://schemas.test/input.json",approvalListJson.RootElement.GetProperty("items")[0].GetProperty("schemas")[0].GetProperty("uri").GetString());
         using var approvalCross=await Get(id,other,"other");
         Assert.Equal(HttpStatusCode.NotFound,approvalCross.StatusCode);
+        await Execute("UPDATE platform.installations SET phase='activating',revision=4 WHERE id=$1",id);
+        using var activating=await Get(id,tenant);
+        Assert.Equal(HttpStatusCode.OK,activating.StatusCode);
+        using var activatingJson=JsonDocument.Parse(await activating.Content.ReadAsStringAsync());
+        Assert.Equal("activating",activatingJson.RootElement.GetProperty("phase").GetString());
+        Assert.Equal("https://schemas.test/input.json",activatingJson.RootElement.GetProperty("schemas")[0].GetProperty("uri").GetString());
+        using var activatingList=await List(tenant);
+        Assert.Equal(HttpStatusCode.OK,activatingList.StatusCode);
+        await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3 WHERE id=$1",id);
         await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         using var empty=await Get(id,tenant);
         Assert.Equal(HttpStatusCode.OK,empty.StatusCode);
