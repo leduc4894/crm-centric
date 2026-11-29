@@ -22,6 +22,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using PublicKey = NSec.Cryptography.PublicKey;
 using Platform.Infrastructure.Persistence;
+using Platform.Api.Integration;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using Xunit;
 
 namespace Integration;
@@ -2845,7 +2848,7 @@ print(r.stdout.strip())
         var template=await File.ReadAllTextAsync(Path.Combine(fixture,"manifest.json"));
         using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
         var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-        byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null,challengeKey=null;
+        byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null,challengeKey=null,gateIntrospection=null;
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
         Assert.NotNull(root);
@@ -2869,6 +2872,8 @@ print(r.stdout.strip())
         server.Run(async http =>
         {
             var path=http.Request.Path.Value!; requests.Enqueue(path);
+            if (path=="/introspect" && http.Request.Method=="POST" && gateIntrospection is not null)
+            { http.Response.ContentType="application/json"; await http.Response.Body.WriteAsync(gateIntrospection); return; }
             if (path=="/.well-known/crm-installation-challenge" && http.Request.Method=="POST" && (challengeResponse is not null || challengeKey is not null))
             {
                 using var buffer=new MemoryStream(); await http.Request.Body.CopyToAsync(buffer); challengeRequest=buffer.ToArray();
@@ -2943,7 +2948,7 @@ print(r.stdout.strip())
                 if (scenario!="valid") { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(timeout.Token); }
                 await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
                 await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
-                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,Array.Empty<string>(),Array.Empty<string>(),Guid.NewGuid()));
+                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,scenario=="activation-preflight" ? new[] { "demo.actions.invoke" } : Array.Empty<string>(),Array.Empty<string>(),Guid.NewGuid()));
                 if (scenario=="trust-revoked")
                 {
                     var revoked=Encoding.UTF8.GetBytes(JsonSerializer.Serialize(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));
@@ -3108,6 +3113,32 @@ print(r.stdout.strip())
                                         await transaction.RollbackAsync();
                                     }
                                     await Exec(owner,"UPDATE platform.installation_credential_intents SET state='stored' WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
+                                    using var jwtRsa=RSA.Create(2048); var jwtKey=new RsaSecurityKey(jwtRsa) { KeyId="gate-fixture" };
+                                    const string gateIssuer="https://issuer.example",gateClient="gate-fixture-client",gateScope="demo.actions.invoke";
+                                    var tokenPayload=JsonSerializer.Serialize(new { iss=gateIssuer,aud=origin,typ="Bearer",client_id=gateClient,exp=DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds(),scope=gateScope });
+                                    var rawToken=new JsonWebTokenHandler().CreateToken(tokenPayload,new SigningCredentials(jwtKey,SecurityAlgorithms.RsaSha256));
+                                    var verified=await IntegrationActionTokenValidator.ValidateAsync(rawToken,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256]); Assert.NotNull(verified);
+                                    gateIntrospection=JsonSerializer.SerializeToUtf8Bytes(new { active=true,iss=gateIssuer,aud=origin,client_id=gateClient,exp=verified.ExpiresAt.ToUnixTimeSeconds(),scope=gateScope });
+                                    var receiver=Guid.NewGuid(); var gateCheck=Guid.NewGuid();
+                                    var gateInput=new AuthorizationGateInput(gateCheck,Guid.NewGuid(),"demo.echo.v1",new Uri(origin+"/api/v1/actions/echo"),new string('a',64),rawToken);
+                                    var peer=new IntegrationReceiverCertificateEvidence(new string('a',64),DateTimeOffset.UtcNow.AddMinutes(1));
+                                    var receiverSnapshot=JsonSerializer.SerializeToUtf8Bytes(new {
+                                        receivers=new[] { new { id=receiver,certificateSha256=peer.CertificateSha256,status="active" } },
+                                        bindings=new[] { new { issuer=gateIssuer,clientId=gateClient,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { gateScope },status="active" } }
+                                    });
+                                    Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,0,Guid.NewGuid(),default));
+                                    var replay=await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,gateCheck,default); Assert.NotNull(replay);
+                                    using var liveClient=new IntegrationIntrospectionClient(new Uri(origin+"/introspect"),[origin],[System.Net.IPNetwork.Parse(address+"/32")],Dns.GetHostAddressesAsync,certificate);
+                                    using var liveGate=await IntegrationIntrospectionEvidence.ObtainAsync(liveClient,gateInput,verified,receiver,1,"introspection-fixture","secret-fixture"u8.ToArray(),Guid.NewGuid(),default); Assert.NotNull(liveGate);
+                                    var mapped=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[gateScope],peer.ExpiresAt);
+                                    await using (var transaction=await admin.BeginTransactionAsync())
+                                    {
+                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped,peer,gateInput with { ActionId="demo.other.v1" },verified,replay,liveGate,Guid.NewGuid(),default));
+                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped with { GenerationId=Guid.NewGuid() },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
+                                        var gateResult=await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(admin,transaction,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
+                                        Assert.NotNull(gateResult); await transaction.CommitAsync();
+                                        Assert.True(liveGate.IsFreshForCommit); Assert.True(replay.IsFreshForCommit(DateTimeOffset.UtcNow));
+                                    }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
                                 finally { CryptographicOperations.ZeroMemory(challengeKey); challengeKey=null; }

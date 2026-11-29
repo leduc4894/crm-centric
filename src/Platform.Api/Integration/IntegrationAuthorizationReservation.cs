@@ -15,6 +15,19 @@ internal sealed record IntegrationAuthorizationReservationTimes(DateTimeOffset R
 // short-lived evidence before responding. No network is performed here.
 internal static class IntegrationAuthorizationReservation
 {
+    // Candidate comes from a verified token and authenticated mTLS peer. This
+    // method re-reads signed approval and installation state under locks before
+    // taking receiver-trust locks; it still only reserves, never returns allow.
+    internal static async Task<IntegrationAuthorizationReservationTimes?> ReserveForActiveInstallationAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
+        ResolvedIntegrationReceiver candidate,IntegrationReceiverCertificateEvidence peer,AuthorizationGateInput input,VerifiedIntegrationActionToken token,
+        VaultReplayTimeEvidence replay,IntegrationIntrospectionEvidence introspection,Guid correlation,CancellationToken ct)
+    {
+        if (candidate is null) return null;
+        var proof=await InstallationActiveActionProofReader.ReadAsync(connection,transaction,candidate.TenantId,candidate.InstallationId,candidate.GenerationId,ct);
+        if (proof is null) return null;
+        return await ReserveApprovedActionAsync(connection,transaction,candidate,peer,input,token,replay,introspection,proof.Proof.Manifest,proof.GrantedScopes,correlation,ct);
+    }
+
     // Manifest and approval must have been cryptographically reverified from
     // the currently locked active installation in this same transaction.
     internal static Task<IntegrationAuthorizationReservationTimes?> ReserveApprovedActionAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
