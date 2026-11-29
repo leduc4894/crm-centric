@@ -41,6 +41,19 @@ public static class DatabaseRoleGrants
     public static Task ValidateInstallationWorkerSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
         ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, WorkerFunctions, cancellationToken);
 
+    // Not wired to deployment. The caller must first establish an isolated trusted
+    // worker process and credential: these functions alone cannot verify signatures.
+    internal static async Task ApplyInstallationRuntimeAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
+    {
+        await using var transaction=await connection.BeginTransactionAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,false,false,RuntimeFunctions,cancellationToken);
+        var role=new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
+        await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",RuntimeFunctions)} TO {role}",connection,transaction);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,true,false,RuntimeFunctions,cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     // Checks database privileges only. It neither proves credential/process isolation nor grants or registers a runtime.
     public static Task ValidateInstallationRuntimePrivilegesSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
         ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, RuntimeFunctions, cancellationToken);

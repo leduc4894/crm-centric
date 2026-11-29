@@ -2503,6 +2503,39 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Runtime_role_provisioning_is_exact_idempotent_and_separate_from_application()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker,workerRole,db.ApplicationRole,default);
+        var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(worker,"SELECT * FROM platform.installation_work"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text)','EXECUTE')",db.ApplicationRole));
+        await DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true);
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_fails_atomically_on_excess_privilege()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,$"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Runtime_role_provisioning_refuses_public_execution_without_partial_grants()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,"GRANT EXECUTE ON FUNCTION platform.lock_installation_trust() TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
     public async Task Runtime_scans_work_with_one_verified_database_identity()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
