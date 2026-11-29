@@ -54,6 +54,17 @@ public sealed class VaultKv2SecretStoreTests
     }
 
     [Fact]
+    public async Task Failed_restore_leaves_the_independent_barrier_blocked()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
+        await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var controller=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => IntegrationRecoveryController.RestoreAsync(controller,epoch,1,
+            _ => Task.FromException(new InvalidOperationException("fixture restore failed")),default));
+        Assert.True(await controller.RecoveryBarrierIsBlockedAsync(epoch,2,default));
+    }
+
+    [Fact]
     public async Task Recovery_barrier_rejects_stale_epoch_changed_version_or_writable_token()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
