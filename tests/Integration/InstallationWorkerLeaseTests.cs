@@ -65,6 +65,31 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Schema_work_claim_is_tenant_phase_and_lease_fenced()
+    {
+        var installation = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        async Task<object?> Claim(Guid selected) => await Exec(admin, "SELECT claim_token FROM platform.claim_installation_schema_work($1)", selected);
+        Assert.Null(await Claim(tenant));
+        await Exec(owner, "UPDATE platform.installations SET phase='awaiting_egress_consent' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        Assert.Null(await Claim(tenant));
+        await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        Assert.Null(await Claim(other));
+        var first = Assert.IsType<long>(await Claim(tenant));
+        Assert.Null(await Claim(tenant));
+        var downgrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128250000_InstallationConsentIdentity"));
+        Assert.Contains("forward fix", downgrade.MessageText);
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        Assert.True(Assert.IsType<long>(await Claim(tenant)) > first);
+        await Exec(owner, "UPDATE platform.installations SET phase='uninstalled' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+        await Exec(owner, "UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2", tenant, work);
+        Assert.Null(await Claim(tenant));
+        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await using var app = new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() => Exec(app, "SELECT * FROM platform.claim_installation_schema_work($1)", tenant))).SqlState);
+    }
+    [Fact]
     public async Task Bounded_worker_scan_advances_wraps_and_claims_work_once()
     {
         await Exec(owner, "SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','correlation')", other);
