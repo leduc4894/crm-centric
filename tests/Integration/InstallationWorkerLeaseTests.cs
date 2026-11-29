@@ -569,6 +569,38 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Schema_processing_commits_empty_verified_graph_without_network()
+    {
+        var document=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json")))!;
+        document.AsObject().Remove("events"); document.AsObject().Remove("actions"); document.AsObject().Remove("panels");
+        document["capabilities"]=new JsonArray("navigation","health");
+        var body=Encoding.UTF8.GetBytes(document.ToJsonString());
+        using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
+        var rawKey=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var signature=SignatureAlgorithm.Ed25519.Sign(signingKey,body);
+        var sidecarBytes=JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519",keyId="key-1",signature=Base64Url.EncodeToString(signature) });
+        var snapshot=JsonSerializer.SerializeToUtf8Bytes(new { publishers=new[] { new { moduleId="com.example.demo",keyId="key-1",publicKey=Convert.ToBase64String(rawKey),status="active",allowedOrigins=new[] { "https://demo.example.net" } } },namespaces=Array.Empty<object>() });
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner,"UPDATE platform.installations SET manifest_url='https://demo.example.net/manifest.json' WHERE tenant_id=$1",tenant);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.claim_installation_schema_work(uuid),platform.lock_installation_actor(uuid,uuid),platform.lock_installation_trust(),platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),platform.get_installation_schema_candidate(uuid,uuid,bigint),platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://demo.example.net" },Guid.NewGuid(),0L);
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),0L);
+        await Exec(admin,$"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant));
+        var manifest=new FetchResult([.. body],new Uri("https://demo.example.net/manifest.json"));
+        var sidecar=new FetchResult([.. sidecarBytes],new Uri("https://demo.example.net/manifest.json.sig.json"));
+        await using (var tx=await admin.BeginTransactionAsync()) { Assert.True(await InstallationSignedManifestStore.StoreAsync(admin,tx,tenant,work,token,manifest,sidecar,default)); await tx.CommitAsync(); }
+        token=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_schema_work($1)",tenant));
+        var connectionString=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        var attempted=false;
+        await using var capability=new SchemaCapabilityClient(connectionString,(_,_) => { attempted=true; throw new InvalidOperationException(); });
+        Assert.True(await InstallationSchemaProcessor.ProcessAsync(admin,capability,new SafeFetchClient(),tenant,work,token,Guid.NewGuid(),default));
+        Assert.False(attempted);
+        Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1",tenant));
+        Assert.Equal(true,await Exec(owner,"SELECT schemas_verified FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1",tenant));
+    }
+    [Fact]
     public async Task Schema_https_fetch_sends_exact_signed_target_after_consumption_commit()
     {
         var address = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
