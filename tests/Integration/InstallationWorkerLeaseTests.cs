@@ -1025,6 +1025,9 @@ print(r.stdout.strip())
         var responseBytes=Encoding.UTF8.GetBytes(challengeResponse.ToJsonString());
         await using (var tx=await admin.BeginTransactionAsync())
         {
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,other,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement+1,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued with { Nonce=Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)) },responseBytes,key,CancellationToken.None));
             Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",Guid.NewGuid(),issued,responseBytes,key,CancellationToken.None));
             Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,new byte[32],CancellationToken.None));
             Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
