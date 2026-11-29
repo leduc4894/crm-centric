@@ -70,6 +70,31 @@ internal static class InstallationCredentialIntentStore
         return true;
     }
 
+    // Caller must already have read and verified the exact provider version.
+    // This records that evidence only; it does not authorize delivery or activation.
+    internal static async Task<bool> MarkStoredAfterVerificationAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
+        string issuer,string subject,CredentialIntent expected,CancellationToken ct)
+    {
+        if (expected is null || expected.CorrelationId==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
+        await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        if (proof is null) return false;
+        var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
+        if (existing is null || existing.OperationId!=expected.OperationId || existing.GenerationId!=expected.GenerationId ||
+            existing.ApprovalRevision!=proof.ApprovalRevision || existing.Fingerprint!=Fingerprint(tenant,installation,issuer,subject,proof) ||
+            existing.Fingerprint!=expected.Fingerprint) return false;
+        if (existing.State=="stored") return existing.VaultVersion==1;
+        if (existing.State!="writing") return false;
+        await using (var finish=new NpgsqlCommand("SELECT platform.finish_installation_credential_write(@tenant,@operation,@token,1)",connection,transaction))
+        {
+            finish.Parameters.AddWithValue("tenant",tenant); finish.Parameters.AddWithValue("operation",expected.OperationId); finish.Parameters.AddWithValue("token",token);
+            if (await finish.ExecuteScalarAsync(ct) is not true) return false;
+        }
+        try { await transaction.CommitAsync(ct); }
+        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",expected.CorrelationId,error); }
+        return true;
+    }
+
     private static async Task<CredentialIntent?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,Guid tenant,Guid installation,Guid work,long token,
         string issuer,string subject,CancellationToken ct)
     {
