@@ -67,6 +67,8 @@ public sealed class VaultKv2SecretStoreTests
             Assert.False(await store.RetirementPolicyIsSafeAsync(binding,default));
             using (var worker=new VaultKv2SecretStore(endpoint,"fixture",await vault.CreateRetirementWorkerAsync(),allowInsecureLoopback:true))
                 Assert.True(await worker.RetirementPolicyIsSafeAsync(binding,default));
+            using (var unsafeWorker=new VaultKv2SecretStore(endpoint,"fixture",await vault.CreateRetirementWorkerAsync(canUndelete:true),allowInsecureLoopback:true))
+                Assert.False(await unsafeWorker.RetirementPolicyIsSafeAsync(binding,default));
             Assert.Equal(VaultRetirementObservation.Present,await store.ObserveRetirementAsync(binding,1,default));
             await Assert.ThrowsAsync<VaultSecretException>(() => store.ObserveRetirementAsync(binding with { Fingerprint=new string('b',64) },1,default));
             await Assert.ThrowsAsync<VaultSecretException>(() => store.ObserveRetirementAsync(binding with { OperationId=Guid.NewGuid() },1,default));

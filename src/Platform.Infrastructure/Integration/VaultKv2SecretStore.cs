@@ -257,7 +257,8 @@ internal sealed class VaultKv2SecretStore : IDisposable
     {
         var path=PathFor(binding);
         var dataPath=$"{mount}/data/{path}"; var metadataPath=$"{mount}/metadata/{path}"; var deletePath=$"{mount}/delete/{path}";
-        var body=JsonSerializer.SerializeToUtf8Bytes(new { paths=new[] { dataPath,metadataPath,deletePath } });
+        var undeletePath=$"{mount}/undelete/{path}"; var destroyPath=$"{mount}/destroy/{path}";
+        var body=JsonSerializer.SerializeToUtf8Bytes(new { paths=new[] { dataPath,metadataPath,deletePath,undeletePath,destroyPath } });
         try
         {
             using var request=new HttpRequestMessage(HttpMethod.Post,"v1/sys/capabilities-self");
@@ -269,13 +270,13 @@ internal sealed class VaultKv2SecretStore : IDisposable
             {
                 using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
                 var data=document.RootElement.GetProperty("data");
-                if (data.ValueKind!=JsonValueKind.Object || data.GetPropertyCount()!=3) return false;
+                if (data.ValueKind!=JsonValueKind.Object || data.GetPropertyCount()!=5) return false;
                 bool Only(string name,string capability)
                 {
                     var array=data.GetProperty(name);
                     return array.ValueKind==JsonValueKind.Array && array.GetArrayLength()==1 && array[0].ValueKind==JsonValueKind.String && array[0].GetString()==capability;
                 }
-                return Only(dataPath,"read") && Only(metadataPath,"read") && Only(deletePath,"update");
+                return Only(dataPath,"read") && Only(metadataPath,"read") && Only(deletePath,"update") && Only(undeletePath,"deny") && Only(destroyPath,"deny");
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
             finally { CryptographicOperations.ZeroMemory(bytes); }
