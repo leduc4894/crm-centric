@@ -41,9 +41,10 @@ internal static class InstallationDisableWorker
             try { await transaction.CommitAsync(ct); }
             catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }
         }
-        if (!profileFresh() || !await disableIssuer(issuer,ct) || !profileFresh()) return false;
-        if (!await StageAsync("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",issuer.ClientUuid)) return false;
         var binding=new VaultSecretBinding(credential,generation,"challenge",fingerprint);
+        if (!profileFresh() || !await vault.RetirementPolicyIsSafeAsync(binding,ct) || !profileFresh()) return false;
+        if (!await disableIssuer(issuer,ct) || !profileFresh()) return false;
+        if (!await StageAsync("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",issuer.ClientUuid)) return false;
         if (!await StageAsync("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",credential,generation))
         {
             using (await vault.ReadExactAsync(binding,1,ct)) { }
@@ -52,6 +53,7 @@ internal static class InstallationDisableWorker
             if (!await StageAsync("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",credential,generation)) return false;
         }
         if (!profileFresh()) return false;
+        if (!await vault.RetirementPolicyIsSafeAsync(binding,ct) || !profileFresh()) return false;
         var observation=await vault.ObserveRetirementAsync(binding,1,ct);
         if (!profileFresh()) return false;
         if (observation==VaultRetirementObservation.Present)
@@ -62,6 +64,7 @@ internal static class InstallationDisableWorker
             if (!profileFresh()) return false;
         }
         if (observation!=VaultRetirementObservation.Retired) return false;
+        if (!await vault.RetirementPolicyIsSafeAsync(binding,ct) || !profileFresh()) return false;
         if (!await StageAsync("SELECT platform.mark_installation_vault_retired($1,$2,$3,$4,$5)",credential,generation)) return false;
         return await StageAsync("SELECT platform.finish_installation_disable($1,$2,$3)");
 

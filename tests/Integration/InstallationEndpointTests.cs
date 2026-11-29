@@ -638,7 +638,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(tenant,item.Tenant); Assert.Equal(id,item.Installation); Assert.Equal(6,item.Revision);
         Assert.Null(page.NextCursor);
         await using var vault=new VaultFixture(); await vault.StartAsync();
-        using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var adminSecrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var workerVaultToken=await vault.CreateRetirementWorkerAsync();
+        using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",workerVaultToken,allowInsecureLoopback:true);
         using var upstream=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=vault.Endpoint };
         var proxyBuilder=WebApplication.CreateBuilder(); proxyBuilder.Logging.ClearProviders();
         proxyBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback,0));
@@ -658,15 +660,19 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             await response.Content.CopyToAsync(context.Response.Body,context.RequestAborted);
         });
         await proxy.StartAsync();
-        using var faultySecrets=new VaultKv2SecretStore(new Uri(proxy.Urls.Single()+"/"),"fixture",vault.Token,allowInsecureLoopback:true);
+        using var faultySecrets=new VaultKv2SecretStore(new Uri(proxy.Urls.Single()+"/"),"fixture",workerVaultToken,allowInsecureLoopback:true);
         var binding=new VaultSecretBinding(credential,generation,"challenge",new string('a',64));
         var key=RandomNumberGenerator.GetBytes(32);
         try
         {
-            Assert.Equal(VaultCreateResult.Created,await secrets.CreateAsync(binding,key,default));
+            Assert.Equal(VaultCreateResult.Created,await adminSecrets.CreateAsync(binding,key,default));
             var profileFresh=true;
             Assert.False(await InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,(_,_) => { profileFresh=false; return Task.FromResult(true); },secrets,() => profileFresh,default));
             Assert.Equal(0L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2 AND issuer_revoked_at IS NOT NULL",tenant,id));
+            await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+            var unsafeIssuerCalls=0;
+            Assert.False(await InstallationDisableWorker.RunAuthorizedAsync(workerDb,workerRole,db.ApplicationRole,tenant,id,6,(_,_) => { unsafeIssuerCalls++; return Task.FromResult(true); },adminSecrets,() => true,default));
+            Assert.Equal(0,unsafeIssuerCalls);
             await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
             var calls=0;
             async Task<bool> Disable(InstallationDisableIssuer target,CancellationToken ct)

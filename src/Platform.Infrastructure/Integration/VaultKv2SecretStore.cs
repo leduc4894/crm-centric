@@ -250,6 +250,39 @@ internal sealed class VaultKv2SecretStore : IDisposable
         catch (OperationCanceledException) { throw Failure("VAULT_RETIRE_UNKNOWN"); }
     }
 
+    // This checks only the presented token's current capabilities. Operator
+    // policy must also prevent other principals from replacing metadata or the
+    // backing Vault state while a retirement is being reconciled.
+    internal async Task<bool> RetirementPolicyIsSafeAsync(VaultSecretBinding binding,CancellationToken ct)
+    {
+        var path=PathFor(binding);
+        var dataPath=$"{mount}/data/{path}"; var metadataPath=$"{mount}/metadata/{path}"; var deletePath=$"{mount}/delete/{path}";
+        var body=JsonSerializer.SerializeToUtf8Bytes(new { paths=new[] { dataPath,metadataPath,deletePath } });
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"v1/sys/capabilities-self");
+            request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            using var response=await SendAsync(request,"VAULT_POLICY_UNAVAILABLE",ct);
+            if (response.StatusCode!=HttpStatusCode.OK) return false;
+            var bytes=await ReadBoundedAsync(response,"VAULT_POLICY_UNAVAILABLE",ct);
+            try
+            {
+                using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+                var data=document.RootElement.GetProperty("data");
+                if (data.ValueKind!=JsonValueKind.Object || data.GetPropertyCount()!=3) return false;
+                bool Only(string name,string capability)
+                {
+                    var array=data.GetProperty(name);
+                    return array.ValueKind==JsonValueKind.Array && array.GetArrayLength()==1 && array[0].ValueKind==JsonValueKind.String && array[0].GetString()==capability;
+                }
+                return Only(dataPath,"read") && Only(metadataPath,"read") && Only(deletePath,"update");
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
     // A deleted value cannot prove its own binding. A caller may use Retired
     // only after durably recording a successful exact read before retirement,
     // with Vault policy prohibiting metadata deletion and path recreation.

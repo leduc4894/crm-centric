@@ -55,6 +55,16 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
         return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
     }
+    internal async Task<string> CreateRetirementWorkerAsync()
+    {
+        const string rules="path \"fixture/data/*\" { capabilities = [\"read\"] }\npath \"fixture/metadata/*\" { capabilities = [\"read\"] }\npath \"fixture/delete/*\" { capabilities = [\"update\"] }\npath \"sys/capabilities-self\" { capabilities = [\"update\"] }";
+        using var policy=await admin!.PutAsJsonAsync("v1/sys/policies/acl/retirement-worker",new { policy=rules });
+        if (policy.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_POLICY_FAILED");
+        using var create=await admin.PostAsJsonAsync("v1/auth/token/create",new { policies=new[] { "retirement-worker" },no_default_policy=true });
+        if (create.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
+        return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
+    }
     internal async Task<HttpStatusCode> DeleteReplayMetadataAsync(string token,Guid receiver,Guid check)
     {
         using var http=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=Endpoint };
