@@ -1,8 +1,13 @@
 using System.Data;
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
 using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Integration;
+using Platform.Api.Integration;
 using Xunit;
 
 namespace Integration;
@@ -35,6 +40,31 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
     private Task<object?> Reserve(NpgsqlConnection c,Guid tenant,Guid receiver,Guid check,DateTime expires,DateTime? notBefore=null) =>
         Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],notBefore ?? DateTime.UnixEpoch,expires,Guid.NewGuid());
+
+    [Fact]
+    public async Task Vault_and_postgres_reservations_bind_the_same_request_and_fail_closed()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); const string rawToken="abc.def.ghi";
+        var input=new AuthorizationGateInput(check,Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),rawToken);
+        var token=new VerifiedIntegrationActionToken("https://issuer.example","client","https://module.example",DateTimeOffset.UtcNow.AddMinutes(2),null,[],ImmutableArray.CreateRange(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))));
+        var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],DateTimeOffset.UtcNow.AddMinutes(1));
+        var evidence=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default); Assert.NotNull(evidence);
+        await using (var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var result=await IntegrationAuthorizationReservation.ReserveAsync(owner,tx,binding,input,token,evidence,Guid.NewGuid(),default);
+            Assert.NotNull(result); await tx.CommitAsync(); Assert.True(evidence.IsFreshForCommit(DateTimeOffset.UtcNow));
+        }
+        Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
+        var otherCheck=Guid.NewGuid(); var otherEvidence=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,otherCheck,default); Assert.NotNull(otherEvidence);
+        await using (var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var result=await IntegrationAuthorizationReservation.ReserveAsync(owner,tx,binding,input with { CheckId=otherCheck,Token="different.token.value" },token,otherEvidence,Guid.NewGuid(),default);
+            Assert.Null(result); await tx.RollbackAsync();
+        }
+        Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,otherCheck,default));
+    }
 
     [Fact]
     public async Task Certificate_expiry_fences_the_reservation_and_decision_window()
