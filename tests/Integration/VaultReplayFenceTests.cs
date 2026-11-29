@@ -21,6 +21,21 @@ public sealed class VaultReplayFenceTests
     }
 
     [Fact]
+    public async Task Gate_identity_can_read_recovery_barrier_and_reserve_without_mutating_metadata()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
+        await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var gate=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateGateVaultIdentityAsync(),allowInsecureLoopback:true);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid();
+        Assert.True(await gate.RecoveryBarrierMatchesAsync(epoch,1,default));
+        Assert.True(await gate.ReplayPolicyIsSafeAsync(receiver,check,default));
+        Assert.NotNull(await gate.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
+        Assert.Null(await gate.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
+        await vault.SetRecoveryBarrierAsync(epoch,"blocked");
+        Assert.False(await gate.RecoveryBarrierMatchesAsync(epoch,1,default));
+    }
+
+    [Fact]
     public async Task Vault_reservation_survives_restoring_an_older_separate_database_snapshot()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();

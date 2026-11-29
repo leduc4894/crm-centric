@@ -83,6 +83,16 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
         return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
     }
+    internal async Task<string> CreateGateVaultIdentityAsync()
+    {
+        const string rules="path \"fixture/data/authorization-replay/*\" { capabilities = [\"create\", \"update\"] }\npath \"fixture/data/authorization-recovery/current\" { capabilities = [\"read\"] }\npath \"sys/capabilities-self\" { capabilities = [\"update\"] }";
+        using var policy=await admin!.PutAsJsonAsync("v1/sys/policies/acl/gate-identity",new { policy=rules });
+        if (policy.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_POLICY_FAILED");
+        using var create=await admin.PostAsJsonAsync("v1/auth/token/create",new { policies=new[] { "gate-identity" },no_default_policy=true });
+        if (create.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
+        return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
+    }
     internal async Task<HttpStatusCode> DeleteReplayMetadataAsync(string token,Guid receiver,Guid check)
     {
         using var http=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=Endpoint };
