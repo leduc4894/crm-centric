@@ -25,6 +25,19 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Action_evidence_requires_signed_exact_descriptor_and_both_scope_sets()
+    {
+        var manifest = Validate(Demo());
+        const string id = "demo.echo.v1", endpoint = "https://demo.example.net/api/v1/actions/echo";
+        string[] granted = ["demo.actions.invoke"];
+        Assert.True(IntegrationApprovedAction.Matches(manifest,id,endpoint,granted,granted));
+        Assert.False(IntegrationApprovedAction.Matches(manifest,"demo.other.v1",endpoint,granted,granted));
+        Assert.False(IntegrationApprovedAction.Matches(manifest,id,endpoint + "?extra=1",granted,granted));
+        Assert.False(IntegrationApprovedAction.Matches(manifest,id,endpoint,[],granted));
+        Assert.False(IntegrationApprovedAction.Matches(manifest,id,endpoint,granted,[]));
+    }
+
+    [Fact]
     public void Activation_targets_use_signed_authority_and_exact_health_url()
     {
         var demo=Demo();
