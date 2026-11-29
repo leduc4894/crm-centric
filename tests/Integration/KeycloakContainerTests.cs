@@ -105,8 +105,11 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         var secondToken=secondEnvelope.RootElement.GetProperty("access_token").GetString()!;
         using (var beforeDisable=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(beforeDisable.RootElement.GetProperty("active").GetBoolean());
         var internalId=create.Headers.Location!.Segments.Last();
-        using var disable=await admin.PutAsJsonAsync($"admin/realms/crm-local/clients/{internalId}",new { enabled=false });
-        Assert.Equal(HttpStatusCode.NoContent,disable.StatusCode);
+        using var keycloak=Platform.Infrastructure.Integration.KeycloakClientDisable.CreateLoopbackFixture(new Uri($"http://127.0.0.1:{stack.Port}/"));
+        Assert.False(await keycloak.DisableAsync(admin.DefaultRequestHeaders.Authorization!.Parameter!,"crm-local",Guid.Parse(internalId),clientId+"-wrong",Guid.NewGuid(),default));
+        using (var afterMismatch=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(afterMismatch.RootElement.GetProperty("active").GetBoolean());
+        var disable=await keycloak.DisableAsync(admin.DefaultRequestHeaders.Authorization!.Parameter!,"crm-local",Guid.Parse(internalId),clientId,Guid.NewGuid(),default);
+        Assert.True(disable);
         using var oldToken=await Introspect("fixture-crm-gate",gateSecret,secondToken);
         Assert.False(oldToken.RootElement.GetProperty("active").GetBoolean());
         Assert.NotNull(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(secondToken,stack.BaseUrl+"/realms/crm-local","fixture-receiver",
