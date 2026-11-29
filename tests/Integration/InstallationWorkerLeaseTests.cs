@@ -3174,6 +3174,26 @@ print(r.stdout.strip())
                                         Assert.Null(await IntegrationAuthorizationDecision.CommitAsync(slowGate,mapped,peer,slowInput,verified,slowReplay,slowLive,Guid.NewGuid(),default));
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,slowInput.CheckId,default));
                                     }
+                                    using (var runtime=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
+                                        liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,_ => peer,() => true))
+                                    {
+                                        var runtimeInput=gateInput with { CheckId=Guid.NewGuid() };
+                                        var runtimeResult=await runtime.CheckAsync(certificate,runtimeInput,Guid.NewGuid(),default);
+                                        Assert.NotNull(runtimeResult); Assert.Equal(runtimeInput.CheckId,runtimeResult.CheckId);
+                                        Assert.Null(await runtime.CheckAsync(certificate,runtimeInput,Guid.NewGuid(),default));
+                                        Assert.Null(await runtime.CheckAsync(certificate,runtimeInput with { CheckId=Guid.NewGuid(),Token=rawToken+"x" },Guid.NewGuid(),default));
+                                        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='32'");
+                                        await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => runtime.CheckAsync(certificate,runtimeInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
+                                        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='0'");
+                                    }
+                                    var freshnessChecks=0;
+                                    using (var staleRuntime=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
+                                        liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,_ => peer,() => Interlocked.Increment(ref freshnessChecks)<6))
+                                    {
+                                        var staleInput=gateInput with { CheckId=Guid.NewGuid() };
+                                        Assert.Null(await staleRuntime.CheckAsync(certificate,staleInput,Guid.NewGuid(),default));
+                                        Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,staleInput.CheckId,default));
+                                    }
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }
                                 finally { CryptographicOperations.ZeroMemory(challengeKey); challengeKey=null; }

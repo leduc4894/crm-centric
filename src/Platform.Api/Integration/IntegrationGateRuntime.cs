@@ -1,0 +1,62 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.IdentityModel.Tokens;
+using Npgsql;
+using Platform.Infrastructure.Integration;
+using Platform.Infrastructure.Persistence;
+
+namespace Platform.Api.Integration;
+
+// Core runtime, not registered from production configuration yet. Fixture
+// construction does not prove mTLS, issuer configuration or independent time.
+internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposable
+{
+    private readonly string connectionString,role,applicationRole,issuer,audience,introspectionClientId;
+    private readonly IReadOnlyCollection<SecurityKey> keys;
+    private readonly IReadOnlyCollection<string> algorithms;
+    private readonly IntegrationIntrospectionClient introspection;
+    private readonly VaultKv2SecretStore vault;
+    private readonly Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer;
+    private readonly Func<bool> profileFresh;
+    private byte[]? secret;
+
+    private IntegrationGateRuntime(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
+        IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
+        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh)
+    {
+        var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false };
+        this.connectionString=options.ConnectionString; this.role=role; this.applicationRole=applicationRole; this.issuer=issuer; this.audience=audience;
+        this.keys=keys; this.algorithms=algorithms; this.introspection=introspection; this.introspectionClientId=introspectionClientId;
+        this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh;
+    }
+
+    // The callback seam is limited to isolated tests and is never wired by API startup.
+    internal static IntegrationGateRuntime CreateFixture(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
+        IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
+        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh) =>
+        new(connectionString,role,applicationRole,issuer,audience,keys,algorithms,introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh);
+
+    public async Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct)
+    {
+        var held=Volatile.Read(ref secret) ?? throw new ObjectDisposedException(nameof(IntegrationGateRuntime));
+        if (correlation==Guid.Empty || !profileFresh()) return null;
+        var peerEvidence=verifyPeer(peer); if (peerEvidence is null) return null;
+        var token=await IntegrationActionTokenValidator.ValidateAsync(input.Token,issuer,audience,keys,algorithms);
+        if (token is null || !profileFresh()) return null;
+        await using var connection=new NpgsqlConnection(connectionString); await connection.OpenAsync(ct);
+        await DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(connection,role,applicationRole,ct);
+        await using (var logging=new NpgsqlCommand("SELECT platform.gate_sensitive_logging_safe()",connection))
+            if (await logging.ExecuteScalarAsync(ct) is not true) throw new IntegrationAuthorizationDecisionException(correlation);
+        var trust=await IntegrationReceiverTrustStore.ReadCandidateAsync(connection,ct); if (trust is null) return null;
+        var binding=IntegrationReceiverMapping.Resolve(trust,peerEvidence,token.Issuer,token.ClientId,token.Audience); if (binding is null || !profileFresh()) return null;
+        using var live=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,token,binding.ReceiverId,binding.Revision,introspectionClientId,held,correlation,ct);
+        if (live is null || !profileFresh()) return null;
+        var replay=await vault.ReserveAuthorizationCheckWithTimeAsync(binding.ReceiverId,input.CheckId,ct);
+        if (replay is null || !profileFresh()) return null;
+        var decision=await IntegrationAuthorizationDecision.CommitAsync(connection,binding,peerEvidence,input,token,replay,live,correlation,ct);
+        return decision is not null && profileFresh() && live.IsFreshForCommit && replay.IsFreshForCommit(DateTimeOffset.UtcNow) ? decision : null;
+    }
+
+    public void Dispose() { var value=Interlocked.Exchange(ref secret,null); if (value is not null) CryptographicOperations.ZeroMemory(value); }
+    public override string ToString() => nameof(IntegrationGateRuntime);
+}
