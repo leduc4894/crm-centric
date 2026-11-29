@@ -64,6 +64,9 @@ public sealed class VaultKv2SecretStoreTests
         {
             using var store=new VaultKv2SecretStore(endpoint,"fixture",token,allowInsecureLoopback:true);
             Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,key,default));
+            Assert.Equal(VaultRetirementObservation.Present,await store.ObserveRetirementAsync(binding,1,default));
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.ObserveRetirementAsync(binding with { Fingerprint=new string('b',64) },1,default));
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.ObserveRetirementAsync(binding with { OperationId=Guid.NewGuid() },1,default));
             Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(binding,key,default));
             using var loaded=await store.ReadExactAsync(binding,1,default);
             Assert.True(CryptographicOperations.FixedTimeEquals(key,loaded.Bytes.Span));
@@ -100,6 +103,13 @@ public sealed class VaultKv2SecretStoreTests
             await Assert.ThrowsAsync<VaultSecretException>(() => store.RetireExactAsync(binding with { Fingerprint=new string('b',64) },1,default));
             using (var stillPresent=await store.ReadExactAsync(binding,1,default)) Assert.Equal(32,stillPresent.Bytes.Length);
             await store.RetireExactAsync(binding,1,default);
+            VaultRetirementObservation? retired=null;
+            for (var attempt=0;attempt<25 && retired is null;attempt++)
+            {
+                try { retired=await store.ObserveRetirementAsync(binding,1,default); }
+                catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN") { await Task.Delay(100); }
+            }
+            Assert.Equal(VaultRetirementObservation.Retired,retired);
             await Assert.ThrowsAsync<VaultSecretException>(() => store.ReadExactAsync(binding,1,default));
             await Assert.ThrowsAsync<VaultSecretException>(() => store.RetireExactAsync(binding,1,default));
             Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(binding,key,default));

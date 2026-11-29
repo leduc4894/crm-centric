@@ -17,6 +17,7 @@ internal sealed record VaultSecretBinding(Guid OperationId,Guid GenerationId,str
 }
 
 internal enum VaultCreateResult { Created, Rejected }
+internal enum VaultRetirementObservation { Present, Retired }
 
 // Evidence only: a deployment must establish that this Vault's clock and
 // durable state are independent and trusted. It never grants authorization.
@@ -247,6 +248,44 @@ internal sealed class VaultKv2SecretStore : IDisposable
             if (response.StatusCode!=HttpStatusCode.NoContent) throw Failure("VAULT_RETIRE_UNKNOWN");
         }
         catch (OperationCanceledException) { throw Failure("VAULT_RETIRE_UNKNOWN"); }
+    }
+
+    // A deleted value cannot prove its own binding. A caller may use Retired
+    // only after durably recording a successful exact read before retirement,
+    // with Vault policy prohibiting metadata deletion and path recreation.
+    internal async Task<VaultRetirementObservation> ObserveRetirementAsync(VaultSecretBinding binding,long version,CancellationToken ct)
+    {
+        var path=PathFor(binding);
+        if (version!=1) throw Failure("VAULT_BINDING_INVALID");
+        using var request=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/metadata/{path}");
+        using var response=await SendAsync(request,"VAULT_RETIRE_UNKNOWN",ct);
+        if (response.StatusCode!=HttpStatusCode.OK || !response.Headers.NonValidated.TryGetValues("Date",out var dates) || dates.Count!=1 ||
+            !DateTimeOffset.TryParseExact(dates.First(),"r",CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out var serverTime))
+            throw Failure("VAULT_RETIRE_UNKNOWN");
+        var delta=DateTimeOffset.UtcNow-serverTime;
+        if (delta<TimeSpan.FromSeconds(-2) || delta>TimeSpan.FromSeconds(3)) throw Failure("VAULT_RETIRE_UNKNOWN");
+        var bytes=await ReadBoundedAsync(response,"VAULT_RETIRE_UNKNOWN",ct);
+        try
+        {
+            using var json=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
+            var data=json.RootElement.GetProperty("data"); var versions=data.GetProperty("versions");
+            if (data.GetProperty("current_version").GetInt64()!=1 || versions.ValueKind!=JsonValueKind.Object || versions.GetPropertyCount()!=1)
+                throw Failure("VAULT_RETIRE_UNKNOWN");
+            var item=versions.GetProperty("1"); var destroyed=item.GetProperty("destroyed").GetBoolean();
+            var deleted=item.GetProperty("deletion_time").GetString();
+            if (destroyed) return VaultRetirementObservation.Retired;
+            if (deleted is null) throw Failure("VAULT_RETIRE_UNKNOWN");
+            if (deleted.Length!=0)
+            {
+                if (!DateTimeOffset.TryParse(deleted,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out var deletionTime) || deletionTime>serverTime)
+                    throw Failure("VAULT_RETIRE_UNKNOWN");
+                return VaultRetirementObservation.Retired;
+            }
+            using (await ReadExactAsync(binding,version,ct)) { }
+            return VaultRetirementObservation.Present;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_RETIRE_UNKNOWN"); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     private static string PathFor(VaultSecretBinding binding)
