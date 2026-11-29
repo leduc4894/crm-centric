@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Diagnostics;
+using System.Globalization;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -12,6 +14,20 @@ internal sealed record VaultSecretBinding(Guid OperationId,Guid GenerationId,str
 }
 
 internal enum VaultCreateResult { Created, Rejected }
+
+// Evidence only: a deployment must establish that this Vault's clock and
+// durable state are independent and trusted. It never grants authorization.
+internal sealed class VaultReplayTimeEvidence(Guid receiver,Guid check,DateTimeOffset serverTime,long started)
+{
+    private int consumed;
+    internal Guid CheckId => check;
+    internal DateTimeOffset ServerTime => serverTime;
+    internal bool TryTake(Guid expectedReceiver,Guid expectedCheck,DateTimeOffset localNow) =>
+        Interlocked.Exchange(ref consumed,1)==0 && expectedReceiver==receiver && expectedCheck==check &&
+        Stopwatch.GetElapsedTime(started)<TimeSpan.FromSeconds(3) &&
+        localNow-serverTime>=TimeSpan.FromSeconds(-2) && localNow-serverTime<=TimeSpan.FromSeconds(3);
+    public override string ToString() => nameof(VaultReplayTimeEvidence);
+}
 
 internal sealed class VaultSecretException(string reason,Guid correlationId) : Exception(reason)
 {
@@ -96,7 +112,19 @@ internal sealed class VaultKv2SecretStore : IDisposable
     // A create-only reservation in an independently operated Vault. This
     // primitive alone is not an authorization decision or a trusted clock.
     // Unknown outcomes and duplicate reservations must never grant access.
-    internal async Task<VaultCreateResult> ReserveAuthorizationCheckAsync(Guid receiver,Guid check,CancellationToken ct)
+    internal async Task<VaultCreateResult> ReserveAuthorizationCheckAsync(Guid receiver,Guid check,CancellationToken ct) =>
+        (await ReserveAuthorizationCheckCoreAsync(receiver,check,ct)).result;
+
+    internal async Task<VaultReplayTimeEvidence?> ReserveAuthorizationCheckWithTimeAsync(Guid receiver,Guid check,CancellationToken ct)
+    {
+        var started=Stopwatch.GetTimestamp();
+        var (result,time)=await ReserveAuthorizationCheckCoreAsync(receiver,check,ct);
+        if (result!=VaultCreateResult.Created) return null;
+        if (time is null || Stopwatch.GetElapsedTime(started)>=TimeSpan.FromSeconds(3)) throw Failure("VAULT_REPLAY_UNKNOWN");
+        return new VaultReplayTimeEvidence(receiver,check,time.Value,started);
+    }
+
+    private async Task<(VaultCreateResult result,DateTimeOffset? time)> ReserveAuthorizationCheckCoreAsync(Guid receiver,Guid check,CancellationToken ct)
     {
         if (receiver==Guid.Empty || check==Guid.Empty) throw Failure("VAULT_REPLAY_INVALID");
         ct.ThrowIfCancellationRequested();
@@ -106,7 +134,7 @@ internal sealed class VaultKv2SecretStore : IDisposable
         try
         {
             using var response=await SendAsync(request,"VAULT_REPLAY_UNKNOWN",ct);
-            if (response.StatusCode==HttpStatusCode.BadRequest) return VaultCreateResult.Rejected;
+            if (response.StatusCode==HttpStatusCode.BadRequest) return (VaultCreateResult.Rejected,null);
             if (!response.IsSuccessStatusCode) throw Failure("VAULT_REPLAY_UNKNOWN");
             var bytes=await ReadBoundedAsync(response,"VAULT_REPLAY_UNKNOWN",ct);
             try
@@ -115,7 +143,10 @@ internal sealed class VaultKv2SecretStore : IDisposable
                 var data=json.RootElement.GetProperty("data");
                 if (data.GetProperty("version").GetInt64()!=1 || data.GetProperty("destroyed").GetBoolean() || data.GetProperty("deletion_time").GetString()!="")
                     throw Failure("VAULT_REPLAY_UNKNOWN");
-                return VaultCreateResult.Created;
+                DateTimeOffset? time=null;
+                if (response.Headers.NonValidated.TryGetValues("Date",out var dates) && dates.Count==1 &&
+                    DateTimeOffset.TryParseExact(dates.First(),"r",CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out var parsed)) time=parsed;
+                return (VaultCreateResult.Created,time);
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { throw Failure("VAULT_REPLAY_UNKNOWN"); }
             finally { CryptographicOperations.ZeroMemory(bytes); }

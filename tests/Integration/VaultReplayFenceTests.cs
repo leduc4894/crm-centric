@@ -7,6 +7,26 @@ namespace Integration;
 public sealed class VaultReplayFenceTests
 {
     [Fact]
+    public async Task Vault_clock_evidence_is_request_bound_single_use_and_expires()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        var token=await vault.CreateReplayWriterAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",token,allowInsecureLoopback:true);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid();
+        var evidence=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default);
+        Assert.NotNull(evidence);
+        Assert.False(evidence.TryTake(Guid.NewGuid(),check,DateTimeOffset.UtcNow));
+        Assert.False(evidence.TryTake(receiver,check,DateTimeOffset.UtcNow));
+        var fresh=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,Guid.NewGuid(),default);
+        Assert.NotNull(fresh);
+        Assert.False(fresh.TryTake(receiver,fresh.CheckId,DateTimeOffset.UtcNow.AddMinutes(1)));
+        var lastCheck=Guid.NewGuid();
+        var last=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,lastCheck,default);
+        Assert.NotNull(last);
+        Assert.True(last.TryTake(receiver,lastCheck,DateTimeOffset.UtcNow));
+        Assert.False(last.TryTake(receiver,lastCheck,DateTimeOffset.UtcNow));
+    }
+    [Fact]
     public async Task Replay_writer_cannot_delete_its_reservation_metadata()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();
