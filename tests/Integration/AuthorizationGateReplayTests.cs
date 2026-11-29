@@ -37,6 +37,19 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],notBefore ?? DateTime.UnixEpoch,expires,Guid.NewGuid());
 
     [Fact]
+    public async Task Certificate_expiry_fences_the_reservation_and_decision_window()
+    {
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var tokenExpiry=DateTime.UtcNow.AddHours(1);
+        Task<object?> Check(Guid id,DateTime certExpiry) => Exec(owner,"SELECT decision_expires_at FROM platform.reserve_integration_authorization_check_v3($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",tenant,installation,generation,receiver,id,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],DateTime.UnixEpoch,tokenExpiry,certExpiry,Guid.NewGuid());
+        Assert.Null(await Check(check,DateTime.UtcNow.AddSeconds(-1)));
+        var certEnd=DateTime.UtcNow.AddSeconds(3);
+        var deadline=Assert.IsType<DateTime>(await Check(check,certEnd));
+        Assert.True(deadline<=certEnd);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(true,await Exec(owner,"SELECT decision_expires_at<=$1 FROM platform.integration_authorization_checks WHERE check_id=$2",certEnd,check));
+    }
+
+    [Fact]
     public async Task Replay_is_unique_per_receiver_across_tenants_and_retained_past_token_expiry()
     {
         var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var expiry=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds()).UtcDateTime;
@@ -82,6 +95,10 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         await Exec(owner,$"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
         const string safeSignature="platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)";
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION {safeSignature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,$"REVOKE EXECUTE ON FUNCTION {safeSignature} FROM PUBLIC");
+        const string certificateSignature="platform.reserve_integration_authorization_check_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,timestamptz,uuid)";
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION {certificateSignature} TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
 

@@ -184,6 +184,11 @@ public static class DatabaseRoleGrants
                   AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
                 FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('lock_integration_receiver_trust','replace_integration_receiver_trust')))
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.reserve_integration_authorization_check_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,timestamptz,uuid)') IS NULL) OR
+              (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.reserve_integration_authorization_check_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,timestamptz,uuid)')
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='reserve_integration_authorization_check_v3')
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)') IS NULL) OR
               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.reserve_integration_authorization_check_v2(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,timestamptz,uuid)')
                 AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
