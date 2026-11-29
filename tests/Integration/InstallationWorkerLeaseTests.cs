@@ -396,6 +396,31 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Capability_does_not_connect_after_actual_lost_consume_commit_acknowledgement()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var options=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false,SslMode=SslMode.Disable };
+        await using var issuer=new BootstrapCapabilityClient(options.ConnectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }));
+        using var attempt=await issuer.IssueAsync(tenant,work,token,"manifest","https://module.example/manifest.json",Guid.NewGuid(),default);
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+        options.Host="127.0.0.1"; options.Port=proxy.Port;
+        var opened=0;
+        await using var client=new BootstrapCapabilityClient(options.ConnectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            (_,_,_) => { opened++; return Task.FromResult<Stream>(Stream.Null); });
+        proxy.DropNextCommitAcknowledgement();
+        var unknown=await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync(attempt,default));
+        Assert.Equal("INSTALL_PERMIT_COMMIT_UNKNOWN",unknown.Message);
+        Assert.True(proxy.DroppedCommit); Assert.Equal(0,opened); Assert.True(attempt.SecretDiscarded);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync(attempt,default));
+        Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND id=$2",tenant,attempt.PermitId));
+    }
+
+    [Fact]
     public async Task Capability_rejects_unsafe_parameter_logging_before_nonce_bind()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
