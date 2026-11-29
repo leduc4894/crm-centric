@@ -21,5 +21,15 @@ public sealed class InstallationSchemaCorrelation : Migration
         END $f$;
         REVOKE ALL ON FUNCTION platform.get_installation_schema_correlation(uuid,uuid,bigint) FROM PUBLIC;
         """);
-    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("DROP FUNCTION platform.get_installation_schema_correlation(uuid,uuid,bigint);");
+    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $b$ BEGIN IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'schema correlation downgrade requires read committed'; END IF; END $b$;
+        LOCK TABLE platform.installations,platform.installation_work IN ACCESS EXCLUSIVE MODE;
+        DO $b$ DECLARE t record; BEGIN
+          FOR t IN SELECT id FROM platform.tenants LOOP
+            PERFORM set_config('crm.tenant_id',t.id::text,true);
+            IF EXISTS(SELECT FROM platform.installations i WHERE i.phase='fetching_schemas') THEN RAISE EXCEPTION 'schema work exists; use a forward fix'; END IF;
+          END LOOP;
+        END $b$;
+        DROP FUNCTION platform.get_installation_schema_correlation(uuid,uuid,bigint);
+        """);
 }

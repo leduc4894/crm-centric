@@ -536,6 +536,8 @@ print(r.stdout.strip())
     [Fact]
     public async Task Policy_network_upgrade_refuses_history_without_pinned_networks()
     {
+        await Exec(owner,"DELETE FROM platform.installation_work WHERE tenant_id=$1",tenant);
+        await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1",tenant);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261128180000_InstallationBootstrapDeadline");
         await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
@@ -713,11 +715,16 @@ print(r.stdout.strip())
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.list_installation_work_tenants(uuid,integer),platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint),platform.fail_installation_schema_work(uuid,uuid,bigint,text),platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
         await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
         await using var scanSource=NpgsqlDataSource.Create(connectionString);
-        await InstallationSchemaWorkerCycle.RunPageAsync(scanSource,null,100,capability,client,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,default,TimeSpan.FromMilliseconds(50));
+        var log=new WorkerLog();
+        await InstallationSchemaWorkerCycle.RunPageAsync(scanSource,null,100,capability,client,log,default,TimeSpan.FromMilliseconds(50),() => throw new IOException("simulated lost acknowledgement"));
+        Assert.Contains(log.Messages,message => message.Contains("INSTALL_COMMIT_UNKNOWN",StringComparison.Ordinal) && message.Contains(originalCorrelation.ToString(),StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages,message => message.Contains(target,StringComparison.Ordinal));
         Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
+        Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
+        Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_correlation(uuid,uuid,bigint)') IS NOT NULL"));
         await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots"));
         await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
@@ -976,6 +983,8 @@ print(r.stdout.strip())
     [Fact]
     public async Task Alabel_guard_upgrade_refuses_preexisting_alabel_policy()
     {
+        await Exec(owner,"DELETE FROM platform.installation_work WHERE tenant_id=$1",tenant);
+        await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1",tenant);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261128150000_InstallationEgressPolicyProfile");
         Assert.Equal(1L, await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)", new[] { "https://xn--bcher-kva.example" },Guid.NewGuid(),0L));
@@ -1014,6 +1023,8 @@ print(r.stdout.strip())
     [Fact]
     public async Task Policy_profile_upgrade_rejects_history_without_original_content()
     {
+        await Exec(owner,"DELETE FROM platform.installation_work WHERE tenant_id=$1",tenant);
+        await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1",tenant);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261128140000_InstallationBootstrapPermits");
         await using var snapshot = new NpgsqlConnection(db.MigrationConnectionString); await snapshot.OpenAsync();
@@ -1246,6 +1257,7 @@ print(r.stdout.strip())
         }
         var permitDowngrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128290000_InstallationSchemaPolicyLock"));
         Assert.Contains("forward fix", permitDowngrade.MessageText);
+        Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
         await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET sidecar_bytes=convert_to('{}','UTF8'),sidecar_hash=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         await using (var tx = await admin.BeginTransactionAsync())
         {
@@ -1351,9 +1363,13 @@ print(r.stdout.strip())
     [Fact]
     public async Task Consent_identity_upgrade_backfills_matching_existing_consent()
     {
+        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner,"DELETE FROM platform.installation_work WHERE tenant_id=$1",tenant);
+        await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1",tenant);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261128240000_InstallationSchemaCandidate");
-        var id = (Guid)(await Exec(owner, "SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await Exec(owner,"INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)",tenant,id,Guid.NewGuid(),Guid.NewGuid());
+        await Exec(owner,"INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)",tenant,work,id);
         await Exec(owner, "UPDATE platform.installations SET phase='fetching_schemas',revision=3 WHERE tenant_id=$1", tenant);
         await Exec(owner, "INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY['https://schema.example'],ARRAY['https://schema.example'],1)", tenant,id);
         await Exec(owner, "INSERT INTO platform.installation_egress_consents(tenant_id,installation_id,manifest_hash,consent_revision,approved_origins,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,repeat('a',64),2,ARRAY['https://schema.example'],'issuer','subject',$3)", tenant,id,Guid.NewGuid());

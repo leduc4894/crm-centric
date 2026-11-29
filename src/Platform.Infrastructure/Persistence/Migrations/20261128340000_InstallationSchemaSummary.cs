@@ -18,5 +18,17 @@ public sealed class InstallationSchemaSummary : Migration
         $f$;
         REVOKE ALL ON FUNCTION platform.get_installation_schema_summary(uuid,uuid) FROM PUBLIC;
         """);
-    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("DROP FUNCTION platform.get_installation_schema_summary(uuid,uuid);");
+    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $b$ BEGIN IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'schema summary downgrade requires read committed'; END IF; END $b$;
+        LOCK TABLE platform.installations,platform.installation_manifest_snapshots IN ACCESS EXCLUSIVE MODE;
+        DO $b$ DECLARE t record; BEGIN
+          FOR t IN SELECT id FROM platform.tenants LOOP
+            PERFORM set_config('crm.tenant_id',t.id::text,true);
+            IF EXISTS(SELECT FROM platform.installation_manifest_snapshots WHERE schemas_verified) OR EXISTS(SELECT FROM platform.installations) THEN
+              RAISE EXCEPTION 'installation data exists; use a forward fix';
+            END IF;
+          END LOOP;
+        END $b$;
+        DROP FUNCTION platform.get_installation_schema_summary(uuid,uuid);
+        """);
 }
