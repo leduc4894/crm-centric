@@ -10,6 +10,37 @@ using var terminate=OperatingSystem.IsWindows() ? null : PosixSignalRegistration
 { context.Cancel=true; stop.Cancel(); });
 try
 {
+    if (args.Length!=0)
+    {
+        var correlation=Guid.NewGuid();
+        try
+        {
+            if (args.Length!=4 || args[0]!="--reconcile-disable" || !Guid.TryParseExact(args[1],"D",out var tenant) || tenant==Guid.Empty ||
+                !Guid.TryParseExact(args[2],"D",out var installation) || installation==Guid.Empty ||
+                !long.TryParse(args[3],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var revision) || revision<1)
+                throw new ArgumentException();
+            var path=Environment.GetEnvironmentVariable("InstallationDisable__ProfileFile") ?? throw new ArgumentException();
+            using var profile=InstallationDisableProfile.Load(path);
+            if (!await profile.RunAsync(tenant,installation,revision,stop.Token))
+            {
+                ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_pending",correlation.ToString("D"),reasonToken:"INSTALL_DISABLE_PENDING");
+                return 2;
+            }
+            ProcessDiagnostic.Write(Console.Out,"crm-install-worker","disable_completed",correlation.ToString("D"),status:"completed");
+            return 0;
+        }
+        catch (ArgumentException)
+        {
+            ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_failed",correlation.ToString("D"),reasonToken:"INSTALL_DISABLE_CONFIGURATION_INVALID");
+            return 1;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            ProcessDiagnostic.Write(Console.Error,"crm-install-worker","disable_failed",correlation.ToString("D"),reasonToken:"INSTALL_DISABLE_UNAVAILABLE");
+            return 1;
+        }
+    }
     var connection=WorkerConnectionConfiguration.Read();
     var applicationRole=Environment.GetEnvironmentVariable("Database__ApplicationRole") ?? "";
     await using var runtime=new InstallationWorkerRuntime(connection,applicationRole,new WorkerLog());
