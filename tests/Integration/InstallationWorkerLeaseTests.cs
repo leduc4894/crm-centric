@@ -3253,7 +3253,7 @@ print(r.stdout.strip())
                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retirement_requested'",tenant,installation));
                                 Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retired'",tenant,installation));
                                 await Assert.ThrowsAsync<VaultSecretException>(() => provider.ReadExactAsync(binding,1,default));
-                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                await Assert.ThrowsAsync<VaultSecretException>(() => InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
                             }
                             if (scenario=="retire-commit-unknown")
                             {
@@ -3266,8 +3266,9 @@ print(r.stdout.strip())
                                 var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialRetirement.RetireAsync(uncertain,tenant,installation,operation,"issuer","subject",provider,default));
                                 Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.True(proxy.DroppedCommit);
                                 Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
-                                using var remains=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,remains.Bytes.Length);
-                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                using (var remains=await provider.ReadExactAsync(binding,1,default)) Assert.Equal(32,remains.Bytes.Length);
+                                Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                             }
                             if (scenario=="retire-unavailable")
                             {
@@ -3276,8 +3277,8 @@ print(r.stdout.strip())
                                 using var unavailable=new VaultKv2SecretStore(new Uri($"http://127.0.0.1:{port}/"),"fixture",vault.Token,allowInsecureLoopback:true);
                                 await Assert.ThrowsAsync<VaultSecretException>(() => InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",unavailable,default));
                                 Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
-                                Assert.False(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
-                                using var remains=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,remains.Bytes.Length);
+                                Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                             }
                             if (scenario=="retire")
                             {
