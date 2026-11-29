@@ -1033,7 +1033,13 @@ print(r.stdout.strip())
         await using (var tx=await admin.BeginTransactionAsync())
         {
             Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(admin,tx,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None));
+            await using var competingConnection=await scanSource.OpenConnectionAsync();
+            await using var competingTransaction=await competingConnection.BeginTransactionAsync();
+            var competing=InstallationChallengeConsumer.VerifyAndConsumeAsync(competingConnection,competingTransaction,tenant,installation,work,replacement,"issuer","subject",generation,issued,responseBytes,key,CancellationToken.None);
+            Assert.NotSame(competing,await Task.WhenAny(competing,Task.Delay(250)));
             await tx.CommitAsync();
+            Assert.False(await competing.WaitAsync(TimeSpan.FromSeconds(4)));
+            await competingTransaction.RollbackAsync();
         }
         await using (var tx=await admin.BeginTransactionAsync())
         {
