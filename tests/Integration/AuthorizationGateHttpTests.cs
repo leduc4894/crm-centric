@@ -10,19 +10,32 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Platform.Api.Integration;
+using Integration.Fixtures;
 using Xunit;
 
 namespace Integration;
 
 public sealed class AuthorizationGateHttpTests
 {
+    [Fact]
+    public void Configured_api_registers_the_protected_profile_runtime()
+    {
+        using var factory=new ApiFactory(new Dictionary<string,string?> {
+            ["ConnectionStrings:Platform"]="Host=localhost;Database=fixture;Username=fixture",
+            ["IntegrationGate:ProfileFile"]="/protected/operator/profile.json"
+        });
+        using var client=factory.CreateClient();
+        Assert.IsType<ConfiguredIntegrationGateRuntime>(factory.Services.GetService<IIntegrationGateRuntime>());
+    }
     private sealed class FixtureRuntime : IIntegrationGateRuntime
     {
         internal int Calls;
         internal string Mode="allow";
+        internal IIntegrationGateRuntime? Inner;
         public Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            if (Mode=="configured") return Inner!.CheckAsync(peer,input,correlation,ct);
             if (Mode=="error") throw new InvalidOperationException("fixture internal detail");
             if (Mode=="deny") return Task.FromResult<IntegrationAuthorizationDecisionResult?>(null);
             return Task.FromResult<IntegrationAuthorizationDecisionResult?>(new(Mode=="wrong-id" ? Guid.NewGuid() : input.CheckId,DateTimeOffset.UtcNow.ToUnixTimeSeconds()+(Mode=="expired" ? -1 : 2)));
@@ -79,5 +92,9 @@ public sealed class AuthorizationGateHttpTests
             Assert.Equal(HttpStatusCode.ServiceUnavailable,unavailable.StatusCode); Assert.Equal("no-store",unavailable.Headers.CacheControl?.ToString());
             var body=await unavailable.Content.ReadAsStringAsync(); Assert.DoesNotContain("abc.def.ghi",body); Assert.DoesNotContain("fixture internal detail",body);
         }
+        runtime.Inner=new ConfiguredIntegrationGateRuntime("/not-present/operator-profile.json"); runtime.Mode="configured";
+        using var unconfigured=await authenticated.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(json,Encoding.UTF8,"application/json"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable,unconfigured.StatusCode);
+        Assert.DoesNotContain("operator-profile.json",await unconfigured.Content.ReadAsStringAsync());
     }
 }

@@ -28,6 +28,31 @@ The optional unregistered time evidence binds the Vault response's HTTP Date to 
 
 The unregistered pinned Vault client requires an operator-allowed HTTPS origin, rejects DNS responses containing any disallowed address, establishes a fresh TLS connection without session resumption, and requires current locally cached revocation evidence. Its custom-root option exists only for isolated tests; the older plain constructor does not establish the pinned egress profile and must not be used as evidence for enabling the gate. Production configuration, trusted clock and operational independence still require verification.
 
-The API now exposes the authorization-check HTTP boundary and requires a direct TLS handshake with a presented client certificate, strict JSON and a five-second deadline. No production gate runtime is registered yet: a request with a peer certificate receives a safe 503 rather than an allow. Kestrel's listener must be configured to request client certificates before direct mTLS can work; forwarded client-certificate headers are not used. The isolated HTTP tests use a fixture runtime and fixture certificate validation, not production identity or revocation proof.
+The API exposes the authorization-check HTTP boundary and requires a direct TLS handshake with a presented client certificate, strict JSON and a five-second deadline. Its runtime loads an operator profile for each check; a missing or invalid profile fails closed with 503. Kestrel's listener must be configured to request and validate client certificates before direct mTLS can work; forwarded client-certificate headers are not used. The isolated HTTP integration tests use fixture certificate validation, not production revocation or deployment proof.
 
-An operator can provision a pre-existing, isolated login role with `crm-migrate --integration-gate-role <role>` while supplying the usual migrator connection and application-role configuration through the protected deployment environment. The command grants only the gate-specific functions and validates that the role is not privileged, a member of other roles, able to read application tables, or able to grant its capabilities. Configure PostgreSQL parameter logging for the role so token and request parameters cannot be logged; credentials and connection details belong only in the secret provider. This provisions database capabilities only: it does not configure or enable a gate endpoint, issuer, receiver, Vault or trusted clock.
+An operator can provision a pre-existing, isolated login role with `crm-migrate --integration-gate-role <role>` while supplying the usual migrator connection and application-role configuration through the protected deployment environment. The command grants only the gate-specific functions and validates that the role is not privileged, a member of other roles, able to read application tables, or able to grant its capabilities. Set PostgreSQL `log_parameter_max_length` and `log_parameter_max_length_on_error` to zero for the role; the runtime checks both on every connection. Credentials and connection details belong only in protected files or the secret provider. This command provisions database capabilities only: it does not configure the issuer, receiver, Vault or trusted clock.
+
+Set `IntegrationGate:ProfileFile` to an absolute path to an operator-owned JSON profile. The profile and each referenced file must be regular, non-symlink files accessible only to their owner, in directories not writable by group or other users. The current Linux implementation accepts exactly these fields:
+
+```json
+{
+  "issuer": "https://issuer.example/realm",
+  "audience": "https://module.example",
+  "keyId": "issuer-key-id",
+  "keyValidUntil": 2000000000,
+  "publicKeyFile": "/protected/issuer-public.pem",
+  "receiverCaFile": "/protected/receiver-ca.pem",
+  "databaseFile": "/protected/gate-database",
+  "databaseRole": "integration_gate",
+  "applicationRole": "crm_app",
+  "introspectionUrl": "https://issuer.example/introspect",
+  "introspectionClientId": "crm-gate",
+  "introspectionSecretFile": "/protected/introspection-secret",
+  "vaultUrl": "https://vault.example/",
+  "vaultMount": "replay",
+  "vaultTokenFile": "/protected/vault-token",
+  "privateNetworks": ["10.0.0.0/8"]
+}
+```
+
+`keyValidUntil` is a Unix timestamp that must be in the future and at most five minutes away when loaded; the example value is illustrative and must be replaced. The issuer public key must be RSA with at least 2048 bits; the database connection file must use PostgreSQL `SSL Mode=VerifyFull` and the exact gate role. The introspection and Vault endpoints require system-trusted TLS, current locally cached CRLs and allowed addresses. Files are rechecked during each request, and changes or expiration cause denial. Automatic refresh of the issuer key/profile is not implemented; without an operator-provided refresh process the gate stops accepting requests after the profile expires. A trusted independently maintained Vault clock, durable independent recovery, issuer profile and actual receiver enforcement remain deployment prerequisites, not established by the configuration alone.

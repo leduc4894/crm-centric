@@ -9,7 +9,7 @@ using Platform.Api.Operations;
 namespace Platform.Api.Integration;
 
 // Only a runtime that verifies the actual peer, issuer, current trust and
-// committed authorization may return a result. No runtime is registered yet.
+// committed authorization may return a result.
 internal interface IIntegrationGateRuntime
 {
     Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct);

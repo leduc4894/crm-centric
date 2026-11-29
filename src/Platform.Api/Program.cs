@@ -20,6 +20,8 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
 builder.Services.AddScoped<DatabaseReadiness>();
 builder.Services.AddPlatformAuthentication(builder.Configuration);
 builder.Services.AddScoped<IInstallationAcceptanceStore, InstallationAcceptanceStore>();
+builder.Services.AddSingleton<IIntegrationGateRuntime>(services =>
+    new ConfiguredIntegrationGateRuntime(services.GetRequiredService<IConfiguration>()["IntegrationGate:ProfileFile"] ?? ""));
 var app = builder.Build();
 
 try

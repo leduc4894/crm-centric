@@ -36,6 +36,11 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh) =>
         new(connectionString,role,applicationRole,issuer,audience,keys,algorithms,introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh);
 
+    internal static IntegrationGateRuntime CreateOperator(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
+        IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh) =>
+        new(connectionString,role,applicationRole,issuer,audience,keys,[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,
+            peer => IntegrationReceiverCertificateVerifier.VerifyChain(peer,[receiverRoot],DateTimeOffset.UtcNow),profileFresh);
+
     public async Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct)
     {
         var held=Volatile.Read(ref secret) ?? throw new ObjectDisposedException(nameof(IntegrationGateRuntime));
