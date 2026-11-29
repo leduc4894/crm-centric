@@ -1034,7 +1034,14 @@ print(r.stdout.strip())
         Assert.Equal(false,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,replacement));
         await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp() WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
         await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.issue_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea),platform.consume_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
-        var challenge=Guid.NewGuid(); var generation=Guid.NewGuid(); var nonceHash=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        Assert.Equal(false,await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,'issuer','subject',$5,$6,$7,$8,$9)",tenant,installation,work,replacement,approvalRevision,7L,Guid.NewGuid(),Guid.NewGuid(),SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
+        // This primitive test seeds metadata only; the separate real-Vault tests
+        // establish provider creation before a production caller may issue.
+        var challengeIntent=await InstallationCredentialIntentStore.PrepareAsync(owner,tenant,installation,work,replacement,"issuer","subject",Guid.NewGuid(),default);
+        Assert.NotNull(challengeIntent);
+        Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,replacement,"issuer","subject",challengeIntent,default));
+        Assert.Equal(true,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,1)",tenant,challengeIntent.OperationId,replacement));
+        var challenge=Guid.NewGuid(); var generation=challengeIntent.GenerationId; var nonceHash=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
         async Task<object?> IssueChallenge() => await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,challenge,nonceHash);
         async Task<object?> ConsumeChallenge(long claim) => await Exec(admin,"SELECT platform.consume_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,claim,"issuer","subject",approvalRevision,7L,generation,challenge,nonceHash);
         await using (var tx=await admin.BeginTransactionAsync())
@@ -3017,7 +3024,28 @@ print(r.stdout.strip())
                             {
                                 var deniedRetire=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT * FROM platform.begin_installation_vault_retirement($1,$2,$3,'issuer','subject')",tenant,installation,operation));
                                 Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRetire.SqlState);
-                                Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
+                                await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+                                var issued=await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,activationToken,"issuer","subject",generation,default);
+                                Assert.NotNull(issued);
+                                var source=$"/modules/{issued.ModuleId}/installations/{installation:D}";
+                                var frame=$"crm-install-challenge-v1\nPOST\n/.well-known/crm-installation-challenge\n{issued.ChallengeId:D}\n{installation:D}\n{issued.ManifestHash}\n{source}\n{issued.Nonce}\n{issued.ExpiresAt}\n";
+                                var challengeSignature=Base64Url.EncodeToString(HMACSHA256.HashData(recovered.Bytes.Span,Encoding.ASCII.GetBytes(frame)));
+                                var answer=JsonSerializer.SerializeToUtf8Bytes(new { challengeId=issued.ChallengeId.ToString("D"),installationId=installation.ToString("D"),manifestHash=issued.ManifestHash,source,nonce=issued.Nonce,expiresAt=issued.ExpiresAt,signature=challengeSignature });
+                                await using (var locked=await admin.BeginTransactionAsync())
+                                {
+                                    var trustRevision=(long)(await Exec(owner,"SELECT revision FROM platform.installation_trust_head WHERE singleton"))!;
+                                    Assert.Equal(true,await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,'issuer','subject',$5,$6,$7,$8,$9)",tenant,installation,work,activationToken,prepared.ApprovalRevision,trustRevision,generation,Guid.NewGuid(),SHA256.HashData(RandomNumberGenerator.GetBytes(32))));
+                                    var retiring=InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default);
+                                    Assert.NotSame(retiring,await Task.WhenAny(retiring,Task.Delay(250)));
+                                    await locked.CommitAsync();
+                                    Assert.True(await retiring.WaitAsync(TimeSpan.FromSeconds(10)));
+                                }
+                                Assert.Null(await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,activationToken,"issuer","subject",generation,default));
+                                await using (var consume=await owner.BeginTransactionAsync())
+                                {
+                                    Assert.False(await InstallationChallengeConsumer.VerifyAndConsumeAsync(owner,consume,tenant,installation,work,activationToken,"issuer","subject",generation,issued,answer,recovered.Bytes,default));
+                                    await consume.RollbackAsync();
+                                }
                                 Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retirement_requested'",tenant,installation));
                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.vault_retired'",tenant,installation));
