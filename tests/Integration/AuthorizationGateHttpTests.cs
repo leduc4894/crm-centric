@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Platform.Api.Integration;
+using Platform.Infrastructure.Integration;
 using Integration.Fixtures;
 using Xunit;
 
@@ -17,6 +18,26 @@ namespace Integration;
 
 public sealed class AuthorizationGateHttpTests
 {
+    [Fact]
+    public async Task Gate_refuses_decisions_when_restore_safety_is_not_established()
+    {
+        using var key=RSA.Create(2048);
+        var request=new CertificateRequest("CN=fixture",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        using var peer=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddMinutes(2));
+        using var introspection=new IntegrationIntrospectionClient(new Uri("https://issuer.example/introspect"),["https://issuer.example"],[],(_,_) => Task.FromResult(Array.Empty<IPAddress>()));
+        using var vault=new VaultKv2SecretStore(new Uri("http://127.0.0.1:1/"),"fixture","fixture-token",allowInsecureLoopback:true);
+        using var runtime=IntegrationGateRuntime.CreateFixture("Host=127.0.0.1;Database=fixture;Username=fixture","gate","app","https://issuer.example","audience",[],[],
+            introspection,"fixture","fixture"u8.ToArray(),vault,_ => throw new InvalidOperationException("must not access peer"),() => true,restoreSafetyEstablished:false);
+        var input=new AuthorizationGateInput(Guid.NewGuid(),Guid.NewGuid(),"demo.echo.v1",new Uri("https://receiver.example/action"),new string('a',64),"fixture.token.value");
+        var correlation=Guid.NewGuid();
+        var error=await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => runtime.CheckAsync(peer,input,correlation,default));
+        Assert.Equal(correlation,error.CorrelationId);
+        using var configured=IntegrationGateRuntime.CreateOperator("Host=127.0.0.1;Database=fixture;Username=fixture","gate","app","https://issuer.example","audience",[],
+            introspection,"fixture","fixture"u8.ToArray(),vault,peer,() => true);
+        var productionError=await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => configured.CheckAsync(peer,input,correlation,default));
+        Assert.Equal(correlation,productionError.CorrelationId);
+    }
+
     [Fact]
     public void Configured_api_registers_the_protected_profile_runtime()
     {

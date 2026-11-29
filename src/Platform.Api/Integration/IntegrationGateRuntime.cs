@@ -7,8 +7,8 @@ using Platform.Infrastructure.Persistence;
 
 namespace Platform.Api.Integration;
 
-// Core runtime, not registered from production configuration yet. Fixture
-// construction does not prove mTLS, issuer configuration or independent time.
+// The production runtime stays closed until an independent restore-safety
+// anchor covering security-relevant mutations has been established.
 internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposable
 {
     private readonly string connectionString,role,applicationRole,issuer,audience,introspectionClientId;
@@ -19,28 +19,29 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     private readonly VaultKv2SecretStore vault;
     private readonly Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer;
     private readonly Func<bool> profileFresh;
+    private readonly bool restoreSafetyEstablished;
     private byte[]? secret;
 
     private IntegrationGateRuntime(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
-        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,IntegrationJwksClient? jwks=null)
+        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,IntegrationJwksClient? jwks=null,bool restoreSafetyEstablished=false)
     {
         var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false,LogParameters=false,Enlist=false,Multiplexing=false };
         this.connectionString=options.ConnectionString; this.role=role; this.applicationRole=applicationRole; this.issuer=issuer; this.audience=audience;
         this.keys=keys; this.algorithms=algorithms; this.introspection=introspection; this.introspectionClientId=introspectionClientId;
-        this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks;
+        this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks; this.restoreSafetyEstablished=restoreSafetyEstablished;
     }
 
     // The callback seam is limited to isolated tests and is never wired by API startup.
     internal static IntegrationGateRuntime CreateFixture(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
-        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh) =>
-        new(connectionString,role,applicationRole,issuer,audience,keys,algorithms,introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh);
+        Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,bool restoreSafetyEstablished=true) =>
+        new(connectionString,role,applicationRole,issuer,audience,keys,algorithms,introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,restoreSafetyEstablished:restoreSafetyEstablished);
 
     internal static IntegrationGateRuntime CreateFixtureWithJwks(string connectionString,string role,string applicationRole,string issuer,string audience,IntegrationJwksClient jwks,
         IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh) =>
-        new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,jwks);
+        new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,jwks,restoreSafetyEstablished:true);
 
     internal static IntegrationGateRuntime CreateOperator(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh) =>
@@ -55,6 +56,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     public async Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct)
     {
         var held=Volatile.Read(ref secret) ?? throw new ObjectDisposedException(nameof(IntegrationGateRuntime));
+        if (!restoreSafetyEstablished) throw new IntegrationAuthorizationDecisionException(correlation==Guid.Empty ? Guid.NewGuid() : correlation);
         if (correlation==Guid.Empty || !profileFresh()) return null;
         var peerEvidence=verifyPeer(peer); if (peerEvidence is null) return null;
         using var liveKeys=jwks is null ? null : await jwks.FetchAsync(correlation,ct);
