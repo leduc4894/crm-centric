@@ -90,6 +90,42 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         return await client.SendAsync(request);
     }
 
+    private async Task<HttpResponseMessage> List(Guid selected,string query="",string subject="admin")
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,"/api/v1/integrations/installations"+query);
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject=subject,Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id",selected.ToString());
+        return await client.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task List_installations_is_tenant_bound_and_uses_signed_cursor()
+    {
+        using var first=await Post("{\"manifestUrl\":\"https://example.test/a\"}");
+        using var second=await Post("{\"manifestUrl\":\"https://example.test/b\"}");
+        Assert.Equal(HttpStatusCode.Accepted,first.StatusCode); Assert.Equal(HttpStatusCode.Accepted,second.StatusCode);
+        using var page=await List(tenant,"?limit=1");
+        Assert.Equal(HttpStatusCode.OK,page.StatusCode);
+        using var json=JsonDocument.Parse(await page.Content.ReadAsStringAsync());
+        Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+        var cursor=json.RootElement.GetProperty("nextCursor").GetString(); Assert.NotNull(cursor);
+        using var next=await List(tenant,"?limit=1&cursor="+Uri.EscapeDataString(cursor));
+        Assert.Equal(HttpStatusCode.OK,next.StatusCode);
+        using var nextJson=JsonDocument.Parse(await next.Content.ReadAsStringAsync());
+        Assert.Single(nextJson.RootElement.GetProperty("items").EnumerateArray());
+        Assert.NotEqual(json.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid(),nextJson.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid());
+        using var cross=await List(other,"?limit=1&cursor="+Uri.EscapeDataString(cursor),"other");
+        Assert.Equal(HttpStatusCode.BadRequest,cross.StatusCode);
+        using var empty=await List(other,subject:"other");
+        Assert.Equal(HttpStatusCode.OK,empty.StatusCode);
+        using var emptyJson=JsonDocument.Parse(await empty.Content.ReadAsStringAsync());
+        Assert.Empty(emptyJson.RootElement.GetProperty("items").EnumerateArray());
+        using var invalid=await List(tenant,"?limit=0"); Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+        using var duplicate=await List(tenant,"?limit=1&limit=2"); Assert.Equal(HttpStatusCode.BadRequest,duplicate.StatusCode);
+        using var tampered=await List(tenant,"?cursor="+Uri.EscapeDataString(cursor[..^1]+(cursor[^1]=='A' ? 'B' : 'A'))); Assert.Equal(HttpStatusCode.BadRequest,tampered.StatusCode);
+        using var denied=await List(tenant,subject:"agent"); Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+    }
+
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
@@ -146,6 +182,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using var approvalJson=JsonDocument.Parse(approvalBody);
         Assert.Equal("pending_approval",approvalJson.RootElement.GetProperty("phase").GetString());
         Assert.Equal("https://schemas.test/input.json",approvalJson.RootElement.GetProperty("schemas")[0].GetProperty("uri").GetString());
+        using var approvalList=await List(tenant);
+        Assert.Equal(HttpStatusCode.OK,approvalList.StatusCode);
+        var approvalListBody=await approvalList.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("raw-private-fixture",approvalListBody);
+        using var approvalListJson=JsonDocument.Parse(approvalListBody);
+        Assert.Equal("https://schemas.test/input.json",approvalListJson.RootElement.GetProperty("items")[0].GetProperty("schemas")[0].GetProperty("uri").GetString());
         using var approvalCross=await Get(id,other,"other");
         Assert.Equal(HttpStatusCode.NotFound,approvalCross.StatusCode);
         await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);

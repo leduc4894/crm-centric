@@ -1,6 +1,9 @@
 using System.Net.Http.Headers;
+using System.Globalization;
 using System.Text.Json;
 using Npgsql;
+using NpgsqlTypes;
+using Platform.Api.Crm;
 using Platform.Api.Identity;
 using Platform.Api.Operations;
 using Platform.Infrastructure.Configuration;
@@ -27,9 +30,87 @@ public static class InstallationEndpoints
     {
         endpoints.MapPost("/api/v1/integrations/installations", CreateAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
+        endpoints.MapGet("/api/v1/integrations/installations", ListAsync)
+            .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         endpoints.MapGet("/api/v1/integrations/installations/{id}", GetAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         return endpoints;
+    }
+
+    private static async Task ListAsync(HttpContext context,IConfiguration configuration)
+    {
+        var scopes=context.User.FindAll("scope").ToArray();
+        if (scopes.Length!=1 || !scopes[0].Value.Split(' ').Contains("integrations.install",StringComparer.Ordinal))
+        { await Error(context,403,"INSUFFICIENT_SCOPE"); return; }
+        if (context.Request.Query.Keys.Any(key => key is not ("limit" or "cursor")))
+        { await Error(context,400,"REQUEST_INVALID"); return; }
+        var limit=20;
+        if (context.Request.Query.TryGetValue("limit",out var limits) &&
+            (limits.Count!=1 || !int.TryParse(limits[0],NumberStyles.None,CultureInfo.InvariantCulture,out limit) || limit is <1 or >100))
+        { await Error(context,400,"REQUEST_INVALID"); return; }
+        if (context.Request.Query.TryGetValue("cursor",out var cursors) && (cursors.Count!=1 || cursors[0] is not { Length: >0 and <=2048 }))
+        { await Error(context,400,"CURSOR_INVALID"); return; }
+        await TenantEndpointTransaction.RunAsync(context,configuration,false,async (connection,transaction,tenant,commit) =>
+        {
+            if (!CrmCollectionCursor.TryCreate(configuration,out var signer)) { await Error(context,503,"CRM_CURSOR_UNAVAILABLE"); return; }
+            Guid? after=null;
+            if (context.Request.Query.TryGetValue("cursor",out var values))
+            {
+                if (!signer!.TryDecode(values[0]!,tenant,"installations",null,out var anchor)) { await Error(context,400,"CURSOR_INVALID"); return; }
+                after=anchor;
+            }
+            var rows=new List<(Guid Id,Dictionary<string,object?> Body)>();
+            await using (var command=new NpgsqlCommand("""
+                SELECT i.id,i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text
+                FROM platform.installations i
+                LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,i.id) s ON true
+                LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,i.id) t ON true
+                WHERE i.tenant_id=@tenant AND (@after IS NULL OR i.id>@after)
+                ORDER BY i.id LIMIT @limit
+                """,connection,transaction))
+            {
+                command.Parameters.AddWithValue("tenant",tenant);
+                command.Parameters.AddWithValue("after",NpgsqlDbType.Uuid,(object?)after ?? DBNull.Value);
+                command.Parameters.AddWithValue("limit",limit+1);
+                await using var reader=await command.ExecuteReaderAsync(context.RequestAborted);
+                while (await reader.ReadAsync(context.RequestAborted))
+                {
+                    var id=reader.GetGuid(0); var phase=reader.GetString(1); var revision=reader.GetInt64(2);
+                    var item=new Dictionary<string,object?> { ["id"]=id,["phase"]=phase,["revision"]=revision };
+                    if (!reader.IsDBNull(6))
+                    {
+                        item["moduleId"]=reader.GetString(6); item["version"]=reader.GetString(7); item["manifestHash"]=reader.GetString(8);
+                        item["requestedScopes"]=reader.GetFieldValue<string[]>(9); item["requestedOrigins"]=reader.GetFieldValue<string[]>(10);
+                        item["requestedSchemaOrigins"]=reader.GetFieldValue<string[]>(11); item["lastHealthAt"]=null;
+                        if (phase=="pending_approval")
+                        {
+                            if (reader.IsDBNull(12)) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                            item["schemas"]=JsonSerializer.Deserialize<JsonElement>(reader.GetString(12));
+                        }
+                        else if (phase=="uninstalled")
+                        {
+                            item["schemasVerified"]=!reader.IsDBNull(12);
+                            if (!reader.IsDBNull(12)) item["schemas"]=JsonSerializer.Deserialize<JsonElement>(reader.GetString(12));
+                        }
+                        else if (phase is not ("awaiting_egress_consent" or "fetching_schemas" or "failed"))
+                        { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                    }
+                    else if (phase is not ("pending_manifest" or "uninstalled" or "failed"))
+                    { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                    if (phase=="failed")
+                    {
+                        if (reader.IsDBNull(3) || reader.IsDBNull(4)) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                        item["reason"]=reader.GetString(3); item["retryable"]=reader.GetBoolean(4); item["correlationId"]=reader.GetGuid(5);
+                    }
+                    rows.Add((id,item));
+                }
+            }
+            string? next=null;
+            if (rows.Count>limit) { rows.RemoveAt(rows.Count-1); next=signer!.Encode(tenant,"installations",null,rows[^1].Id); }
+            await commit();
+            await context.Response.WriteAsJsonAsync(new { items=rows.Select(row => row.Body),nextCursor=next },context.RequestAborted);
+        },TenantPermission.TeamManage,"INSTALL_STORE_UNAVAILABLE");
     }
 
     private static async Task GetAsync(HttpContext context, IConfiguration configuration, string id)
