@@ -119,6 +119,10 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
         var backup="/tmp/crm-replay-"+Guid.NewGuid().ToString("N")+".dump";
         var dump=await db.Container.ExecAsync(["pg_dump","-U","postgres","-d",db.DatabaseName,"-Fc","-f",backup]);
         Assert.Equal(0,dump.ExitCode);
+        var epoch=Guid.NewGuid(); await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var controller=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var barrierReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRecoveryReaderAsync(),allowInsecureLoopback:true);
+        Assert.True(await barrierReader.RecoveryBarrierMatchesAsync(epoch,1,default));
         var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); const string rawToken="abc.def.ghi";
         var input=new AuthorizationGateInput(check,Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),rawToken);
         var token=new VerifiedIntegrationActionToken("https://issuer.example","client","https://module.example",DateTimeOffset.UtcNow.AddMinutes(2),null,[],ImmutableArray.CreateRange(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))));
@@ -129,10 +133,20 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
             Assert.NotNull(await IntegrationAuthorizationReservation.ReserveAsync(owner,tx,binding,input,token,evidence,Guid.NewGuid(),default));
             await tx.CommitAsync();
         }
-        await owner.CloseAsync(); NpgsqlConnection.ClearAllPools();
-        var drop=await db.Container.ExecAsync(["dropdb","-U","postgres","--force",db.DatabaseName]); Assert.Equal(0,drop.ExitCode);
-        var create=await db.Container.ExecAsync(["createdb","-U","postgres",db.DatabaseName]); Assert.Equal(0,create.ExitCode);
-        var restore=await db.Container.ExecAsync(["pg_restore","-U","postgres","-d",db.DatabaseName,"--exit-on-error",backup]); Assert.Equal(0,restore.ExitCode);
+        var restored=false;
+        Assert.False(await IntegrationRecoveryController.RestoreAsync(controller,Guid.NewGuid(),1,_ => { restored=true; return Task.CompletedTask; },default));
+        Assert.False(restored);
+        var started=System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(await IntegrationRecoveryController.RestoreAsync(controller,epoch,1,async ct => {
+            Assert.False(await barrierReader.RecoveryBarrierMatchesAsync(epoch,1,ct));
+            Assert.True(started.Elapsed>=TimeSpan.FromSeconds(6));
+            await owner.CloseAsync(); NpgsqlConnection.ClearAllPools();
+            var drop=await db.Container.ExecAsync(["dropdb","-U","postgres","--force",db.DatabaseName]); Assert.Equal(0,drop.ExitCode);
+            var create=await db.Container.ExecAsync(["createdb","-U","postgres",db.DatabaseName]); Assert.Equal(0,create.ExitCode);
+            var restore=await db.Container.ExecAsync(["pg_restore","-U","postgres","-d",db.DatabaseName,"--exit-on-error",backup]); Assert.Equal(0,restore.ExitCode);
+            restored=true;
+        },default));
+        Assert.True(restored); Assert.False(await barrierReader.RecoveryBarrierMatchesAsync(epoch,1,default));
         await owner.OpenAsync(); await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.integration_authorization_checks WHERE receiver_id=$1 AND check_id=$2",receiver,check));
         Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));

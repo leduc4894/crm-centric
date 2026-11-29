@@ -347,6 +347,9 @@ internal sealed class VaultKv2SecretStore : IDisposable
         finally { CryptographicOperations.ZeroMemory(body); }
     }
 
+    internal Task<bool> RecoveryBarrierIsBlockedAsync(Guid epoch,long version,CancellationToken ct) =>
+        epoch==Guid.Empty || version<1 ? Task.FromResult(false) : ReadRecoveryRecordMatchesAsync(epoch,version,"blocked",ct);
+
     private async Task<bool> ReadRecoveryRecordMatchesAsync(Guid epoch,long version,string expectedState,CancellationToken ct)
     {
         using var read=new HttpRequestMessage(HttpMethod.Get,$"v1/{mount}/data/authorization-recovery/current");

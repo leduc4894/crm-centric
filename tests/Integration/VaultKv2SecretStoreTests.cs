@@ -25,6 +25,20 @@ public sealed class VaultKv2SecretStoreTests
     }
 
     [Fact]
+    public async Task Recovery_does_not_restore_if_barrier_changes_during_drain()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
+        await vault.SetRecoveryBarrierAsync(epoch,"open");
+        using var controller=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var invoked=false;
+        var operation=IntegrationRecoveryController.RestoreAsync(controller,epoch,1,_ => { invoked=true; return Task.CompletedTask; },default);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!await controller.RecoveryBarrierIsBlockedAsync(epoch,2,timeout.Token)) await Task.Delay(50,timeout.Token);
+        await vault.SetRecoveryBarrierAsync(Guid.NewGuid(),"open");
+        Assert.False(await operation); Assert.False(invoked);
+    }
+
+    [Fact]
     public async Task Recovery_barrier_rejects_stale_epoch_changed_version_or_writable_token()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();
