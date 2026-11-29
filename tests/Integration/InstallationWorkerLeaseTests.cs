@@ -812,11 +812,14 @@ print(r.stdout.strip())
         Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         await Exec(owner,"DROP TRIGGER test_schema_commit_failure ON platform.installation_schema_snapshots");
         await Exec(owner,"DROP FUNCTION platform.test_schema_commit_failure()");
-        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.list_installation_work_tenants(uuid,integer),platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint),platform.fail_installation_schema_work(uuid,uuid,bigint,text),platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.list_installation_work_tenants(uuid,integer),platform.expire_installation_work(uuid),platform.claim_installation_schema_work(uuid),platform.heartbeat_installation_schema_work(uuid,uuid,bigint),platform.fail_installation_schema_work(uuid,uuid,bigint,text),platform.expire_installation_schema_work(uuid) TO {PostgresFixture.Quote(workerRole)}");
         await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
         await using var scanSource=NpgsqlDataSource.Create(connectionString);
         var log=new WorkerLog();
-        await InstallationSchemaWorkerCycle.RunPageAsync(scanSource,null,100,capability,client,log,default,TimeSpan.FromMilliseconds(50),() => throw new IOException("simulated lost acknowledgement"));
+        await using var bootstrapCapability=new BootstrapCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address }));
+        var pump=new InstallationWorkerPump((cursor,ct) => InstallationWorkerCycle.RunPageAsync(scanSource,cursor,100,bootstrapCapability,client,log,ct),
+            (cursor,ct) => InstallationSchemaWorkerCycle.RunPageAsync(scanSource,cursor,100,capability,client,log,ct,TimeSpan.FromMilliseconds(50),() => throw new IOException("simulated lost acknowledgement")),log);
+        await pump.RunOnceAsync(default);
         Assert.Contains(log.Messages,message => message.Contains("INSTALL_COMMIT_UNKNOWN",StringComparison.Ordinal) && message.Contains(originalCorrelation.ToString(),StringComparison.Ordinal));
         Assert.DoesNotContain(log.Messages,message => message.Contains(target,StringComparison.Ordinal));
         Assert.Equal("pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
