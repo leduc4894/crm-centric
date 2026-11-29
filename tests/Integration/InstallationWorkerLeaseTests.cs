@@ -954,6 +954,19 @@ print(r.stdout.strip())
             await tx.RollbackAsync();
         }
         await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),6L);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.claim_installation_activation_work(uuid),platform.heartbeat_installation_activation_work(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        Assert.Null(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",other));
+        var activationToken=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant));
+        Assert.Null(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant));
+        Assert.Equal(false,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,activationToken+1));
+        Assert.Equal(true,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,activationToken));
+        await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        Assert.Equal(false,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,activationToken));
+        var replacement=Assert.IsType<long>(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant));
+        Assert.True(replacement>activationToken);
+        await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp()-interval '25 hours' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        Assert.Equal(false,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,replacement));
+        await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp() WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
