@@ -4,6 +4,9 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using Integration.Fixtures;
 using Npgsql;
 using Xunit;
@@ -13,6 +16,88 @@ namespace Integration;
 [Collection("Container runtime")]
 public sealed class KeycloakContainerTests(ContainerImages images)
 {
+    [Fact]
+    public async Task Service_client_profile_binds_access_token_and_introspection_to_configured_client()
+    {
+        await using var stack=new IdpStack(images);
+        await stack.Start();
+        using var admin=await stack.Admin();
+        var clientId="fixture-service-"+Guid.NewGuid().ToString("N");
+        var secret=Guid.NewGuid().ToString("N");
+        var receiverSecret=Guid.NewGuid().ToString("N");
+        var gateSecret=Guid.NewGuid().ToString("N");
+        using (var createReceiver=await admin.PostAsJsonAsync("admin/realms/crm-local/clients",new {
+            clientId="fixture-receiver",secret=receiverSecret,enabled=true,protocol="openid-connect",publicClient=false,
+            serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false
+        })) Assert.Equal(HttpStatusCode.Created,createReceiver.StatusCode);
+        using (var createGate=await admin.PostAsJsonAsync("admin/realms/crm-local/clients",new {
+            clientId="fixture-crm-gate",secret=gateSecret,enabled=true,protocol="openid-connect",publicClient=false,
+            serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false
+        })) Assert.Equal(HttpStatusCode.Created,createGate.StatusCode);
+        var client=new {
+            clientId, secret, enabled=true, protocol="openid-connect", publicClient=false,
+            serviceAccountsEnabled=true, standardFlowEnabled=false, directAccessGrantsEnabled=false,
+            protocolMappers=new object[] {
+                new { name="service-client-identity", protocol="openid-connect", protocolMapper="oidc-hardcoded-claim-mapper", consentRequired=false,
+                    config=new Dictionary<string,string> { ["claim.name"]="client_id",["claim.value"]=clientId,["jsonType.label"]="String",["access.token.claim"]="true",["id.token.claim"]="false",["userinfo.token.claim"]="false",["introspection.token.claim"]="true" } },
+                new { name="receiver-audience", protocol="openid-connect", protocolMapper="oidc-audience-mapper", consentRequired=false,
+                    config=new Dictionary<string,string> { ["included.custom.audience"]="fixture-receiver",["access.token.claim"]="true",["id.token.claim"]="false" } },
+                new { name="gate-audience", protocol="openid-connect", protocolMapper="oidc-audience-mapper", consentRequired=false,
+                    config=new Dictionary<string,string> { ["included.custom.audience"]="fixture-crm-gate",["access.token.claim"]="true",["id.token.claim"]="false" } }
+            }
+        };
+        using var create=await admin.PostAsJsonAsync("admin/realms/crm-local/clients",client);
+        Assert.Equal(HttpStatusCode.Created,create.StatusCode);
+        using var issuer=new HttpClient { BaseAddress=new Uri(stack.BaseUrl+"/") };
+        using var tokenResponse=await issuer.PostAsync("realms/crm-local/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=clientId,["client_secret"]=secret,
+            ["claims"]="{\"access_token\":{\"client_id\":{\"value\":\"forged-client\"}}}"
+        }));
+        Assert.Equal(HttpStatusCode.OK,tokenResponse.StatusCode);
+        using var envelope=JsonDocument.Parse(await tokenResponse.Content.ReadAsByteArrayAsync());
+        var token=envelope.RootElement.GetProperty("access_token").GetString()!;
+        var jwt=new JsonWebTokenHandler().ReadJsonWebToken(token);
+        using var keys=JsonDocument.Parse(await issuer.GetByteArrayAsync("realms/crm-local/protocol/openid-connect/certs"));
+        var jwk=Assert.Single(keys.RootElement.GetProperty("keys").EnumerateArray(),item => item.GetProperty("kid").GetString()==jwt.Kid);
+        using var rsa=System.Security.Cryptography.RSA.Create();
+        rsa.ImportParameters(new System.Security.Cryptography.RSAParameters {
+            Modulus=Base64UrlEncoder.DecodeBytes(jwk.GetProperty("n").GetString()!),Exponent=Base64UrlEncoder.DecodeBytes(jwk.GetProperty("e").GetString()!)
+        });
+        var verified=await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(token,stack.BaseUrl+"/realms/crm-local","fixture-receiver",
+            [new RsaSecurityKey(rsa) { KeyId=jwt.Kid }],[SecurityAlgorithms.RsaSha256]);
+        Assert.NotNull(verified);
+        var bytes=Base64UrlEncoder.DecodeBytes(jwt.EncodedPayload);
+        try
+        {
+            using var payload=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false });
+            Assert.Equal("Bearer",payload.RootElement.GetProperty("typ").GetString());
+            Assert.Equal(clientId,payload.RootElement.GetProperty("client_id").GetString());
+            Assert.True(Platform.Api.Integration.IntegrationActionTokenValidator.ValidAudience(payload.RootElement.GetProperty("aud"),"fixture-receiver"));
+            Assert.True(Platform.Api.Integration.IntegrationActionTokenValidator.ValidAudience(payload.RootElement.GetProperty("aud"),"fixture-crm-gate"));
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+        async Task<JsonDocument> Introspect(string caller,string password)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"realms/crm-local/protocol/openid-connect/token/introspect");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(caller+":"+password)));
+            request.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=token });
+            using var response=await issuer.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+            return JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(),new JsonDocumentOptions { AllowDuplicateProperties=false });
+        }
+        using (var unauthorized=await Introspect(clientId,secret)) Assert.False(unauthorized.RootElement.GetProperty("active").GetBoolean());
+        using var result=await Introspect("fixture-crm-gate",gateSecret);
+        Assert.True(result.RootElement.GetProperty("active").GetBoolean());
+        Assert.Equal(clientId,result.RootElement.GetProperty("client_id").GetString());
+        Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(JsonSerializer.SerializeToUtf8Bytes(result.RootElement),verified));
+        using var revoke=new HttpRequestMessage(HttpMethod.Post,"realms/crm-local/protocol/openid-connect/revoke");
+        revoke.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(clientId+":"+secret)));
+        revoke.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=token,["token_type_hint"]="access_token" });
+        using var revokedResponse=await issuer.SendAsync(revoke);
+        Assert.Equal(HttpStatusCode.OK,revokedResponse.StatusCode);
+        using var revoked=await Introspect("fixture-crm-gate",gateSecret);
+        Assert.False(revoked.RootElement.GetProperty("active").GetBoolean());
+    }
     [Fact]
     public async Task Nonlocal_hostname_fails_before_startup_without_secret_output()
     {
