@@ -3277,6 +3277,8 @@ print(r.stdout.strip())
                                 using var unavailable=new VaultKv2SecretStore(new Uri($"http://127.0.0.1:{port}/"),"fixture",vault.Token,allowInsecureLoopback:true);
                                 await Assert.ThrowsAsync<VaultSecretException>(() => InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",unavailable,default));
                                 Assert.Equal("vault_retiring",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                var rollback=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128600000_IntegrationReceiverTrust"));
+                                Assert.Contains("vault retirement in progress",rollback.MessageText);
                                 Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
                                 Assert.Equal("vault_retired",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                             }
