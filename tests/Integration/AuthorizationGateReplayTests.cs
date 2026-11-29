@@ -112,6 +112,34 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Vault_reservation_survives_restoring_an_older_postgres_backup()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+        var backup="/tmp/crm-replay-"+Guid.NewGuid().ToString("N")+".dump";
+        var dump=await db.Container.ExecAsync(["pg_dump","-U","postgres","-d",db.DatabaseName,"-Fc","-f",backup]);
+        Assert.Equal(0,dump.ExitCode);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); const string rawToken="abc.def.ghi";
+        var input=new AuthorizationGateInput(check,Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),rawToken);
+        var token=new VerifiedIntegrationActionToken("https://issuer.example","client","https://module.example",DateTimeOffset.UtcNow.AddMinutes(2),null,[],ImmutableArray.CreateRange(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))));
+        var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],DateTimeOffset.UtcNow.AddMinutes(1));
+        var evidence=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default); Assert.NotNull(evidence);
+        await using (var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            Assert.NotNull(await IntegrationAuthorizationReservation.ReserveAsync(owner,tx,binding,input,token,evidence,Guid.NewGuid(),default));
+            await tx.CommitAsync();
+        }
+        await owner.CloseAsync(); NpgsqlConnection.ClearAllPools();
+        var drop=await db.Container.ExecAsync(["dropdb","-U","postgres","--force",db.DatabaseName]); Assert.Equal(0,drop.ExitCode);
+        var create=await db.Container.ExecAsync(["createdb","-U","postgres",db.DatabaseName]); Assert.Equal(0,create.ExitCode);
+        var restore=await db.Container.ExecAsync(["pg_restore","-U","postgres","-d",db.DatabaseName,"--exit-on-error",backup]); Assert.Equal(0,restore.ExitCode);
+        await owner.OpenAsync(); await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.integration_authorization_checks WHERE receiver_id=$1 AND check_id=$2",receiver,check));
+        Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
+        Assert.NotNull(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,Guid.NewGuid(),default));
+    }
+
+    [Fact]
     public async Task Lost_postgres_commit_ack_after_vault_reservation_cannot_replay()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();
