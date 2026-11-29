@@ -67,6 +67,12 @@ def _succeeded(command, cwd=None, timeout=120):
     return proc is not None and proc.returncode == 0
 
 
+def reviewed_git_history_available(base):
+    """A source-only export cannot run tests that inspect reviewed Git objects."""
+    return (_succeeded(['git','rev-parse','--verify','HEAD^{commit}'],cwd=str(ROOT),timeout=10)
+            and _succeeded(['git','cat-file','-e',base+'^{commit}'],cwd=str(ROOT),timeout=10))
+
+
 def oasdiff_available():
     """The pinned oasdiff binary exists and actually runs."""
     policy = _policy()

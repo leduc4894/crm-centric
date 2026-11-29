@@ -10,12 +10,14 @@ from pathlib import Path
 
 import yaml
 from scripts.contracts import compatibility
+import prerequisites
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
 OPENAPI = 'docs/contracts/crm-api.openapi.yaml'
 
 
+@unittest.skipUnless(prerequisites.reviewed_git_history_available(BASE),'the reviewed git history is unavailable')
 class Wave3SecurityReviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

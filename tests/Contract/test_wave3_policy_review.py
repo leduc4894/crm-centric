@@ -110,6 +110,7 @@ class Wave3PolicyReviewTests(unittest.TestCase):
         self.assertTrue(compatibility.wave3_unittest_passed(0, b'Ran 28 tests in 1.0s\n\nOK\n', 28))
         self.assertFalse(compatibility.wave3_unittest_passed(0, b'Ran 28 tests in 1.0s\n\nOK (skipped=1)\n', 28))
 
+    @unittest.skipUnless(prerequisites.reviewed_git_history_available(contract_review.WAVE3_BASE),'the reviewed git history is unavailable')
     def test_current_reviewed_security_snapshot_only(self):
         repo = Path(__file__).resolve().parents[2]
         base = contract_review.WAVE3_BASE

@@ -9,6 +9,8 @@ import tarfile
 from unittest.mock import patch
 from pathlib import Path
 from scripts.contracts import compatibility
+from scripts.ci.contract_review import WAVE3_BASE
+import prerequisites
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 class BreakingReviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.history_available=prerequisites.reviewed_git_history_available(WAVE3_BASE)
+        if not cls.history_available: return
         cls.snapshot = tempfile.TemporaryDirectory()
         cls.repo = Path(cls.snapshot.name) / 'reviewed'
         subprocess.run(['git', 'clone', '--shared', '--no-checkout', str(ROOT), str(cls.repo)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -27,9 +31,11 @@ class BreakingReviewTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.snapshot.cleanup()
+        if cls.history_available: cls.snapshot.cleanup()
 
     def setUp(self):
+        if not self.history_available and self._testMethodName != 'test_exact_records_only':
+            self.skipTest('the reviewed git history is unavailable')
         # Historical contract fixture isolates semantic checks; policy preflight
         # for the evolving branch has separate exact-delta tests.
         self.policy = patch.object(compatibility, 'check_baseline_configuration', return_value=None)
