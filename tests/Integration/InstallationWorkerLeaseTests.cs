@@ -909,6 +909,7 @@ print(r.stdout.strip())
         }
         Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.approved'",tenant));
+        Assert.Equal(approvalRevision,await Exec(owner,"SELECT active_approval_revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
@@ -1548,6 +1549,25 @@ print(r.stdout.strip())
         Assert.Contains("forward fix", downgrade.MessageText);
     }
 
+    [Fact]
+    public async Task Approval_identity_upgrade_binds_only_matching_existing_approval()
+    {
+        await Exec(owner,"DELETE FROM platform.installation_work WHERE tenant_id=$1",tenant);
+        await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1",tenant);
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128380000_InstallationActivatingSummary");
+        var matching=Guid.NewGuid(); var stale=Guid.NewGuid(); var duplicate=Guid.NewGuid();
+        foreach (var (id,revision,origins) in new[] { (matching,4L,Array.Empty<string>()),(stale,8L,Array.Empty<string>()),(duplicate,4L,new[] { "https://module.example","https://module.example" }) })
+        {
+            await Exec(owner,"INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id,phase,revision) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4,'activating',$5)",tenant,id,Guid.NewGuid(),Guid.NewGuid(),revision);
+            await Exec(owner,"INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,schemas_verified) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY[]::text[],ARRAY['https://module.example'],ARRAY[]::text[],1,true)",tenant,id);
+            await Exec(owner,"INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY[]::text[],$3,1,'issuer','subject',$4)",tenant,id,origins,Guid.NewGuid());
+        }
+        await migrator.MigrateAsync();
+        Assert.Equal(3L,await Exec(owner,"SELECT active_approval_revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,matching));
+        Assert.Equal(DBNull.Value,await Exec(owner,"SELECT active_approval_revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,stale));
+        Assert.Equal(DBNull.Value,await Exec(owner,"SELECT active_approval_revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,duplicate));
+    }
     [Fact]
     public async Task Consent_identity_upgrade_backfills_matching_existing_consent()
     {
