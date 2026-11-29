@@ -1,4 +1,5 @@
 using Integration.Fixtures;
+using Npgsql;
 using Platform.Infrastructure.Integration;
 using Xunit;
 
@@ -6,6 +7,44 @@ namespace Integration;
 
 public sealed class VaultReplayFenceTests
 {
+    [Fact]
+    public async Task Vault_reservation_survives_restoring_an_older_separate_database_snapshot()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        await using var db=new PostgresFixture(durableCommits:true); await db.InitializeAsync();
+        var token=await vault.CreateReplayWriterAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",token,allowInsecureLoopback:true);
+        var target=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Pooling=false };
+        var server=new NpgsqlConnectionStringBuilder(db.Container.GetConnectionString()) { Pooling=false };
+        var snapshot="snapshot_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(server.ConnectionString); await admin.OpenAsync();
+        await using (var connection=new NpgsqlConnection(target.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var setup=new NpgsqlCommand("CREATE TABLE replay_restore_fixture(check_id uuid PRIMARY KEY)",connection);
+            await setup.ExecuteNonQueryAsync();
+        }
+        NpgsqlConnection.ClearAllPools();
+        await using (var backup=new NpgsqlCommand($"CREATE DATABASE {PostgresFixture.Quote(snapshot)} TEMPLATE {PostgresFixture.Quote(db.DatabaseName)}",admin)) await backup.ExecuteNonQueryAsync();
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid();
+        await using (var connection=new NpgsqlConnection(target.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var write=new NpgsqlCommand("INSERT INTO replay_restore_fixture VALUES ($1)",connection);
+            write.Parameters.AddWithValue(check); await write.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(VaultCreateResult.Created,await store.ReserveAuthorizationCheckAsync(receiver,check,default));
+        await using (var drop=new NpgsqlCommand($"DROP DATABASE {PostgresFixture.Quote(db.DatabaseName)}",admin)) await drop.ExecuteNonQueryAsync();
+        await using (var restore=new NpgsqlCommand($"CREATE DATABASE {PostgresFixture.Quote(db.DatabaseName)} TEMPLATE {PostgresFixture.Quote(snapshot)}",admin)) await restore.ExecuteNonQueryAsync();
+        await using (var connection=new NpgsqlConnection(target.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var read=new NpgsqlCommand("SELECT count(*) FROM replay_restore_fixture WHERE check_id=$1",connection);
+            read.Parameters.AddWithValue(check); Assert.Equal(0L,await read.ExecuteScalarAsync());
+        }
+        Assert.Equal(VaultCreateResult.Rejected,await store.ReserveAuthorizationCheckAsync(receiver,check,default));
+    }
+
     [Fact]
     public async Task Vault_clock_evidence_is_request_bound_single_use_and_expires()
     {
