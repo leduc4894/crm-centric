@@ -178,6 +178,17 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.create_installation_credential_intent(uuid,uuid,uuid,bigint,text,text,uuid,uuid,text,uuid)') IS NULL) OR
+              (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_credential_intents') AND c.relrowsecurity AND c.relforcerowsecurity)
+               AND (SELECT count(*)=3 AND bool_and(p.oid IN (
+                    to_regprocedure('platform.create_installation_credential_intent(uuid,uuid,uuid,bigint,text,text,uuid,uuid,text,uuid)'),
+                    to_regprocedure('platform.begin_installation_credential_write(uuid,uuid,bigint)'),
+                    to_regprocedure('platform.finish_installation_credential_write(uuid,uuid,bigint,bigint)'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                  AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                 FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
+                   ('create_installation_credential_intent','begin_installation_credential_write','finish_installation_credential_write')))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.request_installation_approval(uuid,text,text,bigint,text,text[],text[],text[],uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_approval_requests') AND c.relrowsecurity AND c.relforcerowsecurity)
                AND (SELECT count(*)=4 AND bool_and(p.oid IN (
@@ -290,7 +301,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

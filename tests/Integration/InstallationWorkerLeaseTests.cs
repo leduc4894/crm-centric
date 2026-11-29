@@ -2898,6 +2898,26 @@ print(r.stdout.strip())
                 Assert.Equal(expected,result);
                 Assert.Equal(scenario is "valid" or "concurrent" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
                 Assert.Equal(scenario is "valid" or "concurrent" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario=="valid")
+                {
+                    var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
+                    var operation=Guid.NewGuid(); var generation=Guid.NewGuid(); var fingerprint=new string('a',64); var correlation=Guid.NewGuid();
+                    async Task<object?> CreateIntent() => await Exec(owner,"SELECT platform.create_installation_credential_intent($1,$2,$3,$4,'issuer','subject',$5,$6,$7,$8)",tenant,installation,work,activationToken,operation,generation,fingerprint,correlation);
+                    Assert.Equal(true,await CreateIntent());
+                    Assert.Equal(true,await CreateIntent());
+                    Assert.Equal(true,await Exec(owner,"SELECT platform.begin_installation_credential_write($1,$2,$3)",tenant,operation,activationToken));
+                    Assert.Equal(false,await Exec(owner,"SELECT platform.begin_installation_credential_write($1,$2,$3)",tenant,operation,activationToken));
+                    Assert.Equal("writing",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                    Assert.Equal(false,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken+1,1L));
+                    await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                    Assert.Equal(false,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken,1L));
+                    await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                    Assert.Equal(true,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken,1L));
+                    Assert.Equal("stored",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                    Assert.Equal(false,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken,1L));
+                    var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_credential_intents"));
+                    Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+                }
             }
             finally
             {
