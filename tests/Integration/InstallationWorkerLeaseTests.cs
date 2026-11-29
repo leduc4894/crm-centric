@@ -881,6 +881,28 @@ print(r.stdout.strip())
         }
         Assert.Equal(1L, await Exec(owner, "SELECT trust_revision FROM platform.installation_manifest_snapshots WHERE tenant_id=$1", tenant));
         Assert.Equal("fetching_schemas", await Exec(owner, "SELECT phase FROM platform.installations WHERE tenant_id=$1", tenant));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.get_installation_schema_candidate(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(owner, "UPDATE platform.installation_work SET state='leased',lease_until=clock_timestamp()+interval '1 minute',claim_token=claim_token+1 WHERE tenant_id=$1 AND id=$2", tenant, work);
+        token = (long)(await Exec(owner, "SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2", tenant, work))!;
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSchemaCandidateReader.ReadAsync(admin,tx,tenant,work,token,default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "SELECT platform.replace_installation_trust($1,$2,$3)", Snapshot("active", unrelated:true), Guid.NewGuid(), 4L);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            var candidate = await InstallationSchemaCandidateReader.ReadAsync(admin,tx,tenant,work,token,default);
+            Assert.NotNull(candidate);
+            Assert.Contains(candidate.SchemaReferences, reference => reference.Uri.Host == "schemas.example.net");
+            await tx.RollbackAsync();
+        }
+        await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET sidecar_bytes=convert_to('{}','UTF8'),sidecar_hash=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationSchemaCandidateReader.ReadAsync(admin,tx,tenant,work,token,default));
+            await tx.RollbackAsync();
+        }
     }
 
     [Fact]
