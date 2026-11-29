@@ -621,6 +621,11 @@ print(r.stdout.strip())
         await using (var tx=await admin.BeginTransactionAsync()) { Assert.Equal("accepted",await InstallationEgressConsentStore.StoreAsync(admin,tx,tenant,installation,"issuer","subject",2,Convert.ToHexStringLower(SHA256.HashData(body)),[origin],Guid.NewGuid(),default)); await tx.CommitAsync(); }
         await Exec(owner,"UPDATE platform.installation_work SET state='leased',lease_until=clock_timestamp()+interval '1 minute',claim_token=claim_token+1 WHERE tenant_id=$1 AND id=$2",tenant,work);
         token=Assert.IsType<long>(await Exec(owner,"SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}");
+        var originalCorrelation=Assert.IsType<Guid>(await Exec(owner,"SELECT correlation_id FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(originalCorrelation,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",tenant,work,token));
+        Assert.Equal(DBNull.Value,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",tenant,work,token+1));
+        Assert.Equal(DBNull.Value,await Exec(admin,"SELECT platform.get_installation_schema_correlation($1,$2,$3)",other,work,token));
         var connectionString=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
         await using var capability=new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { address }));
         using var attempt=await capability.IssueAsync(tenant,work,token,target,Guid.NewGuid(),default); permitId=attempt.PermitId;
