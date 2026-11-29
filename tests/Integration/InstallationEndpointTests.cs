@@ -319,6 +319,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
+        await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_granted_scopes(uuid,uuid) TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_granted_scopes(uuid,uuid) FROM PUBLIC");
         await Execute("GRANT EXECUTE ON FUNCTION platform.get_installation_schema_summary(uuid,uuid) TO PUBLIC");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
         await Execute("REVOKE EXECUTE ON FUNCTION platform.get_installation_schema_summary(uuid,uuid) FROM PUBLIC");
@@ -407,10 +410,13 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using var activeJson=JsonDocument.Parse(await active.Content.ReadAsStringAsync());
         Assert.Equal("active",activeJson.RootElement.GetProperty("phase").GetString());
         Assert.Equal(JsonValueKind.String,activeJson.RootElement.GetProperty("lastHealthAt").ValueKind);
+        Assert.Equal("demo.read",activeJson.RootElement.GetProperty("grantedScopes")[0].GetString());
         using var activeList=await List(tenant);
         Assert.Equal(HttpStatusCode.OK,activeList.StatusCode);
         using var activeListJson=JsonDocument.Parse(await activeList.Content.ReadAsStringAsync());
         Assert.Equal(JsonValueKind.String,activeListJson.RootElement.GetProperty("items")[0].GetProperty("lastHealthAt").ValueKind);
+        Assert.Equal("demo.read",activeListJson.RootElement.GetProperty("items")[0].GetProperty("grantedScopes")[0].GetString());
+        using var activeCross=await Get(id,other,"other"); Assert.Equal(HttpStatusCode.NotFound,activeCross.StatusCode);
         await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3,active_generation_id=NULL,last_health_at=NULL WHERE id=$1",id);
         await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         using var empty=await Get(id,tenant);

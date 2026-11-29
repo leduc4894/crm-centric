@@ -215,10 +215,11 @@ public static class InstallationEndpoints
             var rows=new List<(Guid Id,Dictionary<string,object?> Body)>();
             await using (var command=new NpgsqlCommand("""
                 SELECT i.id,i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
-                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes
                 FROM platform.installations i
                 LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,i.id) s ON true
                 LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,i.id) t ON true
+                LEFT JOIN LATERAL platform.get_installation_granted_scopes(@tenant,i.id) g ON true
                 WHERE i.tenant_id=@tenant AND (@after IS NULL OR i.id>@after)
                 ORDER BY i.id LIMIT @limit
                 """,connection,transaction))
@@ -238,8 +239,9 @@ public static class InstallationEndpoints
                         item["requestedSchemaOrigins"]=reader.GetFieldValue<string[]>(11); item["lastHealthAt"]=reader.IsDBNull(13) ? null : reader.GetDateTime(13);
                         if (phase is "pending_approval" or "activating" or "active" or "degraded" or "disabled")
                         {
-                            if (reader.IsDBNull(12) || (phase is "active" or "degraded" && reader.IsDBNull(13))) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                            if (reader.IsDBNull(12) || (phase is "active" or "degraded" && (reader.IsDBNull(13) || reader.IsDBNull(14)))) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
                             item["schemas"]=JsonSerializer.Deserialize<JsonElement>(reader.GetString(12));
+                            if (phase is "active" or "degraded") item["grantedScopes"]=reader.GetFieldValue<string[]>(14);
                         }
                         else if (phase=="uninstalled")
                         {
@@ -277,10 +279,11 @@ public static class InstallationEndpoints
         {
             await using var command = new NpgsqlCommand("""
                 SELECT i.phase,i.revision,i.failure_reason,i.failure_retryable,i.correlation_id,
-                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at
+                  s.module_id,s.version,s.manifest_hash,s.requested_scopes,s.requested_origins,s.schema_origins,t.schemas::text,i.last_health_at,g.granted_scopes
                 FROM platform.installations i
                 LEFT JOIN LATERAL platform.get_installation_manifest_summary(@tenant,@id) s ON true
                 LEFT JOIN LATERAL platform.get_installation_schema_summary(@tenant,@id) t ON true
+                LEFT JOIN LATERAL platform.get_installation_granted_scopes(@tenant,@id) g ON true
                 WHERE i.tenant_id=@tenant AND i.id=@id
                 """, connection, transaction);
             command.Parameters.AddWithValue("tenant", tenant);
@@ -292,7 +295,7 @@ public static class InstallationEndpoints
             var revision = reader.GetInt64(1);
             if (phase is "pending_approval" or "activating" or "active" or "degraded" or "disabled" && !reader.IsDBNull(5) && !reader.IsDBNull(11))
             {
-                if (phase is "active" or "degraded" && reader.IsDBNull(12)) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
+                if (phase is "active" or "degraded" && (reader.IsDBNull(12) || reader.IsDBNull(13))) { await Error(context,503,"INSTALL_STATE_UNAVAILABLE"); return; }
                 var moduleId=reader.GetString(5);
                 var version=reader.GetString(6);
                 var manifestHash=reader.GetString(7);
@@ -302,7 +305,9 @@ public static class InstallationEndpoints
                 var schemas=JsonSerializer.Deserialize<JsonElement>(reader.GetString(11));
                 context.Response.Headers.ETag=$"\"v{revision}\"";
                 DateTime? lastHealthAt=reader.IsDBNull(12) ? null : reader.GetDateTime(12);
-                await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemas,lastHealthAt },context.RequestAborted);
+                if (phase is "active" or "degraded")
+                    await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemas,lastHealthAt,grantedScopes=reader.GetFieldValue<string[]>(13) },context.RequestAborted);
+                else await context.Response.WriteAsJsonAsync(new { id=installationId,phase,revision,moduleId,version,manifestHash,requestedScopes,requestedSchemaOrigins,requestedOrigins,schemas,lastHealthAt },context.RequestAborted);
                 return;
             }
             if (phase is "awaiting_egress_consent" or "fetching_schemas" && !reader.IsDBNull(5))
