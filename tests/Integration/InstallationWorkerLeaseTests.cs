@@ -1030,15 +1030,31 @@ print(r.stdout.strip())
             await tx.RollbackAsync();
         }
         await Exec(owner, "SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)", new[] { "https://schemas.example.net" }, Array.Empty<string>(), Guid.NewGuid(),1L);
+        var permitNonce = RandomNumberGenerator.GetBytes(32);
+        var permitCorrelation = Guid.NewGuid();
+        Guid schemaPermit;
         await using (var tx = await admin.BeginTransactionAsync())
         {
-            var nonce = SHA256.HashData("fixture"u8.ToArray());
+            var nonce = SHA256.HashData(permitNonce);
             await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/not-signed.json",Guid.NewGuid(),nonce,default));
-            var permit = await InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),nonce,default);
-            Assert.NotNull(permit);
+            schemaPermit = Assert.IsType<Guid>(await InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/input.json",permitCorrelation,nonce,default));
             await tx.CommitAsync();
         }
-        Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes("https://schemas.example.net/input.json")), await Exec(owner,"SELECT target_hash FROM platform.installation_schema_permits WHERE tenant_id=$1",tenant));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        var targetHash = SHA256.HashData(Encoding.UTF8.GetBytes("https://schemas.example.net/input.json"));
+        async Task<object?> Consume(byte[] target, byte[] nonce) => await Exec(admin,"SELECT remaining_micros FROM platform.consume_installation_schema_permit($1,$2,$3,$4,$5,$6,$7)",tenant,schemaPermit,work,token,target,permitCorrelation,nonce);
+        Assert.Null(await Consume(targetHash,new byte[32]));
+        Assert.Null(await Consume(new byte[32],permitNonce));
+        Assert.True(Assert.IsType<long>(await Consume(targetHash,permitNonce)) > 0);
+        Assert.Null(await Consume(targetHash,permitNonce));
+        await using (var tx = await admin.BeginTransactionAsync())
+        {
+            schemaPermit = Assert.IsType<Guid>(await InstallationSchemaPermitIssuer.IssueAsync(admin,tx,tenant,work,token,"https://schemas.example.net/input.json",permitCorrelation,SHA256.HashData(permitNonce),default));
+            await tx.CommitAsync();
+        }
+        await Exec(owner,"UPDATE platform.installation_schema_permits SET issued_at=t.n-interval '10 seconds',expires_at=t.n-interval '6 seconds' FROM (SELECT clock_timestamp() AS n) t WHERE tenant_id=$1 AND id=$2",tenant,schemaPermit);
+        Assert.Null(await Consume(targetHash,permitNonce));
+        Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes("https://schemas.example.net/input.json")), await Exec(owner,"SELECT target_hash FROM platform.installation_schema_permits WHERE tenant_id=$1 AND id=$2",tenant,schemaPermit));
         var permitDowngrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128290000_InstallationSchemaPolicyLock"));
         Assert.Contains("forward fix", permitDowngrade.MessageText);
         await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET sidecar_bytes=convert_to('{}','UTF8'),sidecar_hash=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
