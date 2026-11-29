@@ -178,6 +178,13 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.reserve_integration_authorization_check(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,uuid)') IS NULL) OR
+              (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.integration_authorization_checks') AND c.relrowsecurity AND c.relforcerowsecurity)
+                AND to_regclass('platform.integration_authorization_clock') IS NOT NULL
+                AND (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.reserve_integration_authorization_check(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,uuid)')
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                 FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='reserve_integration_authorization_check'))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.guard_installation_health_evidence(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bytea)') IS NULL) OR
               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.guard_installation_health_evidence(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bytea)')
                 AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
@@ -339,7 +346,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries','integration_authorization_checks','integration_authorization_clock')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

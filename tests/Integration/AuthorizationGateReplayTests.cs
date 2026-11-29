@@ -1,0 +1,108 @@
+using System.Data;
+using Integration.Fixtures;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Platform.Infrastructure.Persistence;
+using Xunit;
+
+namespace Integration;
+
+public sealed class AuthorizationGateReplayTests : IAsyncLifetime
+{
+    private readonly PostgresFixture db=new(durableCommits:true);
+    private readonly Guid tenant=Guid.NewGuid(),other=Guid.NewGuid(),installation=Guid.NewGuid(),otherInstallation=Guid.NewGuid(),generation=Guid.NewGuid();
+    private NpgsqlConnection owner=null!;
+    private PlatformDbContext context=null!;
+    public async Task InitializeAsync()
+    {
+        await db.InitializeAsync(); owner=new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
+        context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        await context.Database.MigrateAsync();
+        foreach (var (id,installationId) in new[] { (tenant,installation),(other,otherInstallation) })
+        {
+            await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",id);
+            await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",id.ToString());
+            await Exec(owner,"INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://example.test/manifest','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)",id,installationId,Guid.NewGuid(),Guid.NewGuid());
+        }
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+    }
+    public async Task DisposeAsync() { await context.DisposeAsync(); await owner.DisposeAsync(); await db.DisposeAsync(); }
+    private static async Task<object?> Exec(NpgsqlConnection c,string sql,params object[] args)
+    {
+        await using var command=new NpgsqlCommand(sql,c);
+        foreach (var arg in args) command.Parameters.AddWithValue(arg);
+        return await command.ExecuteScalarAsync();
+    }
+    private Task<object?> Reserve(NpgsqlConnection c,Guid tenant,Guid receiver,Guid check,DateTime expires) =>
+        Exec(c,"SELECT retain_until FROM platform.reserve_integration_authorization_check($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,tenant==other ? otherInstallation : installation,generation,receiver,check,Guid.NewGuid(),"demo.send.v1",new byte[32],new byte[32],expires,Guid.NewGuid());
+
+    [Fact]
+    public async Task Replay_is_unique_per_receiver_across_tenants_and_retained_past_token_expiry()
+    {
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var expiry=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds()).UtcDateTime;
+        var retain=Assert.IsType<DateTime>(await Reserve(owner,tenant,receiver,check,expiry));
+        Assert.True(retain>=expiry.AddHours(24));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal("demo.send.v1",await Exec(owner,"SELECT action_id FROM platform.integration_authorization_checks WHERE tenant_id=$1 AND check_id=$2",tenant,check));
+        Assert.Null(await Reserve(owner,tenant,receiver,check,expiry));
+        Assert.Null(await Reserve(owner,other,receiver,check,expiry));
+        Assert.NotNull(await Reserve(owner,other,Guid.NewGuid(),check,expiry));
+        Assert.Null(await Reserve(owner,tenant,receiver,Guid.NewGuid(),DateTime.UtcNow.AddSeconds(-1)));
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        var denied=await Assert.ThrowsAsync<PostgresException>(() => Reserve(app,tenant,receiver,Guid.NewGuid(),expiry));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+    }
+
+    [Fact]
+    public async Task Decision_window_never_outlives_the_verified_token()
+    {
+        var check=Guid.NewGuid();
+        Assert.NotNull(await Reserve(owner,tenant,Guid.NewGuid(),check,DateTime.UtcNow.AddSeconds(4)));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(true,await Exec(owner,"SELECT decision_expires_at<=token_expires_at FROM platform.integration_authorization_checks WHERE check_id=$1",check));
+    }
+
+    [Fact]
+    public async Task Replay_readiness_rejects_public_execution_and_rls_drift()
+    {
+        await Exec(owner,"ALTER TABLE platform.integration_authorization_checks NO FORCE ROW LEVEL SECURITY");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Exec(owner,"ALTER TABLE platform.integration_authorization_checks FORCE ROW LEVEL SECURITY");
+        const string signature="platform.reserve_integration_authorization_check(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,bytea,timestamptz,uuid)";
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task Concurrent_duplicate_has_one_winner_and_unknown_commit_is_recoverable()
+    {
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var expiry=DateTime.UtcNow.AddHours(1);
+        await using var first=new NpgsqlConnection(db.MigrationConnectionString); await first.OpenAsync();
+        await using var second=new NpgsqlConnection(db.MigrationConnectionString); await second.OpenAsync();
+        await using var firstTx=await first.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        Assert.NotNull(await Reserve(first,tenant,receiver,check,expiry));
+        var competitor=Reserve(second,other,receiver,check,expiry);
+        Assert.NotSame(competitor,await Task.WhenAny(competitor,Task.Delay(250)));
+        await firstTx.CommitAsync(); Assert.Null(await competitor.WaitAsync(TimeSpan.FromSeconds(5)));
+        var options=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+        options.Host="127.0.0.1"; options.Port=proxy.Port;
+        await using var uncertain=new NpgsqlConnection(options.ConnectionString); await uncertain.OpenAsync();
+        var unknownCheck=Guid.NewGuid();
+        await using var uncertainTx=await uncertain.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        Assert.NotNull(await Reserve(uncertain,tenant,receiver,unknownCheck,expiry));
+        proxy.DropNextCommitAcknowledgement();
+        await Assert.ThrowsAnyAsync<Exception>(() => uncertainTx.CommitAsync()); Assert.True(proxy.DroppedCommit);
+        Assert.Null(await Reserve(owner,tenant,receiver,unknownCheck,expiry));
+    }
+
+    [Fact]
+    public async Task Backward_database_clock_fails_closed_without_reserving()
+    {
+        await Exec(owner,"UPDATE platform.integration_authorization_clock SET last_seen=clock_timestamp()+interval '1 hour' WHERE singleton");
+        var check=Guid.NewGuid();
+        Assert.Null(await Reserve(owner,tenant,Guid.NewGuid(),check,DateTime.UtcNow.AddHours(2)));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.integration_authorization_checks WHERE check_id=$1",check));
+    }
+}
