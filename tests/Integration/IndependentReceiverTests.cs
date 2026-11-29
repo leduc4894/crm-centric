@@ -75,6 +75,7 @@ public sealed class IndependentReceiverTests
             Assert.Equal(HttpStatusCode.Unauthorized,await Action(wrongPurpose));
             Assert.Equal(HttpStatusCode.Unauthorized,await Action(missingScope));
             Assert.Equal(HttpStatusCode.Unauthorized,await Action(duplicate));
+            Assert.Equal(HttpStatusCode.Unauthorized,await Action(valid+"x"));
             Assert.Equal(HttpStatusCode.ServiceUnavailable,await Action(valid));
         }
         finally

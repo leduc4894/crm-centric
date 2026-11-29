@@ -62,7 +62,8 @@ internal sealed class ReceiverTokenProfile(string issuer,string audience,string 
                 ValidateIssuer=true,ValidIssuer=issuer,IssuerValidator=(value,_,_) => string.Equals(value,issuer,StringComparison.Ordinal) ? value : throw new SecurityTokenInvalidIssuerException(),
                 ValidateAudience=true,ValidAudience=audience,IgnoreTrailingSlashWhenValidatingAudience=false,
                 ValidateIssuerSigningKey=true,IssuerSigningKey=key,RequireSignedTokens=true,TryAllIssuerSigningKeys=false,
-                ValidateLifetime=true,RequireExpirationTime=true,ClockSkew=TimeSpan.Zero,ValidAlgorithms=[SecurityAlgorithms.RsaSha256]
+                ValidateLifetime=true,RequireExpirationTime=true,ClockSkew=TimeSpan.Zero,ValidAlgorithms=[SecurityAlgorithms.RsaSha256],
+                CryptoProviderFactory=new CryptoProviderFactory { CacheSignatureProviders=false }
             });
             var now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             return result.IsValid && now<expiry && now<validUntil && Stopwatch.GetElapsedTime(loaded)<TimeSpan.FromMinutes(5);
