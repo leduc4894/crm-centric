@@ -1133,6 +1133,9 @@ print(r.stdout.strip())
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_correlation(uuid,uuid,bigint)') IS NOT NULL"));
+        // EF rolls back migrations individually before a later guarded downgrade fails.
+        // Restore the latest schema before checking current application-role readiness.
+        await context.Database.MigrateAsync();
         await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots"));
         await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
