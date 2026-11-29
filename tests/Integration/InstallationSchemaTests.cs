@@ -124,6 +124,17 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Health_evidence_guard_rejects_application_and_public_execution()
+    {
+        const string signature="platform.guard_installation_health_evidence(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bytea)";
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Scalar(owner,$"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Credential_delivery_readiness_rejects_public_access_and_rls_drift()
     {
         await Scalar(owner,"ALTER TABLE platform.installation_credential_deliveries NO FORCE ROW LEVEL SECURITY");

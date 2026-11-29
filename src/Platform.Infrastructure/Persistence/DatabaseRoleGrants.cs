@@ -178,6 +178,11 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.guard_installation_health_evidence(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bytea)') IS NULL) OR
+              (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.guard_installation_health_evidence(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bytea)')
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='guard_installation_health_evidence')
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.confirm_installation_credential_delivery(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bigint,text,uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_credential_deliveries') AND c.relrowsecurity AND c.relforcerowsecurity)
                AND (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.confirm_installation_credential_delivery(uuid,uuid,uuid,bigint,text,text,uuid,uuid,bigint,text,uuid)')
