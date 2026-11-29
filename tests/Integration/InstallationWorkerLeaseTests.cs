@@ -2811,6 +2811,13 @@ print(r.stdout.strip())
     [InlineData("activation-connector")]
     [InlineData("activation-connector-commit-unknown")]
     [InlineData("activation-connector-real-unknown")]
+    [InlineData("activation-http")]
+    [InlineData("activation-http-redirect")]
+    [InlineData("activation-http-invalid")]
+    [InlineData("activation-http-duplicate-type")]
+    [InlineData("activation-http-oversized")]
+    [InlineData("activation-http-untrusted")]
+    [InlineData("activation-http-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2818,7 +2825,7 @@ print(r.stdout.strip())
         var template=await File.ReadAllTextAsync(Path.Combine(fixture,"manifest.json"));
         using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
         var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-        byte[] body=[],signature=[];
+        byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null;
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
         Assert.NotNull(root);
@@ -2842,6 +2849,16 @@ print(r.stdout.strip())
         server.Run(async http =>
         {
             var path=http.Request.Path.Value!; requests.Enqueue(path);
+            if (path=="/.well-known/crm-installation-challenge" && http.Request.Method=="POST" && challengeResponse is not null)
+            {
+                using var buffer=new MemoryStream(); await http.Request.Body.CopyToAsync(buffer); challengeRequest=buffer.ToArray();
+                if (scenario=="activation-http-redirect") { http.Response.StatusCode=302; http.Response.Headers.Location="/redirected"; return; }
+                http.Response.ContentType=scenario=="activation-http-invalid" ? "text/plain" : "application/json";
+                if (scenario=="activation-http-duplicate-type") http.Response.Headers.Append("Content-Type","text/plain");
+                await http.Response.Body.WriteAsync(scenario=="activation-http-oversized" ? new byte[4097] : challengeResponse); return;
+            }
+            if (path=="/health" && http.Request.Method=="GET")
+            { http.Response.ContentType="application/json"; await http.Response.Body.WriteAsync(scenario=="activation-http-health-invalid" ? "{\"status\":\"bad\"}"u8.ToArray() : "{\"status\":\"ok\"}"u8.ToArray()); return; }
             var payload=path switch { "/manifest.json" => body, "/manifest.json.sig.json" => signature, _ => schemas.GetValueOrDefault(path) };
             if (payload is null) { http.Response.StatusCode=404; return; }
             await http.Response.Body.WriteAsync(payload);
@@ -2929,9 +2946,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2958,7 +2975,7 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
@@ -2989,6 +3006,38 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (scenario.StartsWith("activation-http",StringComparison.Ordinal))
+                            {
+                                await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+                                var issued=await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,activationToken,"issuer","subject",generation,default);
+                                Assert.NotNull(issued);
+                                var sourcePath=$"/modules/{issued.ModuleId}/installations/{installation:D}";
+                                var framed=$"crm-install-challenge-v1\nPOST\n/.well-known/crm-installation-challenge\n{issued.ChallengeId:D}\n{installation:D}\n{issued.ManifestHash}\n{sourcePath}\n{issued.Nonce}\n{issued.ExpiresAt}\n";
+                                var mac=Base64Url.EncodeToString(HMACSHA256.HashData(recovered.Bytes.Span,Encoding.ASCII.GetBytes(framed)));
+                                challengeResponse=JsonSerializer.SerializeToUtf8Bytes(new { challengeId=issued.ChallengeId.ToString("D"),installationId=installation.ToString("D"),manifestHash=issued.ManifestHash,source=sourcePath,nonce=issued.Nonce,expiresAt=issued.ExpiresAt,signature=mac });
+                                var activationOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0" };
+                                await using var connector=new InstallationActivationCapabilityClient(activationOptions.ConnectionString,Dns.GetHostAddressesAsync);
+                                using var http=new InstallationActivationHttpClient(scenario=="activation-http-untrusted" ? null : certificate);
+                                using var challengePermit=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default);
+                                if (scenario is "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted")
+                                {
+                                    var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => http.ChallengeAsync(connector,challengePermit,issued,default));
+                                    Assert.Equal("INSTALL_CHALLENGE_UNAVAILABLE",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+                                    Assert.DoesNotContain("/redirected",requests);
+                                    Assert.True(challengePermit.SecretDiscarded); return;
+                                }
+                                using var challengeResult=await http.ChallengeAsync(connector,challengePermit,issued,default);
+                                var expectedRequest=InstallationChallengeRequest.Serialize(issued);
+                                try { Assert.True(challengeRequest is not null && CryptographicOperations.FixedTimeEquals(expectedRequest,challengeRequest)); }
+                                finally { CryptographicOperations.ZeroMemory(expectedRequest); if (challengeRequest is not null) CryptographicOperations.ZeroMemory(challengeRequest); }
+                                await using (var consume=await owner.BeginTransactionAsync())
+                                {
+                                    Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(owner,consume,tenant,installation,work,activationToken,"issuer","subject",generation,issued,challengeResult.Bytes,recovered.Bytes,default));
+                                    await consume.CommitAsync();
+                                }
+                                using var healthPermit=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","health",Guid.NewGuid(),default);
+                                Assert.Equal(scenario!="activation-http-health-invalid",await http.HealthAsync(connector,healthPermit,default));
+                            }
                             if (scenario is "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown")
                             {
                                 var activationOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0" };
