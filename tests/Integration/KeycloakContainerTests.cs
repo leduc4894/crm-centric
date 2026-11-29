@@ -76,17 +76,17 @@ public sealed class KeycloakContainerTests(ContainerImages images)
             Assert.True(Platform.Api.Integration.IntegrationActionTokenValidator.ValidAudience(payload.RootElement.GetProperty("aud"),"fixture-crm-gate"));
         }
         finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
-        async Task<JsonDocument> Introspect(string caller,string password)
+        async Task<JsonDocument> Introspect(string caller,string password,string candidate)
         {
             using var request=new HttpRequestMessage(HttpMethod.Post,"realms/crm-local/protocol/openid-connect/token/introspect");
             request.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(caller+":"+password)));
-            request.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=token });
+            request.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=candidate });
             using var response=await issuer.SendAsync(request);
             Assert.Equal(HttpStatusCode.OK,response.StatusCode);
             return JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(),new JsonDocumentOptions { AllowDuplicateProperties=false });
         }
-        using (var unauthorized=await Introspect(clientId,secret)) Assert.False(unauthorized.RootElement.GetProperty("active").GetBoolean());
-        using var result=await Introspect("fixture-crm-gate",gateSecret);
+        using (var unauthorized=await Introspect(clientId,secret,token)) Assert.False(unauthorized.RootElement.GetProperty("active").GetBoolean());
+        using var result=await Introspect("fixture-crm-gate",gateSecret,token);
         Assert.True(result.RootElement.GetProperty("active").GetBoolean());
         Assert.Equal(clientId,result.RootElement.GetProperty("client_id").GetString());
         Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(JsonSerializer.SerializeToUtf8Bytes(result.RootElement),verified));
@@ -95,8 +95,26 @@ public sealed class KeycloakContainerTests(ContainerImages images)
         revoke.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=token,["token_type_hint"]="access_token" });
         using var revokedResponse=await issuer.SendAsync(revoke);
         Assert.Equal(HttpStatusCode.OK,revokedResponse.StatusCode);
-        using var revoked=await Introspect("fixture-crm-gate",gateSecret);
+        using var revoked=await Introspect("fixture-crm-gate",gateSecret,token);
         Assert.False(revoked.RootElement.GetProperty("active").GetBoolean());
+        using var secondResponse=await issuer.PostAsync("realms/crm-local/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=clientId,["client_secret"]=secret
+        }));
+        Assert.Equal(HttpStatusCode.OK,secondResponse.StatusCode);
+        using var secondEnvelope=JsonDocument.Parse(await secondResponse.Content.ReadAsByteArrayAsync());
+        var secondToken=secondEnvelope.RootElement.GetProperty("access_token").GetString()!;
+        using (var beforeDisable=await Introspect("fixture-crm-gate",gateSecret,secondToken)) Assert.True(beforeDisable.RootElement.GetProperty("active").GetBoolean());
+        var internalId=create.Headers.Location!.Segments.Last();
+        using var disable=await admin.PutAsJsonAsync($"admin/realms/crm-local/clients/{internalId}",new { enabled=false });
+        Assert.Equal(HttpStatusCode.NoContent,disable.StatusCode);
+        using var oldToken=await Introspect("fixture-crm-gate",gateSecret,secondToken);
+        Assert.False(oldToken.RootElement.GetProperty("active").GetBoolean());
+        Assert.NotNull(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(secondToken,stack.BaseUrl+"/realms/crm-local","fixture-receiver",
+            [new RsaSecurityKey(rsa) { KeyId=jwt.Kid }],[SecurityAlgorithms.RsaSha256]));
+        using var afterDisable=await issuer.PostAsync("realms/crm-local/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=clientId,["client_secret"]=secret
+        }));
+        Assert.NotEqual(HttpStatusCode.OK,afterDisable.StatusCode);
     }
     [Fact]
     public async Task Nonlocal_hostname_fails_before_startup_without_secret_output()
