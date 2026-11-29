@@ -1,6 +1,11 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Net;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.Logging;
 using Platform.Infrastructure.Integration;
 using Xunit;
 
@@ -8,6 +13,35 @@ namespace Integration;
 
 public sealed class IntegrationReceiverCertificateTests
 {
+    [Fact]
+    public async Task Actual_tls_handshake_requires_a_client_certificate_from_the_trusted_authority()
+    {
+        using var rootKey=RSA.Create(2048); using var otherRootKey=RSA.Create(2048);
+        using var clientKey=RSA.Create(2048); using var untrustedKey=RSA.Create(2048); using var serverKey=RSA.Create(2048);
+        using var root=Authority(rootKey); using var otherRoot=Authority(otherRootKey);
+        using var client=Client(root,clientKey,true); using var untrusted=Client(otherRoot,untrustedKey,true); using var serverCertificate=Client(root,serverKey,false);
+        var builder=WebApplication.CreateBuilder(); builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback,0,endpoint => endpoint.UseHttps(https => {
+            https.ServerCertificate=serverCertificate;
+            https.ClientCertificateMode=ClientCertificateMode.RequireCertificate;
+            https.ClientCertificateValidation=(certificate,_,_) => IntegrationReceiverCertificateVerifier.VerifyChain(certificate,[root],DateTimeOffset.UtcNow) is not null;
+        })));
+        await using var server=builder.Build();
+        server.Run(http => { http.Response.StatusCode=204; return Task.CompletedTask; });
+        await server.StartAsync();
+        var target=server.Urls.Single();
+        HttpClient CreateClient(X509Certificate2? certificate)
+        {
+            var handler=new HttpClientHandler { ServerCertificateCustomValidationCallback=(_,cert,_,_) => cert is not null && cert.GetCertHashString(HashAlgorithmName.SHA256)==serverCertificate.GetCertHashString(HashAlgorithmName.SHA256) };
+            if (certificate is not null) handler.ClientCertificates.Add(certificate);
+            return new HttpClient(handler) { Timeout=TimeSpan.FromSeconds(5) };
+        }
+        using var valid=CreateClient(client); using var invalid=CreateClient(untrusted); using var missing=CreateClient(null);
+        Assert.Equal(HttpStatusCode.NoContent,(await valid.GetAsync(target)).StatusCode);
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => invalid.GetAsync(target));
+        missing.DefaultRequestHeaders.Add("X-Forwarded-Client-Cert","forged");
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => missing.GetAsync(target));
+    }
     private static X509Certificate2 Authority(RSA key)
     {
         var request=new CertificateRequest("CN=fixture-root",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
