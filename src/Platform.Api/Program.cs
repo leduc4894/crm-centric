@@ -92,6 +92,7 @@ app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
 app.MapInstallationEndpoints();
+app.MapIntegrationAuthorizationGate();
 app.Run();
 return 0;
 
