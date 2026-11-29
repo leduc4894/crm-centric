@@ -1055,6 +1055,34 @@ print(r.stdout.strip())
         await Exec(owner,"UPDATE platform.installation_schema_permits SET issued_at=t.n-interval '10 seconds',expires_at=t.n-interval '6 seconds' FROM (SELECT clock_timestamp() AS n) t WHERE tenant_id=$1 AND id=$2",tenant,schemaPermit);
         Assert.Null(await Consume(targetHash,permitNonce));
         Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes("https://schemas.example.net/input.json")), await Exec(owner,"SELECT target_hash FROM platform.installation_schema_permits WHERE tenant_id=$1 AND id=$2",tenant,schemaPermit));
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.bootstrap_sensitive_logging_safe() TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, "RESET ROLE");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        var connected = 0; Guid connectedPermit = default;
+        async Task<Stream> Open(IPAddress address,int port,CancellationToken ct)
+        {
+            Assert.Equal(IPAddress.Parse("8.8.8.8"),address);
+            Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NOT NULL FROM platform.installation_schema_permits WHERE tenant_id=$1 AND id=$2",tenant,connectedPermit));
+            connected++; return new MemoryStream();
+        }
+        await using (var capability = new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),Open))
+        {
+            using var attempt = await capability.IssueAsync(tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),default);
+            connectedPermit=attempt.PermitId;
+            await using var stream = await capability.ConnectAsync(attempt,default);
+            Assert.Equal(1,connected);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => capability.ConnectAsync(attempt,default));
+        }
+        await using (var capability = new SchemaCapabilityClient(connectionString,(_,_) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8"),IPAddress.Loopback }),Open))
+        {
+            using var attempt = await capability.IssueAsync(tenant,work,token,"https://schemas.example.net/input.json",Guid.NewGuid(),default);
+            var denied = await Assert.ThrowsAsync<ManifestFetchException>(() => capability.ConnectAsync(attempt,default));
+            Assert.Equal(FetchFailure.AddressDenied,denied.Reason);
+            Assert.True(attempt.SecretDiscarded);
+            Assert.Equal(1,connected);
+        }
         var permitDowngrade = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128290000_InstallationSchemaPolicyLock"));
         Assert.Contains("forward fix", permitDowngrade.MessageText);
         await Exec(owner, "UPDATE platform.installation_manifest_snapshots SET sidecar_bytes=convert_to('{}','UTF8'),sidecar_hash=encode(sha256(convert_to('{}','UTF8')),'hex') WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
