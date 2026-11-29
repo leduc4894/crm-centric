@@ -1002,6 +1002,13 @@ print(r.stdout.strip())
         Assert.Equal(freshNonce,await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",freshId));
         Assert.Null(await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement+1,"issuer","subject",freshId));
         Assert.Null(await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",expiredId));
+        var issued=await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement,"issuer","subject",generation,CancellationToken.None);
+        Assert.NotNull(issued);
+        Assert.DoesNotContain(issued.Nonce,issued.ToString());
+        var decoded=Base64Url.DecodeFromChars(issued.Nonce);
+        Assert.Equal(SHA256.HashData(decoded),await Exec(admin,"SELECT nonce_hash FROM platform.get_installation_challenge($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,replacement,"issuer","subject",issued.ChallengeId));
+        Assert.True(issued.ExpiresAt>issued.IssuedAt);
+        Assert.Null(await InstallationChallengeIssuer.IssueAsync(admin,tenant,installation,work,replacement+1,"issuer","subject",generation,CancellationToken.None));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
