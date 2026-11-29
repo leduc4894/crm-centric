@@ -37,16 +37,19 @@ catch
     return 1;
 }
 var app=builder.Build();
-ReceiverTokenProfile? tokenProfile;
-ReceiverGateClient? gateClient;
+ReceiverTokenProfile? tokenProfile=null;
+ReceiverGateClient? gateClient=null;
+ReceiverActionStore? actionStore=null;
 try
 {
     tokenProfile=ReceiverTokenProfile.Load(builder.Configuration);
     gateClient=ReceiverGateClient.Load(builder.Configuration,app.Environment);
-    if (gateClient is not null && tokenProfile is null) { gateClient.Dispose(); throw new ArgumentException(); }
+    actionStore=ReceiverActionStore.Load(builder.Configuration,app.Environment,installation);
+    if ((gateClient is not null && tokenProfile is null) || (actionStore is not null && gateClient is null)) throw new ArgumentException();
 }
 catch
 {
+    gateClient?.Dispose(); if (actionStore is not null) await actionStore.DisposeAsync();
     CryptographicOperations.ZeroMemory(key);
     await Console.Error.WriteLineAsync(JsonSerializer.Serialize(new { reasonToken="DEMO_CONFIGURATION_INVALID",correlationId=Guid.NewGuid().ToString("N") }));
     await app.DisposeAsync(); return 1;
@@ -88,15 +91,24 @@ app.MapPost("/api/v1/actions/echo",async (HttpContext context) => {
         }
         var idempotency=context.Request.Headers["Idempotency-Key"];
         if (idempotency.Count!=1 || !bytes.TryGetBuffer(out var data) ||
-            !ReceiverActionInput.TryParse(data.AsMemory(0,(int)bytes.Length),idempotency[0],out var run))
+            !ReceiverActionInput.TryParse(data.AsMemory(0,(int)bytes.Length),idempotency[0],out var run,out var externalId,out var message))
         { await Problem(context,400,"DEMO_ACTION_INVALID"); return; }
         var hash=Convert.ToHexStringLower(SHA256.HashData(data.AsSpan(0,(int)bytes.Length)));
         var decision=await gateClient.CheckAsync(run,hash,token,context.RequestAborted);
-        decision.Evidence?.Close();
         if (decision.Result==ReceiverGateResult.Deny) { await Problem(context,403,"INTEGRATION_AUTH_DENIED"); return; }
-        // An allow is not an effect: contact ownership and an independent,
-        // durable idempotency/effect transaction are not implemented yet.
-        await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE");
+        if (decision.Result!=ReceiverGateResult.Allow || decision.Evidence is null || actionStore is null)
+        { decision.Evidence?.Close(); await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
+        try
+        {
+            var effect=await actionStore.ApplyAsync(run,hash,externalId,message,token,decision.Evidence,tokenProfile,context.RequestAborted);
+            if (!decision.Evidence.IsFreshForCommit || !await tokenProfile.ValidateAsync(token) || !decision.Evidence.IsFreshForCommit)
+            { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
+            if (effect.Outcome==ReceiverEffectOutcome.NotFound) { await Problem(context,404,"DEMO_CONTACT_NOT_FOUND"); return; }
+            if (effect.Outcome==ReceiverEffectOutcome.Conflict) { await Problem(context,409,"ACTION_ID_CONFLICT"); return; }
+            if (effect.Outcome!=ReceiverEffectOutcome.Success) { await Problem(context,503,"DEMO_STORE_UNAVAILABLE"); return; }
+            await context.Response.WriteAsJsonAsync(new { actionRunId=run.ToString("D"),output=new { message=effect.Message } });
+        }
+        finally { decision.Evidence.Close(); }
     }
     finally { CryptographicOperations.ZeroMemory(chunk); if (bytes.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
 });
@@ -142,7 +154,8 @@ app.MapPost("/.well-known/crm-installation-challenge",async (HttpContext context
     finally { CryptographicOperations.ZeroMemory(chunk); if (bytes.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
 });
 app.MapFallback((HttpContext context) => Problem(context,404,"NOT_FOUND"));
-await app.RunAsync();
+try { await app.RunAsync(); }
+finally { if (actionStore is not null) await actionStore.DisposeAsync(); }
 return 0;
 
 static async Task Problem(HttpContext context,int status,string reason)

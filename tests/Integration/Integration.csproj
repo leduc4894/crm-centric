@@ -12,5 +12,6 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/Platform.Api/Platform.Api.csproj" />
     <ProjectReference Include="../../src/Platform.InstallationWorker/Platform.InstallationWorker.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../examples/demo-module/DemoModule.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
