@@ -53,6 +53,20 @@ internal sealed class SafeFetchClient
         return FetchValidatedAsync(uri, policy, SchemaLimit, ct);
     }
 
+    internal Task<FetchResult> FetchSchemaAsync(BootstrapCapabilityAttempt permit, SchemaCapabilityClient capability, CancellationToken ct)
+    {
+        if (permit.Kind != "schema") throw new ManifestFetchException(FetchFailure.InvalidTarget);
+        var uri = new Uri(permit.Destination,new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization=true });
+        var policy = new FetchPolicy(uri);
+        policy.Validate(uri);
+        return FetchValidatedAsync(uri,policy,SchemaLimit,ct,(endpoint,token) =>
+        {
+            if (!string.Equals(endpoint.Host,uri.IdnHost,StringComparison.OrdinalIgnoreCase) || endpoint.Port != uri.Port)
+                throw new ManifestFetchException(FetchFailure.InvalidTarget);
+            return new ValueTask<Stream>(capability.ConnectAsync(permit,token));
+        });
+    }
+
     internal Task<FetchResult> FetchBootstrapAsync(int maxBytes, BootstrapPermitAttempt permit,
         BootstrapPermitConnector connector, NpgsqlConnection connection, CancellationToken ct)
     {
