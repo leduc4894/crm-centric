@@ -565,7 +565,10 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         var workerRole="disable_"+Guid.NewGuid().ToString("N"); var workerPassword=Guid.NewGuid().ToString("N");
         await using var dbAdmin=new NpgsqlConnection(db.AdminConnectionString); await dbAdmin.OpenAsync();
         await using (var createRole=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(workerRole)} LOGIN PASSWORD '{workerPassword}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(workerRole)}",dbAdmin)) await createRole.ExecuteNonQueryAsync();
-        await DatabaseRoleGrants.ApplyInstallationDisableRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        var provision=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-disable-role",workerRole]);
+        Assert.Equal(0,provision.ExitCode);
+        var unsafeProvision=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-disable-role",db.ApplicationRole]);
+        Assert.NotEqual(0,unsafeProvision.ExitCode);
         var workerConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false };
         await using var workerDb=new NpgsqlConnection(workerConnection.ConnectionString); await workerDb.OpenAsync();
         await DatabaseRoleGrants.ValidateInstallationDisableRuntimeSelfAsync(workerDb,workerRole,db.ApplicationRole,default);

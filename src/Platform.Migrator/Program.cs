@@ -47,8 +47,9 @@ if (args.Length == 2 && args[0] == "--receiver-trust")
     }
     finally { if (file is not null) CryptographicOperations.ZeroMemory(file); if (snapshot is not null) CryptographicOperations.ZeroMemory(snapshot); }
 }
-if (args.Length == 2 && args[0] == "--integration-gate-role")
+if (args.Length == 2 && args[0] is "--integration-gate-role" or "--installation-disable-role")
 {
+    var operation=args[0]=="--installation-disable-role" ? "installation_disable" : "integration_gate";
     try
     {
         var gateRole=args[1]; var targetAppRole=Environment.GetEnvironmentVariable("Database__ApplicationRole");
@@ -56,23 +57,25 @@ if (args.Length == 2 && args[0] == "--integration-gate-role")
         var connectionOptions=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
         await using var connection=new NpgsqlConnection(connectionOptions.ConnectionString);
         await connection.OpenAsync();
-        await DatabaseRoleGrants.ApplyIntegrationGateRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
-        ProcessDiagnostic.Write(Console.Out,"crm-migrate","integration_gate_provisioned",correlationId,status:"updated");
+        if (args[0]=="--installation-disable-role")
+            await DatabaseRoleGrants.ApplyInstallationDisableRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
+        else await DatabaseRoleGrants.ApplyIntegrationGateRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate",operation+"_provisioned",correlationId,status:"updated");
         return 0;
     }
     catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_COMMIT_UNKNOWN")
     {
-        ProcessDiagnostic.Write(Console.Error,"crm-migrate","integration_gate_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN");
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN");
         return 1;
     }
     catch (InvalidOperationException error) when (error.Message=="INSTALL_WORKER_ROLE_UNSAFE")
     {
-        ProcessDiagnostic.Write(Console.Error,"crm-migrate","integration_gate_failed",correlationId,reasonToken:"INTEGRATION_GATE_ROLE_UNSAFE");
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0]=="--installation-disable-role" ? "INSTALL_DISABLE_ROLE_UNSAFE" : "INTEGRATION_GATE_ROLE_UNSAFE");
         return 1;
     }
     catch
     {
-        ProcessDiagnostic.Write(Console.Error,"crm-migrate","integration_gate_failed",correlationId,reasonToken:"INTEGRATION_GATE_UNAVAILABLE");
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0]=="--installation-disable-role" ? "INSTALL_DISABLE_UNAVAILABLE" : "INTEGRATION_GATE_UNAVAILABLE");
         return 1;
     }
 }

@@ -13,6 +13,8 @@ public sealed class SmokeTests
     [InlineData("--installation-policy")]
     [InlineData("--receiver-trust")]
     [InlineData("--installation-worker-role")]
+    [InlineData("--integration-gate-role")]
+    [InlineData("--installation-disable-role")]
     public async Task Migrator_entrypoint_accepts_only_supported_installation_commands(string operation)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
