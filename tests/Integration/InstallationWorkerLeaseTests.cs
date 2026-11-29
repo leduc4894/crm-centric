@@ -3139,6 +3139,22 @@ print(r.stdout.strip())
                                     });
                                     Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,0,Guid.NewGuid(),default));
                                     var issuerClientUuid=Guid.NewGuid();
+                                    var bindingDirectory=Path.Combine(Path.GetTempPath(),"crm-issuer-binding-"+Guid.NewGuid().ToString("N"));
+                                    Directory.CreateDirectory(bindingDirectory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+                                    var bindingPath=Path.Combine(bindingDirectory,"binding.json");
+                                    try
+                                    {
+                                        await File.WriteAllTextAsync(bindingPath,JsonSerializer.Serialize(new { tenant,installation,generation,issuer=gateIssuer,clientId=gateClient,audience=origin,adminOrigin="https://issuer.example",realm="fixture",clientUuid=issuerClientUuid }));
+                                        File.SetUnixFileMode(bindingPath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+                                        var registered=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--issuer-binding",bindingPath]);
+                                        Assert.Equal(0,registered.ExitCode);
+                                        var untrusted=await MigratorProcess.RunAsync(db.ApplicationConnectionString,db.ApplicationRole,arguments:["--issuer-binding",bindingPath]);
+                                        Assert.NotEqual(0,untrusted.ExitCode);
+                                        File.SetUnixFileMode(bindingPath,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead);
+                                        var exposed=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--issuer-binding",bindingPath]);
+                                        Assert.NotEqual(0,exposed.ExitCode);
+                                    }
+                                    finally { Directory.Delete(bindingDirectory,true); }
                                     Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
                                     Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
                                     Assert.False(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",Guid.NewGuid(),Guid.NewGuid(),default));

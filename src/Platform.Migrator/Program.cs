@@ -12,6 +12,36 @@ using System.Security.Cryptography;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.Length==2 && args[0]=="--issuer-binding")
+{
+    byte[]? bytes=null;
+    try
+    {
+        var path=args[1];
+        if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(path) || new FileInfo(path).LinkTarget is not null ||
+            (File.GetUnixFileMode(path)&(UnixFileMode.GroupRead|UnixFileMode.GroupWrite|UnixFileMode.GroupExecute|UnixFileMode.OtherRead|UnixFileMode.OtherWrite|UnixFileMode.OtherExecute))!=0 ||
+            (File.GetUnixFileMode(Path.GetDirectoryName(path)!)&(UnixFileMode.GroupWrite|UnixFileMode.OtherWrite))!=0 || new FileInfo(path).Length is <1 or >16384) throw new ArgumentException();
+        bytes=await File.ReadAllBytesAsync(path); if (bytes.Length is <1 or >16384) throw new ArgumentException();
+        using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { MaxDepth=4,AllowDuplicateProperties=false }); var root=document.RootElement;
+        string[] fields=["tenant","installation","generation","issuer","clientId","audience","adminOrigin","realm","clientUuid"];
+        if (root.ValueKind!=JsonValueKind.Object || root.GetPropertyCount()!=fields.Length || root.EnumerateObject().Any(p => !fields.Contains(p.Name,StringComparer.Ordinal))) throw new ArgumentException();
+        string Text(string name) => root.GetProperty(name).ValueKind==JsonValueKind.String ? root.GetProperty(name).GetString() ?? throw new ArgumentException() : throw new ArgumentException();
+        Guid Id(string name)
+        {
+            var value=Text(name); if (!Guid.TryParseExact(value,"D",out var id) || id==Guid.Empty || value!=id.ToString("D")) throw new ArgumentException(); return id;
+        }
+        var options=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        await using var connection=new NpgsqlConnection(options.ConnectionString); await connection.OpenAsync();
+        if (!await InstallationIssuerBinding.RegisterAsync(connection,Id("tenant"),Id("installation"),Id("generation"),Text("issuer"),Text("clientId"),Text("audience"),
+            Text("adminOrigin"),Text("realm"),Id("clientUuid"),Guid.ParseExact(correlationId,"N"),CancellationToken.None)) throw new ArgumentException();
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate","issuer_binding_updated",correlationId,status:"updated"); return 0;
+    }
+    catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_COMMIT_UNKNOWN")
+    { ProcessDiagnostic.Write(Console.Error,"crm-migrate","issuer_binding_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN"); return 1; }
+    catch
+    { ProcessDiagnostic.Write(Console.Error,"crm-migrate","issuer_binding_failed",correlationId,reasonToken:"INSTALL_ISSUER_BINDING_UNAVAILABLE"); return 1; }
+    finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
+}
 if (args.Length == 2 && args[0] == "--receiver-trust")
 {
     byte[]? file=null, snapshot=null;
