@@ -38,7 +38,13 @@ catch
 }
 var app=builder.Build();
 ReceiverTokenProfile? tokenProfile;
-try { tokenProfile=ReceiverTokenProfile.Load(builder.Configuration); }
+ReceiverGateClient? gateClient;
+try
+{
+    tokenProfile=ReceiverTokenProfile.Load(builder.Configuration);
+    gateClient=ReceiverGateClient.Load(builder.Configuration,app.Environment);
+    if (gateClient is not null && tokenProfile is null) { gateClient.Dispose(); throw new ArgumentException(); }
+}
 catch
 {
     CryptographicOperations.ZeroMemory(key);
@@ -46,6 +52,7 @@ catch
     await app.DisposeAsync(); return 1;
 }
 app.Lifetime.ApplicationStopped.Register(() => CryptographicOperations.ZeroMemory(key));
+if (gateClient is not null) app.Lifetime.ApplicationStopped.Register(gateClient.Dispose);
 app.Use(async (context,next) => {
     context.Response.Headers.CacheControl="no-store";
     var localTest=app.Environment.IsEnvironment("Testing") && context.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer);
@@ -60,7 +67,38 @@ app.MapPost("/api/v1/actions/echo",async (HttpContext context) => {
     if (headers.Count!=1 || !AuthenticationHeaderValue.TryParse(headers[0],out var authentication) ||
         !string.Equals(authentication.Scheme,"Bearer",StringComparison.OrdinalIgnoreCase) || authentication.Parameter is not { Length:>0 } token ||
         !await tokenProfile.ValidateAsync(token)) { await Problem(context,401,"AUTHENTICATION_REQUIRED"); return; }
-    await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE");
+    if (gateClient is null) { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
+    var fixture=app.Environment.IsEnvironment("Testing") && context.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer);
+    if (!gateClient.MatchesActionEndpoint(context.Request,fixture)) { await Problem(context,400,"DEMO_ACTION_INVALID"); return; }
+    var contentType=context.Request.Headers.ContentType;
+    if (contentType.Count!=1 || !MediaTypeHeaderValue.TryParse(contentType[0],out var media) ||
+        !string.Equals(media.MediaType,"application/json",StringComparison.OrdinalIgnoreCase) || media.Parameters.Count>1 ||
+        media.Parameters.Any(p => !string.Equals(p.Name,"charset",StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(p.Value?.Trim('"'),"utf-8",StringComparison.OrdinalIgnoreCase)))
+    { await Problem(context,415,"DEMO_CONTENT_TYPE_INVALID"); return; }
+    if (context.Request.ContentLength>262144) { await Problem(context,413,"DEMO_REQUEST_TOO_LARGE"); return; }
+    using var bytes=new MemoryStream(); var chunk=new byte[4096];
+    try
+    {
+        int count;
+        while ((count=await context.Request.Body.ReadAsync(chunk,context.RequestAborted))!=0)
+        {
+            if (bytes.Length+count>262144) { await Problem(context,413,"DEMO_REQUEST_TOO_LARGE"); return; }
+            bytes.Write(chunk,0,count);
+        }
+        var idempotency=context.Request.Headers["Idempotency-Key"];
+        if (idempotency.Count!=1 || !bytes.TryGetBuffer(out var data) ||
+            !ReceiverActionInput.TryParse(data.AsMemory(0,(int)bytes.Length),idempotency[0],out var run))
+        { await Problem(context,400,"DEMO_ACTION_INVALID"); return; }
+        var hash=Convert.ToHexStringLower(SHA256.HashData(data.AsSpan(0,(int)bytes.Length)));
+        var decision=await gateClient.CheckAsync(run,hash,token,context.RequestAborted);
+        decision.Evidence?.Close();
+        if (decision.Result==ReceiverGateResult.Deny) { await Problem(context,403,"INTEGRATION_AUTH_DENIED"); return; }
+        // An allow is not an effect: contact ownership and an independent,
+        // durable idempotency/effect transaction are not implemented yet.
+        await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE");
+    }
+    finally { CryptographicOperations.ZeroMemory(chunk); if (bytes.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
 });
 app.MapPost("/.well-known/crm-installation-challenge",async (HttpContext context) => {
     var contentType=context.Request.Headers.ContentType;
