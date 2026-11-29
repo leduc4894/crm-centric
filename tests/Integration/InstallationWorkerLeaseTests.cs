@@ -925,6 +925,35 @@ print(r.stdout.strip())
         await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
         Assert.Null(await ActivationProof(tenant,"subject"));
         await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.get_installation_activation_approval(uuid,uuid,text,text) TO {PostgresFixture.Quote(workerRole)}");
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            var proof=await InstallationActivationProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default);
+            Assert.NotNull(proof); Assert.Equal(approvalRevision,proof.ApprovalRevision);
+            Assert.Equal(new[] { "demo.events.publish" },proof.GrantedScopes);
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"UPDATE platform.installation_approvals SET approved_origins=ARRAY[]::text[] WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationActivationProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"UPDATE platform.installation_approvals SET approved_origins=$3 WHERE tenant_id=$1 AND installation_id=$2",tenant,installation,new[] { origin });
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",Array.Empty<string>(),networks,Guid.NewGuid(),5L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => InstallationActivationProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },networks,Guid.NewGuid(),6L);
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revokedSnapshot,Guid.NewGuid(),5L);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<PublisherVerificationException>(() => InstallationActivationProofReader.ReadAsync(admin,tx,tenant,installation,"issuer","subject",default));
+            await tx.RollbackAsync();
+        }
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",snapshot,Guid.NewGuid(),6L);
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
