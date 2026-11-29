@@ -59,4 +59,16 @@ public sealed class InstallationWorkerPumpTests
         Assert.Equal(2,cycles); Assert.Empty(log.Messages);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => pump.RunAsync(TimeSpan.Zero,default));
     }
+
+    [Fact]
+    public async Task Known_commit_failure_keeps_its_reason_and_original_correlation_without_exception_details()
+    {
+        var log=new TestLog(); var correlation=Guid.NewGuid();
+        var pump=new InstallationWorkerPump((_,_) => throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,new InvalidOperationException("sensitive detail")),
+            (_,_) => Task.FromResult<Guid?>(null),log);
+        await pump.RunOnceAsync(default);
+        var entry=Assert.Single(log.Messages);
+        Assert.Contains("INSTALL_COMMIT_UNKNOWN",entry); Assert.Contains(correlation.ToString(),entry);
+        Assert.DoesNotContain("sensitive detail",entry);
+    }
 }

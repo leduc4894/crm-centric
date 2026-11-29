@@ -46,6 +46,11 @@ internal sealed class InstallationWorkerPump
     {
         try { return await page(cursor,ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (BootstrapProcessingException error)
+        {
+            BootstrapFailureLogging.Write(logger,error);
+            return cursor;
+        }
         catch (Exception)
         {
             logger.LogWarning("Installation worker failure {Reason} {CorrelationId}","INSTALL_WORKER_SCAN_FAILED",Guid.NewGuid());
