@@ -2792,6 +2792,7 @@ print(r.stdout.strip())
     [InlineData("provision")]
     [InlineData("write-missing")]
     [InlineData("write-recover")]
+    [InlineData("write-revoked")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2910,9 +2911,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "write-missing" or "write-recover" or "write-revoked")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -2939,19 +2940,29 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "write-missing" or "write-recover")
+                    if (scenario is "provision" or "write-missing" or "write-recover" or "write-revoked")
                     {
-                        if (scenario is "write-missing" or "write-recover") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
+                        if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
                         using var provider=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
                         var binding=new VaultSecretBinding(operation,generation,"challenge",fingerprint);
                         byte[]? priorKey=null;
-                        if (scenario=="write-recover")
+                        if (scenario is "write-recover" or "write-revoked")
                         {
                             priorKey=RandomNumberGenerator.GetBytes(32);
                             await provider.CreateAsync(binding,priorKey,default);
                         }
+                        if (scenario=="write-revoked")
+                            await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
                         var outcome=await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default);
+                        if (scenario=="write-revoked")
+                        {
+                            Assert.Equal(CredentialProvisionResult.GuardRejected,outcome.Result);
+                            Assert.Equal("writing",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                            Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                            CryptographicOperations.ZeroMemory(priorKey!);
+                            return;
+                        }
                         Assert.Equal(scenario!="write-missing" ? CredentialProvisionResult.Stored : CredentialProvisionResult.RemediationRequired,outcome.Result);
                         Assert.NotEqual(Guid.Empty,outcome.CorrelationId);
                         Assert.Equal(scenario!="write-missing" ? "stored" : "writing",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
