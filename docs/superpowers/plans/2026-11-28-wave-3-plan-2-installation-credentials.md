@@ -84,6 +84,14 @@
 - [ ] Chạy `dotnet test tests/Integration/Integration.csproj --filter 'FullyQualifiedName~InstallationEndpointsTests|FullyQualifiedName~InstallationConcurrencyTests'` RED; implement auth/endpoint, typed Problem reason/correlation, ETag và audit cùng transaction, không tiết lộ secrets. Giữ state không active cho đến khi Task 4 chứng minh challenge.
 - [ ] Chạy lại focused tests PASS, kể cả race và audit rollback; commit API/tests. Không claim full install hoạt động trước Task 4.
 
+## Task 3a: Receiver authorization và điều kiện phục hồi
+
+**Thứ tự:** làm sau các phần lưu trữ và approval độc lập, trước guarded activation Task 4; lifecycle Task 5 có thể làm song song khi không phụ thuộc activation. Đây là các điều kiện từ contract hiện hành, không thay đổi tiêu chuẩn bảo mật.
+
+- [ ] Hoàn thiện authorization gate runtime: authenticated mTLS peer, issuer profile và introspection hiện hành, mapping revision, signed action/scopes, tenant/generation/approval/trust và replay reservation cùng giao dịch trước allow; expiry và lỗi phải fail closed theo contract.
+- [ ] Chuẩn bị receiver độc lập và cấu hình issuer phù hợp; kiểm thử receiver chỉ thực hiện đúng request đã được gate cho phép, bắt buộc kiểm tra lại trước effect và từ chối khi gate hoặc nguồn thu hồi không khả dụng. Không coi fixture là bằng chứng deployment.
+- [ ] Thiết kế và xác minh mốc chống rollback và nguồn thời gian độc lập khỏi bản database được restore; kiểm thử outage, restore và trạng thái không chắc chắn trước khi cho phép gate hoạt động.
+
 ## Task 4: Secret provider, challenge và activation
 
 **Files:** `IIntegrationSecretStore.cs`, `CredentialBindings.cs`, `InstallationChallengeClient.cs`, `InstallationCredentialsTests.cs`, isolated provider/module test fixtures và configuration theo contract Task 1.
