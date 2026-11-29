@@ -9,8 +9,10 @@ namespace Integration;
 
 public sealed class SmokeTests
 {
-    [Fact]
-    public async Task Migrator_entrypoint_accepts_only_the_installation_policy_command()
+    [Theory]
+    [InlineData("--installation-policy")]
+    [InlineData("--installation-worker-role")]
+    public async Task Migrator_entrypoint_accepts_only_supported_installation_commands(string operation)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var root=new DirectoryInfo(AppContext.BaseDirectory);
@@ -27,13 +29,13 @@ public sealed class SmokeTests
             File.SetUnixFileMode(dotnet,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
             var start=new ProcessStartInfo("bash") { WorkingDirectory=root.FullName,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true };
             start.ArgumentList.Add("infra/compose/entrypoints/platform.sh"); start.ArgumentList.Add("migrator");
-            start.ArgumentList.Add("--installation-policy"); start.ArgumentList.Add(policy);
+            start.ArgumentList.Add(operation); start.ArgumentList.Add(operation=="--installation-policy" ? policy : "worker_fixture");
             start.Environment["PATH"]=directory+":"+Environment.GetEnvironmentVariable("PATH");
             start.Environment["PLATFORM_CONNECTION_FILE"]=secret; start.Environment.Remove("ConnectionStrings__Platform");
             start.Environment.Remove("LocalBootstrap__AdminConnectionString");
             using var process=Process.Start(start)!; var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync(); var output=await stdout; var error=await stderr;
-            Assert.Equal(0,process.ExitCode); Assert.Contains("--installation-policy",output); Assert.Contains(policy,output);
+            Assert.Equal(0,process.ExitCode); Assert.Contains(operation,output);
             Assert.DoesNotContain("fixture-secret",output+error);
         }
         finally { Directory.Delete(directory,true); }

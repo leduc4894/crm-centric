@@ -11,6 +11,35 @@ using System.Text.Json;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.Length == 2 && args[0] == "--installation-worker-role")
+{
+    try
+    {
+        var workerRole=args[1]; var targetAppRole=Environment.GetEnvironmentVariable("Database__ApplicationRole");
+        if (workerRole.Length is <1 or >63 || workerRole.Contains('\0') || string.IsNullOrWhiteSpace(targetAppRole)) throw new ArgumentException();
+        var connectionOptions=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        await using var connection=new NpgsqlConnection(connectionOptions.ConnectionString);
+        await connection.OpenAsync();
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(connection,workerRole,targetAppRole,CancellationToken.None);
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate","installation_worker_provisioned",correlationId,status:"updated");
+        return 0;
+    }
+    catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_COMMIT_UNKNOWN")
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_worker_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN");
+        return 1;
+    }
+    catch (InvalidOperationException error) when (error.Message=="INSTALL_WORKER_ROLE_UNSAFE")
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_worker_failed",correlationId,reasonToken:"INSTALL_WORKER_ROLE_UNSAFE");
+        return 1;
+    }
+    catch
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_worker_failed",correlationId,reasonToken:"INSTALL_WORKER_UNAVAILABLE");
+        return 1;
+    }
+}
 if (args.Length == 2 && args[0] == "--installation-policy")
 {
     try

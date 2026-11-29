@@ -37,7 +37,8 @@ fi
 # Only the migrator's exact policy operation may receive arguments; arbitrary
 # .NET configuration overrides must not replace the mounted connection file.
 if [[ $# -ne 0 ]]; then
-    [[ "$service" == crm-migrate && $# -eq 2 && "$1" == --installation-policy && "$2" == /* ]] || fail
+    [[ "$service" == crm-migrate && $# -eq 2 ]] || fail
+    [[ "$1" == --installation-policy && "$2" == /* || "$1" == --installation-worker-role && -n "$2" ]] || fail
 fi
 [[ -z ${LocalBootstrap__AdminConnectionString:-} ]] || fail
 read_secret "${PLATFORM_CONNECTION_FILE:-/run/secrets/platform_connection}"

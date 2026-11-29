@@ -2620,6 +2620,46 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Migrator_process_provisions_the_dedicated_worker_role()
+    {
+        var password=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString).Password!;
+        var result=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,
+            arguments:["--installation-worker-role",workerRole]);
+        Assert.Equal(0,result.ExitCode);
+        Assert.DoesNotContain(password,result.StandardOutput+result.StandardError);
+        var workerConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString)
+            { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await using var worker=new NpgsqlConnection(workerConnection);
+        await worker.OpenAsync();
+        await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker,workerRole,db.ApplicationRole,default);
+        var wrongOwner=await MigratorProcess.RunAsync(db.AdminConnectionString,db.ApplicationRole,
+            arguments:["--installation-worker-role",workerRole]);
+        Assert.NotEqual(0,wrongOwner.ExitCode);
+        var appRole=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,
+            arguments:["--installation-worker-role",db.ApplicationRole]);
+        Assert.NotEqual(0,appRole.ExitCode);
+        using var process=StartWorkerProcess(workerConnection,db.ApplicationRole);
+        var stdout=process.StandardOutput.ReadToEndAsync(); var stderr=process.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            object? state=null;
+            while (!process.HasExited && !timeout.IsCancellationRequested)
+            {
+                state=await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
+                if (Equals(state,"leased")) break;
+                await Task.Delay(50,timeout.Token);
+            }
+            Assert.Equal("leased",state);
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(); }
+            Assert.DoesNotContain(workerPassword,await stdout); Assert.DoesNotContain(workerPassword,await stderr);
+        }
+    }
+
+    [Fact]
     public async Task Operator_process_publishes_policy_using_the_migration_owner()
     {
         var path=Path.Combine(Path.GetTempPath(),"crm-policy-"+Guid.NewGuid().ToString("N")+".json");
