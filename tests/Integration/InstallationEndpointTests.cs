@@ -464,6 +464,9 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedReactivation.SqlState);
         var blockedProvisioning=await Assert.ThrowsAsync<PostgresException>(() => Execute("UPDATE platform.installations SET phase='activating' WHERE tenant_id=$1 AND id=$2",tenant,id));
         Assert.Equal(PostgresErrorCodes.CheckViolation,blockedProvisioning.SqlState);
+        await Execute("UPDATE platform.installation_disable_intents SET state='completed' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
+        await Execute("UPDATE platform.installations SET revision=revision+1 WHERE tenant_id=$1 AND id=$2",tenant,id);
+        Assert.Equal("stale",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         await Execute("UPDATE platform.installations SET phase='pending_approval',revision=3,active_generation_id=NULL,last_health_at=NULL WHERE id=$1",id);
         await Execute("DELETE FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
         using var empty=await Get(id,tenant);
