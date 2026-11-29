@@ -171,7 +171,7 @@ internal sealed class ReceiverGateClient : IDisposable
         try { int read; while (count<buffer.Length && (read=input.Read(buffer,count,buffer.Length-count))!=0) count+=read; if (count==0 || count>limit) throw new ArgumentException(); return buffer.AsSpan(0,count).ToArray(); }
         finally { CryptographicOperations.ZeroMemory(buffer); }
     }
-    private static System.Net.IPNetwork[] ParsePrivateNetworks(string? text)
+    internal static System.Net.IPNetwork[] ParsePrivateNetworks(string? text)
     {
         System.Net.IPNetwork[] roots=[System.Net.IPNetwork.Parse("10.0.0.0/8"),System.Net.IPNetwork.Parse("172.16.0.0/12"),System.Net.IPNetwork.Parse("192.168.0.0/16"),System.Net.IPNetwork.Parse("fc00::/7")];
         if (string.IsNullOrWhiteSpace(text)) return [];
@@ -180,7 +180,7 @@ internal sealed class ReceiverGateClient : IDisposable
         if (networks.Any(network => !roots.Any(root => network.PrefixLength>=root.PrefixLength && root.Contains(network.BaseAddress)))) throw new ArgumentException();
         return networks;
     }
-    private static bool Allowed(IPAddress address,System.Net.IPNetwork[] privateRanges,IPAddress? fixtureLoopback)
+    internal static bool Allowed(IPAddress address,System.Net.IPNetwork[] privateRanges,IPAddress? fixtureLoopback)
     {
         if (address.IsIPv4MappedToIPv6) address=address.MapToIPv4();
         if (fixtureLoopback is not null && address.Equals(fixtureLoopback)) return true;

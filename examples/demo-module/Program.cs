@@ -42,20 +42,21 @@ ReceiverGateClient? gateClient=null;
 ReceiverActionStore? actionStore=null;
 try
 {
-    tokenProfile=ReceiverTokenProfile.Load(builder.Configuration);
+    tokenProfile=ReceiverTokenProfile.Load(builder.Configuration,app.Environment);
     gateClient=ReceiverGateClient.Load(builder.Configuration,app.Environment);
     actionStore=ReceiverActionStore.Load(builder.Configuration,app.Environment,installation);
     if ((gateClient is not null && tokenProfile is null) || (actionStore is not null && gateClient is null)) throw new ArgumentException();
 }
 catch
 {
-    gateClient?.Dispose(); if (actionStore is not null) await actionStore.DisposeAsync();
+    tokenProfile?.Dispose(); gateClient?.Dispose(); if (actionStore is not null) await actionStore.DisposeAsync();
     CryptographicOperations.ZeroMemory(key);
     await Console.Error.WriteLineAsync(JsonSerializer.Serialize(new { reasonToken="DEMO_CONFIGURATION_INVALID",correlationId=Guid.NewGuid().ToString("N") }));
     await app.DisposeAsync(); return 1;
 }
 app.Lifetime.ApplicationStopped.Register(() => CryptographicOperations.ZeroMemory(key));
 if (gateClient is not null) app.Lifetime.ApplicationStopped.Register(gateClient.Dispose);
+if (tokenProfile is not null) app.Lifetime.ApplicationStopped.Register(tokenProfile.Dispose);
 app.Use(async (context,next) => {
     context.Response.Headers.CacheControl="no-store";
     var localTest=app.Environment.IsEnvironment("Testing") && context.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer);
@@ -68,8 +69,10 @@ app.MapPost("/api/v1/actions/echo",async (HttpContext context) => {
     if (tokenProfile is null) { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
     var headers=context.Request.Headers.Authorization;
     if (headers.Count!=1 || !AuthenticationHeaderValue.TryParse(headers[0],out var authentication) ||
-        !string.Equals(authentication.Scheme,"Bearer",StringComparison.OrdinalIgnoreCase) || authentication.Parameter is not { Length:>0 } token ||
-        !await tokenProfile.ValidateAsync(token)) { await Problem(context,401,"AUTHENTICATION_REQUIRED"); return; }
+        !string.Equals(authentication.Scheme,"Bearer",StringComparison.OrdinalIgnoreCase) || authentication.Parameter is not { Length:>0 } token)
+    { await Problem(context,401,"AUTHENTICATION_REQUIRED"); return; }
+    var tokenEvidence=await tokenProfile.ValidateAsync(token,context.RequestAborted);
+    if (tokenEvidence is null) { await Problem(context,401,"AUTHENTICATION_REQUIRED"); return; }
     if (gateClient is null) { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
     var fixture=app.Environment.IsEnvironment("Testing") && context.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer);
     if (!gateClient.MatchesActionEndpoint(context.Request,fixture)) { await Problem(context,400,"DEMO_ACTION_INVALID"); return; }
@@ -100,8 +103,8 @@ app.MapPost("/api/v1/actions/echo",async (HttpContext context) => {
         { decision.Evidence?.Close(); await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
         try
         {
-            var effect=await actionStore.ApplyAsync(run,hash,externalId,message,token,decision.Evidence,tokenProfile,context.RequestAborted);
-            if (!decision.Evidence.IsFreshForCommit || !await tokenProfile.ValidateAsync(token) || !decision.Evidence.IsFreshForCommit)
+            var effect=await actionStore.ApplyAsync(run,hash,externalId,message,tokenEvidence,decision.Evidence,context.RequestAborted);
+            if (!decision.Evidence.IsFreshForCommit || !tokenEvidence.IsFresh || !decision.Evidence.IsFreshForCommit)
             { await Problem(context,503,"INTEGRATION_AUTH_UNAVAILABLE"); return; }
             if (effect.Outcome==ReceiverEffectOutcome.NotFound) { await Problem(context,404,"DEMO_CONTACT_NOT_FOUND"); return; }
             if (effect.Outcome==ReceiverEffectOutcome.Conflict) { await Problem(context,409,"ACTION_ID_CONFLICT"); return; }

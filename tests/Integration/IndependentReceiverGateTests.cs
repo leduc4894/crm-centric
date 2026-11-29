@@ -22,9 +22,10 @@ namespace Integration;
 public sealed class IndependentReceiverGateTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Receiver_uses_mtls_gate_bound_to_exact_action_and_durable_effect_store(bool withStore)
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public async Task Receiver_uses_mtls_gate_bound_to_exact_action_and_durable_effect_store(bool withStore,bool liveKeys)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var root=new DirectoryInfo(AppContext.BaseDirectory);
@@ -80,11 +81,18 @@ public sealed class IndependentReceiverGateTests
         var decision="allow"; Guid expectedRun=Guid.Empty; string expectedHash="",expectedToken="";
         var gateBuilder=WebApplication.CreateBuilder(); gateBuilder.Logging.ClearProviders();
         gateBuilder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback,0,endpoint => endpoint.UseHttps(https => {
-            https.ServerCertificate=serverCertificate; https.ClientCertificateMode=ClientCertificateMode.RequireCertificate;
+            https.ServerCertificate=serverCertificate; https.ClientCertificateMode=ClientCertificateMode.AllowCertificate;
             https.ClientCertificateValidation=(certificate,_,_) => certificate.GetCertHashString(HashAlgorithmName.SHA256)==clientCertificate.GetCertHashString(HashAlgorithmName.SHA256);
         })));
         await using var gate=gateBuilder.Build();
         gate.Run(async context => {
+            if (context.Request.Path=="/jwks")
+            {
+                var publicKey=issuerRsa.ExportParameters(false);
+                await context.Response.WriteAsJsonAsync(new { keys=new[] { new { kty="RSA",kid="issuer-key",alg="RS256",use="sig",n=Base64UrlEncoder.Encode(publicKey.Modulus),e=Base64UrlEncoder.Encode(publicKey.Exponent) } } });
+                return;
+            }
+            if (context.Connection.ClientCertificate is null) { context.Response.StatusCode=401; return; }
             Interlocked.Increment(ref gateCalls);
             lock (connections) connections.Add(context.Connection.Id);
             using var document=await JsonDocument.ParseAsync(context.Request.Body,new JsonDocumentOptions { AllowDuplicateProperties=false });
@@ -119,7 +127,15 @@ public sealed class IndependentReceiverGateTests
         start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
         start.Environment["DemoModule__ManifestHash"]=new string('a',64); start.Environment["DemoModule__ChallengeKeyFile"]=secretPath;
         start.Environment["DemoModule__Auth__Issuer"]=issuer; start.Environment["DemoModule__Auth__Audience"]=audience; start.Environment["DemoModule__Auth__ClientId"]=clientId;
-        start.Environment["DemoModule__Auth__KeyId"]=keyId; start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath; start.Environment["DemoModule__Auth__KeyValidUntil"]=DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeSeconds().ToString();
+        if (liveKeys)
+        {
+            start.Environment["DemoModule__Auth__JwksUrl"]=$"https://127.0.0.1:{gatePort}/jwks";
+            start.Environment["DemoModule__Auth__TestJwksRootFile"]=serverRoot;
+        }
+        else
+        {
+            start.Environment["DemoModule__Auth__KeyId"]=keyId; start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath; start.Environment["DemoModule__Auth__KeyValidUntil"]=DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeSeconds().ToString();
+        }
         start.Environment["DemoModule__Gate__Url"]=$"https://127.0.0.1:{gatePort}/api/v1/integrations/authorization-checks";
         start.Environment["DemoModule__Gate__ActionEndpoint"]="https://receiver.example/api/v1/actions/echo";
         start.Environment["DemoModule__Gate__ClientCertificateFile"]=pfxPath; start.Environment["DemoModule__Gate__ClientCertificatePasswordFile"]=passwordPath;

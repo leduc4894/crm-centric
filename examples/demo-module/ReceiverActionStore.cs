@@ -43,8 +43,8 @@ internal sealed class ReceiverActionStore : IAsyncDisposable
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    internal async Task<ReceiverEffectResult> ApplyAsync(Guid run,string hash,string externalId,string message,string token,
-        ReceiverGateEvidence evidence,ReceiverTokenProfile profile,CancellationToken ct)
+    internal async Task<ReceiverEffectResult> ApplyAsync(Guid run,string hash,string externalId,string message,ReceiverTokenEvidence token,
+        ReceiverGateEvidence evidence,CancellationToken ct)
     {
         try
         {
@@ -78,14 +78,14 @@ internal sealed class ReceiverActionStore : IAsyncDisposable
                 if (!await reader.ReadAsync(ct)) return new(ReceiverEffectOutcome.Unavailable,null);
                 outcome=reader.IsDBNull(0) ? null : reader.GetString(0); result=reader.IsDBNull(1) ? null : reader.GetString(1);
             }
-            if (!evidence.IsFreshForCommit || !await profile.ValidateAsync(token) || !evidence.IsFreshForCommit)
+            if (!evidence.IsFreshForCommit || !token.IsFresh || !evidence.IsFreshForCommit)
                 return new(ReceiverEffectOutcome.Unavailable,null);
             if (outcome=="not_found") return new(ReceiverEffectOutcome.NotFound,null);
             if (outcome=="conflict") return new(ReceiverEffectOutcome.Conflict,null);
             if (outcome is not ("created" or "replayed") || result is null) return new(ReceiverEffectOutcome.Unavailable,null);
             try { await transaction.CommitAsync(ct); }
             catch (Exception error) when (error is NpgsqlException or IOException or TimeoutException or OperationCanceledException) { return new(ReceiverEffectOutcome.Unavailable,null); }
-            if (!evidence.IsFreshForCommit || !await profile.ValidateAsync(token) || !evidence.IsFreshForCommit) return new(ReceiverEffectOutcome.Unavailable,null);
+            if (!evidence.IsFreshForCommit || !token.IsFresh || !evidence.IsFreshForCommit) return new(ReceiverEffectOutcome.Unavailable,null);
             return new(ReceiverEffectOutcome.Success,result);
         }
         catch (Exception error) when (error is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
