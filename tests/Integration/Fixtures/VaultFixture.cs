@@ -1,0 +1,55 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+
+namespace Integration.Fixtures;
+
+// Local, non-dev Vault; initialization credentials never enter container logs.
+internal sealed class VaultFixture : IAsyncDisposable
+{
+    private IContainer? container;
+    private HttpClient? admin;
+    internal Uri Endpoint { get; private set; }=null!;
+    internal string Token { get; private set; }="";
+    internal async Task StartAsync()
+    {
+        const string image="hashicorp/vault@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6";
+        var config=Encoding.UTF8.GetBytes("storage \"inmem\" {}\nlistener \"tcp\" {\n address = \"0.0.0.0:8200\"\n tls_disable = true\n}\ndisable_mlock = true\n");
+        var builder=new ContainerBuilder(image).WithPortBinding(8200,true).WithResourceMapping(config,"/vault/config/test.hcl")
+            .WithCommand("server").WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(8200));
+        if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner) builder=builder.WithLabel("io.crm-centric.ci-owner",owner);
+        container=builder.Build(); await container.StartAsync();
+        Endpoint=new Uri($"http://127.0.0.1:{container.GetMappedPublicPort(8200)}/");
+        admin=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=Endpoint };
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (true)
+        {
+            try { using var health=await admin.GetAsync("v1/sys/health",timeout.Token); break; }
+            catch (HttpRequestException) when (!timeout.IsCancellationRequested) { await Task.Delay(100,timeout.Token); }
+        }
+        using var initialize=await admin.PostAsJsonAsync("v1/sys/init",new { secret_shares=1,secret_threshold=1 });
+        if (initialize.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_INIT_FAILED");
+        using var initialized=JsonDocument.Parse(await initialize.Content.ReadAsByteArrayAsync());
+        var unseal=initialized.RootElement.GetProperty("keys_base64")[0].GetString()!;
+        Token=initialized.RootElement.GetProperty("root_token").GetString()!;
+        using var unlocked=await admin.PostAsJsonAsync("v1/sys/unseal",new { key=unseal });
+        if (unlocked.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_UNSEAL_FAILED");
+        admin.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",Token);
+        using var mount=await admin.PostAsJsonAsync("v1/sys/mounts/fixture",new { type="kv",options=new { version="2" } });
+        if (mount.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_MOUNT_FAILED");
+    }
+    internal async Task<HttpStatusCode> SoftDeleteAsync(Guid operation,Guid generation)
+    {
+        using var response=await admin!.PostAsJsonAsync($"v1/fixture/delete/{operation:N}/{generation:N}/challenge",new { versions=new[] { 1 } });
+        return response.StatusCode;
+    }
+    public async ValueTask DisposeAsync()
+    {
+        admin?.Dispose(); Token="";
+        if (container is not null) await container.DisposeAsync();
+    }
+    public override string ToString() => nameof(VaultFixture);
+}

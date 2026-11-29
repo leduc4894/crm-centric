@@ -1903,6 +1903,16 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Credential_intent_read_upgrade_accepts_existing_prior_migration()
+    {
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261128480000_InstallationCredentialIntents");
+        await DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default);
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true);
+    }
+
+    [Fact]
     public async Task Approval_intent_is_tenant_scoped_and_cannot_forge_success()
     {
         await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
@@ -2778,6 +2788,7 @@ print(r.stdout.strip())
     [InlineData("trust-revoked")]
     [InlineData("membership-revoked")]
     [InlineData("concurrent")]
+    [InlineData("begin-unknown")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
@@ -2896,18 +2907,58 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario=="valid")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
-                    var operation=Guid.NewGuid(); var generation=Guid.NewGuid(); var fingerprint=new string('a',64); var correlation=Guid.NewGuid();
+                    var correlation=Guid.NewGuid();
+                    var prepared=await InstallationCredentialIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject",correlation,default);
+                    Assert.NotNull(prepared);
+                    var again=await InstallationCredentialIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),default);
+                    Assert.Equal(prepared,again);
+                    var operation=prepared!.OperationId; var generation=prepared.GenerationId; var fingerprint=prepared.Fingerprint;
+                    var options=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                    await using (var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port))
+                    {
+                        options.Host="127.0.0.1"; options.Port=proxy.Port;
+                        await using var uncertain=new NpgsqlConnection(options.ConnectionString); await uncertain.OpenAsync();
+                        var uncertainCorrelation=Guid.NewGuid(); proxy.DropNextCommitAcknowledgement();
+                        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialIntentStore.PrepareAsync(uncertain,tenant,installation,work,activationToken,"issuer","subject",uncertainCorrelation,default));
+                        Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.Equal(uncertainCorrelation,error.CorrelationId); Assert.True(proxy.DroppedCommit);
+                    }
+                    Assert.Equal(prepared,await InstallationCredentialIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),default));
                     async Task<object?> CreateIntent() => await Exec(owner,"SELECT platform.create_installation_credential_intent($1,$2,$3,$4,'issuer','subject',$5,$6,$7,$8)",tenant,installation,work,activationToken,operation,generation,fingerprint,correlation);
                     Assert.Equal(true,await CreateIntent());
                     Assert.Equal(true,await CreateIntent());
-                    Assert.Equal(true,await Exec(owner,"SELECT platform.begin_installation_credential_write($1,$2,$3)",tenant,operation,activationToken));
-                    Assert.Equal(false,await Exec(owner,"SELECT platform.begin_installation_credential_write($1,$2,$3)",tenant,operation,activationToken));
+                    Assert.Equal(operation,await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
+                    Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken+1));
+                    Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
+                    var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
+                    Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
+                    if (scenario=="begin-unknown")
+                    {
+                        var settings=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                        await using var proxy=await PostgresCommitDropProxy.StartAsync(settings.Host,settings.Port);
+                        settings.Host="127.0.0.1"; settings.Port=proxy.Port;
+                        await using var uncertain=new NpgsqlConnection(settings.ConnectionString); await uncertain.OpenAsync();
+                        proxy.DropNextCommitAcknowledgement();
+                        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialIntentStore.BeginWriteAsync(uncertain,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
+                        Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.True(proxy.DroppedCommit);
+                    }
+                    else
+                    {
+                        await using var first=new NpgsqlConnection(db.MigrationConnectionString);
+                        await using var second=new NpgsqlConnection(db.MigrationConnectionString);
+                        await first.OpenAsync(); await second.OpenAsync();
+                        var begins=await Task.WhenAll(
+                            InstallationCredentialIntentStore.BeginWriteAsync(first,tenant,installation,work,activationToken,"issuer","subject",prepared,default),
+                            InstallationCredentialIntentStore.BeginWriteAsync(second,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
+                        Assert.Single(begins.Where(begin => begin));
+                    }
+                    Assert.False(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                     Assert.Equal("writing",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                    if (scenario=="begin-unknown") return;
                     Assert.Equal(false,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken+1,1L));
                     await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
                     Assert.Equal(false,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,$4)",tenant,operation,activationToken,1L));

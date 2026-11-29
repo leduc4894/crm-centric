@@ -1,11 +1,8 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using DotNet.Testcontainers.Builders;
+using Integration.Fixtures;
 using Platform.Infrastructure.Integration;
 using Xunit;
 
@@ -59,29 +56,8 @@ public sealed class VaultKv2SecretStoreTests
     [Fact]
     public async Task Real_vault_create_only_exact_version_and_soft_delete_fail_closed()
     {
-        const string image="hashicorp/vault@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6";
-        var config=Encoding.UTF8.GetBytes("storage \"inmem\" {}\nlistener \"tcp\" {\n address = \"0.0.0.0:8200\"\n tls_disable = true\n}\ndisable_mlock = true\n");
-        var builder=new ContainerBuilder(image).WithPortBinding(8200,true).WithResourceMapping(config,"/vault/config/test.hcl")
-            .WithCommand("server").WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(8200));
-        if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner) builder=builder.WithLabel("io.crm-centric.ci-owner",owner);
-        await using var container=builder.Build(); await container.StartAsync();
-        var endpoint=new Uri($"http://127.0.0.1:{container.GetMappedPublicPort(8200)}/");
-        using var admin=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=endpoint };
-        using var readyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        while (true)
-        {
-            try { using var health=await admin.GetAsync("v1/sys/health",readyTimeout.Token); break; }
-            catch (HttpRequestException) when (!readyTimeout.IsCancellationRequested) { await Task.Delay(100,readyTimeout.Token); }
-        }
-        using var initialize=await admin.PostAsJsonAsync("v1/sys/init",new { secret_shares=1,secret_threshold=1 });
-        Assert.Equal(HttpStatusCode.OK,initialize.StatusCode);
-        using var initialized=JsonDocument.Parse(await initialize.Content.ReadAsByteArrayAsync());
-        var unseal=initialized.RootElement.GetProperty("keys_base64")[0].GetString()!;
-        var token=initialized.RootElement.GetProperty("root_token").GetString()!;
-        using var unlocked=await admin.PostAsJsonAsync("v1/sys/unseal",new { key=unseal }); Assert.Equal(HttpStatusCode.OK,unlocked.StatusCode);
-        admin.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token);
-        using var mount=await admin.PostAsJsonAsync("v1/sys/mounts/fixture",new { type="kv",options=new { version="2" } });
-        Assert.Equal(HttpStatusCode.NoContent,mount.StatusCode);
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        var endpoint=vault.Endpoint; var token=vault.Token;
         var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"challenge",new string('a',64));
         var key=RandomNumberGenerator.GetBytes(32);
         try
@@ -104,8 +80,7 @@ public sealed class VaultKv2SecretStoreTests
                 Assert.True(CryptographicOperations.FixedTimeEquals(key,recovered.Bytes.Span));
                 Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(uncertainBinding,key,default));
             }
-            using var deletion=await admin.PostAsJsonAsync($"v1/fixture/delete/{binding.OperationId:N}/{binding.GenerationId:N}/challenge",new { versions=new[] { 1 } });
-            Assert.Equal(HttpStatusCode.NoContent,deletion.StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent,await vault.SoftDeleteAsync(binding.OperationId,binding.GenerationId));
             Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(binding,key,default));
             await Assert.ThrowsAsync<VaultSecretException>(() => store.ReadExactAsync(binding,1,default));
         }

@@ -189,6 +189,12 @@ public static class DatabaseRoleGrants
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
                    ('create_installation_credential_intent','begin_installation_credential_write','finish_installation_credential_write')))
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)') IS NULL) OR
+              (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)')
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='get_installation_credential_intent')
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.request_installation_approval(uuid,text,text,bigint,text,text[],text[],text[],uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_approval_requests') AND c.relrowsecurity AND c.relforcerowsecurity)
                AND (SELECT count(*)=4 AND bool_and(p.oid IN (
