@@ -2547,6 +2547,15 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Runtime_provisioning_requires_the_schema_owner_session()
+    {
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        var error=await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DatabaseRoleGrants.ApplyInstallationRuntimeAsync(admin,workerRole,db.ApplicationRole,default));
+        Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",error.Message);
+    }
+
+    [Fact]
     public async Task Runtime_role_provisioning_is_exact_idempotent_and_separate_from_application()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner,workerRole,db.ApplicationRole,default);
