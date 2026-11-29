@@ -2431,6 +2431,21 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Worker_self_readiness_requires_its_own_login_and_rejects_privilege_drift()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        await DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(worker, workerRole, db.ApplicationRole, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(worker, db.ApplicationRole, db.ApplicationRole, default));
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(admin, workerRole, db.ApplicationRole, default));
+        await Exec(admin, "RESET ROLE");
+        await Exec(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(worker, workerRole, db.ApplicationRole, default));
+    }
+
+    [Fact]
     public async Task Worker_provisioning_grants_only_lease_functions_and_readiness_rejects_drift()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);

@@ -7,22 +7,26 @@ public static class DatabaseRoleGrants
     public static async Task ApplyInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, false, false, cancellationToken);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
         await using var command = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid), platform.heartbeat_installation_work(uuid,uuid,bigint), platform.fail_installation_work(uuid,uuid,bigint,text), platform.expire_installation_work(uuid), platform.list_installation_work_tenants(uuid,integer) TO {role}", connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection, transaction, workerRole, applicationRole, true, false, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
     public static Task ValidateInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
-        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, cancellationToken);
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, false, cancellationToken);
 
-    private static async Task ValidateInstallationWorkerCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string workerRole, string applicationRole, bool requireGrants, CancellationToken cancellationToken)
+    public static Task ValidateInstallationWorkerSelfAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken) =>
+        ValidateInstallationWorkerCoreAsync(connection, null, workerRole, applicationRole, true, true, cancellationToken);
+
+    private static async Task ValidateInstallationWorkerCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string workerRole, string applicationRole, bool requireGrants, bool self, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS (
-              SELECT FROM pg_roles r WHERE r.rolname=@worker AND r.rolname<>current_user AND r.rolname<>@app
+              SELECT FROM pg_roles r WHERE r.rolname=@worker AND r.rolname<>@app
+                AND ((@self AND r.rolname=current_user AND r.rolname=session_user) OR (NOT @self AND r.rolname<>current_user))
                 AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
                 AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid)
                 AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid=r.oid)
@@ -48,6 +52,7 @@ public static class DatabaseRoleGrants
         command.Parameters.AddWithValue("worker", workerRole);
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
+        command.Parameters.AddWithValue("self", self);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
     }
