@@ -62,6 +62,29 @@ public sealed class InstallationStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Lost_commit_acknowledgement_returns_unknown_and_retry_recovers_the_original_receipt()
+    {
+        var idempotency=Guid.NewGuid(); var correlation=Guid.NewGuid();
+        var original=new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(original.Host,original.Port);
+        var proxied=new NpgsqlConnectionStringBuilder(original.ConnectionString) { Host="127.0.0.1",Port=proxy.Port };
+        await using (var connection=new NpgsqlConnection(proxied.ConnectionString))
+        {
+            await connection.OpenAsync();
+            proxy.DropNextCommitAcknowledgement();
+            var error=await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationStore.CreateAsync(connection,tenant,"issuer","subject",idempotency,"https://module.example/manifest.json",correlation,default));
+            Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Message);
+            Assert.True(proxy.DroppedCommit);
+        }
+        var retry=await InstallationStore.CreateAsync(app,tenant,"issuer","subject",idempotency,"https://module.example/manifest.json",Guid.NewGuid(),default);
+        Assert.Equal(correlation,retry.CorrelationId);
+        await Execute(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(1L,await Execute(owner,"SELECT count(*) FROM platform.installations"));
+        Assert.Equal(1L,await Execute(owner,"SELECT count(*) FROM platform.installation_work"));
+        Assert.Equal(1L,await Execute(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.accepted'",tenant));
+    }
+
+    [Fact]
     public async Task Different_tenant_and_unverified_identity_cannot_reuse_receipt()
     {
         var key = Guid.NewGuid();

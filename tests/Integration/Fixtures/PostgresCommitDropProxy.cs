@@ -1,0 +1,67 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+
+namespace Integration.Fixtures;
+
+// Test-only PostgreSQL wire proxy. It never records packets or credentials.
+// It drops the frontend only after PostgreSQL sends CommandComplete for COMMIT.
+internal sealed class PostgresCommitDropProxy : IAsyncDisposable
+{
+    private readonly TcpListener listener;
+    private readonly CancellationTokenSource cancellation=new();
+    private readonly Task forwarding;
+    private int armed,dropped;
+    internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+    internal bool DroppedCommit => Volatile.Read(ref dropped)==1;
+
+    private PostgresCommitDropProxy(string host,int port)
+    {
+        listener=new TcpListener(IPAddress.Loopback,0); listener.Start();
+        forwarding=ForwardAsync(host,port,cancellation.Token);
+    }
+
+    internal static Task<PostgresCommitDropProxy> StartAsync(string host,int port) => Task.FromResult(new PostgresCommitDropProxy(host,port));
+    internal void DropNextCommitAcknowledgement() => Interlocked.Exchange(ref armed,1);
+
+    private async Task ForwardAsync(string host,int port,CancellationToken ct)
+    {
+        using var client=await listener.AcceptTcpClientAsync(ct);
+        using var server=new TcpClient();
+        await server.ConnectAsync(host,port,ct);
+        await using var input=client.GetStream(); await using var output=server.GetStream();
+        var upstream=input.CopyToAsync(output,ct);
+        try
+        {
+            var header=new byte[5];
+            while (true)
+            {
+                await output.ReadExactlyAsync(header,ct);
+                var length=BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1));
+                if (length is <4 or >16*1024*1024) throw new InvalidDataException("invalid test proxy frame");
+                var body=new byte[length-4]; await output.ReadExactlyAsync(body,ct);
+                if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8) && Interlocked.Exchange(ref armed,0)==1)
+                {
+                    Interlocked.Exchange(ref dropped,1);
+                    client.Close(); server.Close();
+                    break;
+                }
+                await input.WriteAsync(header,ct); await input.WriteAsync(body,ct);
+            }
+        }
+        catch (EndOfStreamException) { }
+        catch (IOException) when (ct.IsCancellationRequested || DroppedCommit) { }
+        finally
+        {
+            client.Close(); server.Close();
+            try { await upstream; } catch (IOException) { } catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        cancellation.Cancel(); listener.Stop();
+        try { await forwarding; } catch (OperationCanceledException) { } catch (ObjectDisposedException) when (cancellation.IsCancellationRequested) { }
+        cancellation.Dispose();
+    }
+}
