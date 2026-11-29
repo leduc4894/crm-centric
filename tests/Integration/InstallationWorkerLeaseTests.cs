@@ -1903,6 +1903,38 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Approval_intent_is_tenant_scoped_and_cannot_forge_success()
+    {
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        var installation=(Guid)(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+        await Exec(owner,"UPDATE platform.installations SET phase='pending_approval',revision=3 WHERE tenant_id=$1 AND id=$2",tenant,installation);
+        await Exec(owner,"INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,schemas_verified) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://module.example'],ARRAY[]::text[],1,true)",tenant,installation);
+        await Exec(owner,"INSERT INTO platform.installation_schema_snapshots(tenant_id,installation_id,ordinal,uri,version,sha256,bytes) VALUES($1,$2,0,'https://module.example/a.json','1',encode(sha256(convert_to('{}','UTF8')),'hex'),convert_to('{}','UTF8'))",tenant,installation);
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        var schemaHash=Convert.ToHexStringLower(SHA256.HashData("{}"u8)); var correlation=Guid.NewGuid();
+        async Task<object?> Request(string subject,string[] scopes) => await Exec(app,
+            "SELECT platform.request_installation_approval($1,'issuer',$2,3,repeat('a',64),$3,$4,$5,$6)",installation,subject,new[] { schemaHash },scopes,new[] { "https://module.example" },correlation);
+        var id=Assert.IsType<Guid>(await Request("subject",["demo.read"]));
+        Assert.Equal(id,await Request("subject",["demo.read"]));
+        Assert.True(await Request("subject",["unrequested.scope"]) is null or DBNull);
+        Assert.True(await Request("other",["demo.read"]) is null or DBNull);
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,id));
+        var denied=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_approval_requests"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.peek_installation_approval_request(uuid),platform.finish_installation_approval_request(uuid,uuid,text) TO {PostgresFixture.Quote(workerRole)}");
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        Assert.Equal(id,await Exec(worker,"SELECT request_id FROM platform.peek_installation_approval_request($1)",tenant));
+        Assert.Equal(false,await Exec(worker,"SELECT platform.finish_installation_approval_request($1,$2,'accepted')",tenant,id));
+        Assert.Equal(true,await Exec(worker,"SELECT platform.finish_installation_approval_request($1,$2,'stale')",tenant,id));
+        Assert.Equal("stale",await Exec(app,"SELECT result FROM platform.get_installation_approval_request($1,'issuer','subject')",id));
+        await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        Assert.True(await Request("subject",["demo.read"]) is null or DBNull);
+    }
+
+    [Fact]
     public async Task Consent_intent_is_tenant_scoped_durable_and_rejects_direct_app_access()
     {
         await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
@@ -2741,8 +2773,12 @@ print(r.stdout.strip())
         return System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("worker test process unavailable");
     }
 
-    [Fact]
-    public async Task Operator_configured_worker_fetches_signed_manifest_and_schemas_over_real_https()
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("trust-revoked")]
+    [InlineData("membership-revoked")]
+    [InlineData("concurrent")]
+    public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");
@@ -2821,6 +2857,47 @@ print(r.stdout.strip())
                 Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)),await Exec(owner,"SELECT manifest_hash FROM platform.installation_manifest_snapshots WHERE tenant_id=$1",tenant));
                 Assert.Equal(4L,await Exec(owner,"SELECT count(*) FROM platform.installation_schema_snapshots WHERE tenant_id=$1",tenant));
                 Assert.Equal(6,requests.Count);
+                var installation=(Guid)(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+                var revision=(long)(await Exec(owner,"SELECT revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation))!;
+                var schemaHashes=(string[])(await Exec(owner,"SELECT array_agg(DISTINCT sha256) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation))!;
+                await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+                if (scenario!="valid") { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(timeout.Token); }
+                await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+                await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,Array.Empty<string>(),Array.Empty<string>(),Guid.NewGuid()));
+                if (scenario=="trust-revoked")
+                {
+                    var revoked=Encoding.UTF8.GetBytes(JsonSerializer.Serialize(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));
+                    await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",revoked,Guid.NewGuid(),1L);
+                }
+                if (scenario=="membership-revoked") await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                if (scenario!="valid")
+                {
+                    await using var first=new NpgsqlConnection(workerConnection); await first.OpenAsync();
+                    if (scenario=="concurrent")
+                    {
+                        await using var second=new NpgsqlConnection(workerConnection); await second.OpenAsync();
+                        async Task<bool> Apply(NpgsqlConnection connection)
+                        {
+                            try { return await InstallationConsentWorker.ProcessApprovalOneAsync(connection,tenant,timeout.Token); }
+                            catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_GUARD_REJECTED") { return false; }
+                        }
+                        var outcomes=await Task.WhenAll(Apply(first),Apply(second)); Assert.Single(outcomes.Where(outcome => outcome));
+                    }
+                    else Assert.True(await InstallationConsentWorker.ProcessApprovalOneAsync(first,tenant,timeout.Token));
+                }
+                object? result=null;
+                var expected=scenario switch { "trust-revoked" => "trust_changed", "membership-revoked" => "not_found", _ => "accepted" };
+                while (!process.HasExited && !timeout.IsCancellationRequested)
+                {
+                    result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
+                    if (Equals(result,expected)) break;
+                    await Task.Delay(100,timeout.Token);
+                }
+                if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
+                Assert.Equal(expected,result);
+                Assert.Equal(scenario is "valid" or "concurrent" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
             }
             finally
             {
@@ -3242,7 +3319,9 @@ print(r.stdout.strip())
             platform.get_installation_schema_correlation(uuid,uuid,bigint),
             platform.peek_installation_consent_request(uuid),platform.finish_installation_consent_request(uuid,uuid,text),
             platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),
-            platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
+            platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint),
+            platform.peek_installation_approval_request(uuid),platform.finish_installation_approval_request(uuid,uuid,text),
+            platform.lock_installation_approval_proof(uuid,uuid,text,text),platform.store_installation_approval(uuid,uuid,text,text,bigint,text,text[],text[],text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
             """);
     }
 

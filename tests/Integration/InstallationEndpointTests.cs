@@ -25,7 +25,94 @@ namespace Integration;
 public sealed class InstallationEndpointTests : IAsyncLifetime
 {
     [Fact]
-    public async Task Consent_endpoint_acknowledges_only_after_worker_commits_verified_consent()
+    public async Task Approval_endpoint_acknowledges_only_after_verified_worker_commit()
+    {
+        var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json");
+        var body=await File.ReadAllBytesAsync(fixture);
+        using var key=Key.Create(SignatureAlgorithm.Ed25519);
+        var sidecar=JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519",keyId="key-1",signature=Base64Url.EncodeToString(SignatureAlgorithm.Ed25519.Sign(key,body)) });
+        var trust=JsonSerializer.SerializeToUtf8Bytes(new { publishers=new[] { new { moduleId="com.example.demo",keyId="key-1",publicKey=Convert.ToBase64String(key.PublicKey.Export(KeyBlobFormat.RawPublicKey)),status="active",allowedOrigins=new[] { "https://demo.example.net" } } },namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } });
+        await Execute("SELECT platform.replace_installation_trust($1,$2,$3)",trust,Guid.NewGuid(),0L);
+        await Execute("SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { "https://demo.example.net" },Array.Empty<string>(),Guid.NewGuid(),0L);
+        using var created=await Post("{\"manifestUrl\":\"https://demo.example.net/manifest.json\"}");
+        Assert.Equal(HttpStatusCode.Accepted,created.StatusCode);
+        using var receipt=JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var installation=receipt.RootElement.GetProperty("installationId").GetGuid();
+        var work=Assert.IsType<Guid>(await Execute("SELECT work_id FROM platform.claim_installation_work($1)",tenant));
+        var token=(long)(await Execute("SELECT claim_token FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+        var source=new Uri("https://demo.example.net/manifest.json");
+        await using (var transaction=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            Assert.True(await InstallationSignedManifestStore.StoreAsync(owner,transaction,tenant,work,token,new([.. body],source),new([.. sidecar],new Uri(source+".sig.json")),default));
+            await transaction.CommitAsync();
+        }
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var files=new[] { "demo-event.schema.json","demo-echo-input.schema.json","demo-echo-output.schema.json","demo-panel.schema.json" };
+        for (var index=0;index<files.Length;index++)
+        {
+            var bytes=await File.ReadAllBytesAsync(Path.Combine(root.FullName,"docs/contracts",files[index]));
+            await Execute("INSERT INTO platform.installation_schema_snapshots(tenant_id,installation_id,ordinal,uri,version,sha256,bytes) VALUES($1,$2,$3,$4,'1',$5,$6)",tenant,installation,index,"https://demo.example.net/schemas/"+files[index],Convert.ToHexStringLower(SHA256.HashData(bytes)),bytes);
+        }
+        await Execute("UPDATE platform.installation_manifest_snapshots SET schemas_verified=true WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await Execute("UPDATE platform.installation_work SET state='completed',lease_until=NULL WHERE tenant_id=$1 AND id=$2",tenant,work);
+        await Execute("UPDATE platform.installations SET phase='pending_approval',revision=revision+1 WHERE tenant_id=$1 AND id=$2",tenant,installation);
+        var schemaHashes=(string[])(await Execute("SELECT array_agg(DISTINCT sha256) FROM platform.installation_schema_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation))!;
+        using var request=new HttpRequestMessage(HttpMethod.Post,$"/api/v1/integrations/installations/{installation:D}/approvals");
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match","\"v3\"");
+        request.Content=new StringContent(JsonSerializer.Serialize(new { manifestHash=Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,grantedScopes=Array.Empty<string>(),approvedOrigins=Array.Empty<string>() }),Encoding.UTF8,"application/json");
+        var responseTask=client.SendAsync(request);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        long queued=0;
+        while (!timeout.IsCancellationRequested)
+        {
+            queued=(long)(await Execute("SELECT count(*) FROM platform.installation_approval_requests WHERE tenant_id=$1",tenant))!;
+            if (queued==1) break;
+            await Task.Delay(50,timeout.Token);
+        }
+        Assert.Equal(1,queued); Assert.False(responseTask.IsCompleted);
+        Assert.True(await InstallationConsentWorker.ProcessApprovalOneAsync(owner,tenant,timeout.Token));
+        using var response=await responseTask.WaitAsync(timeout.Token);
+        Assert.Equal(HttpStatusCode.OK,response.StatusCode); Assert.Equal("\"v4\"",response.Headers.ETag?.ToString());
+        Assert.Equal("activating",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        async Task<HttpResponseMessage> Retry(Guid selected,string subject)
+        {
+            using var retry=new HttpRequestMessage(HttpMethod.Post,$"/api/v1/integrations/installations/{installation:D}/approvals");
+            retry.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject=subject,Scope="integrations.install" }));
+            retry.Headers.Add("X-Tenant-Id",selected.ToString()); retry.Headers.TryAddWithoutValidation("If-Match","\"v3\"");
+            retry.Content=new StringContent(JsonSerializer.Serialize(new { manifestHash=Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,grantedScopes=Array.Empty<string>(),approvedOrigins=Array.Empty<string>() }),Encoding.UTF8,"application/json");
+            return await client.SendAsync(retry);
+        }
+        using (var stale=await Retry(tenant,"admin")) Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
+        using (var crossTenant=await Retry(other,"other")) Assert.Equal(HttpStatusCode.NotFound,crossTenant.StatusCode);
+        using (var nonAdmin=await Retry(tenant,"agent")) Assert.Equal(HttpStatusCode.Forbidden,nonAdmin.StatusCode);
+    }
+
+    [Fact]
+    public async Task Approval_endpoint_requires_strong_revision_and_exact_body()
+    {
+        async Task<HttpResponseMessage> Send(string body,string? ifMatch)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,$"/api/v1/integrations/installations/{Guid.NewGuid():D}/approvals");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",tenant.ToString());
+            if (ifMatch is not null) request.Headers.TryAddWithoutValidation("If-Match",ifMatch);
+            request.Content=new StringContent(body,Encoding.UTF8,"application/json"); return await client.SendAsync(request);
+        }
+        var valid=$$"""{"manifestHash":"{{new string('a',64)}}","schemaHashes":[],"grantedScopes":[],"approvedOrigins":[]}""";
+        using (var missing=await Send(valid,null)) Assert.Equal((HttpStatusCode)428,missing.StatusCode);
+        using (var malformed=await Send(valid,"W/\"v1\"")) Assert.Equal(HttpStatusCode.BadRequest,malformed.StatusCode);
+        using (var invalid=await Send($$"""{"manifestHash":"{{new string('a',64)}}","schemaHashes":[],"grantedScopes":[],"approvedOrigins":[],"extra":true}""","\"v1\""))
+            Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Consent_endpoint_acknowledges_only_after_worker_commits_verified_consent(bool delayed)
     {
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json");
         var manifest=JsonNode.Parse(await File.ReadAllBytesAsync(fixture))!;
@@ -62,6 +149,14 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             await Task.Delay(50,timeout.Token);
         }
         Assert.Equal(1,queued); Assert.False(responseTask.IsCompleted);
+        if (delayed)
+        {
+            using var timedOut=await responseTask.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,timedOut.StatusCode);
+            Assert.True(await InstallationConsentWorker.ProcessOneAsync(owner,tenant,default));
+            Assert.Equal(1L,await Execute("SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+            return;
+        }
         Assert.True(await InstallationConsentWorker.ProcessOneAsync(owner,tenant,timeout.Token));
         using var response=await responseTask.WaitAsync(timeout.Token);
         Assert.Equal(HttpStatusCode.Accepted,response.StatusCode); Assert.Equal("\"v3\"",response.Headers.ETag?.ToString());

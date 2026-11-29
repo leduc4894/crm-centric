@@ -38,10 +38,15 @@ public static class InstallationEndpoints
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         endpoints.MapPost("/api/v1/integrations/installations/{id}/egress-consents", ConsentAsync)
             .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
+        endpoints.MapPost("/api/v1/integrations/installations/{id}/approvals", ApprovalAsync)
+            .RequireAuthorization().WithMetadata(new RequireInstallationAccessToken());
         return endpoints;
     }
 
-    private static async Task ConsentAsync(HttpContext context,IConfiguration configuration,string id)
+    private static Task ConsentAsync(HttpContext context,IConfiguration configuration,string id) => DecisionAsync(context,configuration,id,false);
+    private static Task ApprovalAsync(HttpContext context,IConfiguration configuration,string id) => DecisionAsync(context,configuration,id,true);
+
+    private static async Task DecisionAsync(HttpContext context,IConfiguration configuration,string id,bool approval)
     {
         var scopes=context.User.FindAll("scope").ToArray();
         if (scopes.Length!=1 || !scopes[0].Value.Split(' ').Contains("integrations.install",StringComparer.Ordinal))
@@ -59,7 +64,7 @@ public static class InstallationEndpoints
         { await Error(context,415,"REQUEST_INVALID"); return; }
         const int maxBytes=16384;
         if (context.Request.ContentLength>maxBytes) { await Error(context,413,"REQUEST_INVALID"); return; }
-        ConsentInput? input;
+        string manifestHash; string[] origins,schemas=[],grantedScopes=[];
         try
         {
             using var buffer=new MemoryStream(); var chunk=new byte[1024]; int count;
@@ -69,7 +74,16 @@ public static class InstallationEndpoints
                 buffer.Write(chunk,0,count);
             }
             var body=new UTF8Encoding(false,true).GetString(buffer.ToArray());
-            if (!InstallationDecisionInput.TryConsent(body,out input)) { await Error(context,400,"REQUEST_INVALID"); return; }
+            if (approval)
+            {
+                if (!InstallationDecisionInput.TryApproval(body,out var input)) { await Error(context,400,"REQUEST_INVALID"); return; }
+                manifestHash=input!.ManifestHash; origins=input.Origins; schemas=input.SchemaHashes; grantedScopes=input.Scopes;
+            }
+            else
+            {
+                if (!InstallationDecisionInput.TryConsent(body,out var input)) { await Error(context,400,"REQUEST_INVALID"); return; }
+                manifestHash=input!.ManifestHash; origins=input.Origins;
+            }
         }
         catch (DecoderFallbackException) { await Error(context,400,"REQUEST_INVALID"); return; }
         var issuer=context.User.FindFirst("iss")!.Value; var subject=context.User.FindFirst("sub")!.Value;
@@ -86,14 +100,17 @@ public static class InstallationEndpoints
                 await using var reader=await current.ExecuteReaderAsync(context.RequestAborted);
                 if (!await reader.ReadAsync(context.RequestAborted)) { await Error(context,404,"NOT_FOUND"); return; }
                 if (reader.GetInt64(0)!=revision) { await Error(context,412,"PRECONDITION_FAILED"); return; }
-                if (reader.GetString(1)!="awaiting_egress_consent") { await Error(context,409,"INSTALL_STATE_CONFLICT"); return; }
+                if (reader.GetString(1)!=(approval ? "pending_approval" : "awaiting_egress_consent")) { await Error(context,409,"INSTALL_STATE_CONFLICT"); return; }
             }
             if (!Guid.TryParseExact(context.TraceIdentifier,"N",out var correlation)) throw new InvalidDataException();
-            await using (var enqueue=new NpgsqlCommand("SELECT platform.request_installation_consent(@id,@issuer,@subject,@revision,@hash,@origins,@correlation)",connection,transaction))
+            var enqueueSql=approval ? "SELECT platform.request_installation_approval(@id,@issuer,@subject,@revision,@hash,@schemas,@scopes,@origins,@correlation)" :
+                "SELECT platform.request_installation_consent(@id,@issuer,@subject,@revision,@hash,@origins,@correlation)";
+            await using (var enqueue=new NpgsqlCommand(enqueueSql,connection,transaction))
             {
                 enqueue.Parameters.AddWithValue("id",installation); enqueue.Parameters.AddWithValue("issuer",issuer); enqueue.Parameters.AddWithValue("subject",subject);
-                enqueue.Parameters.AddWithValue("revision",revision); enqueue.Parameters.AddWithValue("hash",input!.ManifestHash);
-                enqueue.Parameters.AddWithValue("origins",input.Origins); enqueue.Parameters.AddWithValue("correlation",correlation);
+                enqueue.Parameters.AddWithValue("revision",revision); enqueue.Parameters.AddWithValue("hash",manifestHash);
+                enqueue.Parameters.AddWithValue("origins",origins); enqueue.Parameters.AddWithValue("correlation",correlation);
+                if (approval) { enqueue.Parameters.AddWithValue("schemas",schemas); enqueue.Parameters.AddWithValue("scopes",grantedScopes); }
                 if (await enqueue.ExecuteScalarAsync(context.RequestAborted) is not Guid accepted) { await Error(context,409,"INSTALL_STATE_CONFLICT"); return; }
                 request=accepted;
             }
@@ -108,7 +125,9 @@ public static class InstallationEndpoints
             string? state=null,result=null; bool found=false;
             await TenantEndpointTransaction.RunAsync(context,configuration,false,async (connection,transaction,_,commit) =>
             {
-                await using var status=new NpgsqlCommand("SELECT state,result FROM platform.get_installation_consent_request(@id,@issuer,@subject)",connection,transaction);
+                var statusSql=approval ? "SELECT state,result FROM platform.get_installation_approval_request(@id,@issuer,@subject)" :
+                    "SELECT state,result FROM platform.get_installation_consent_request(@id,@issuer,@subject)";
+                await using var status=new NpgsqlCommand(statusSql,connection,transaction);
                 status.Parameters.AddWithValue("id",request); status.Parameters.AddWithValue("issuer",issuer); status.Parameters.AddWithValue("subject",subject);
                 await using (var reader=await status.ExecuteReaderAsync(context.RequestAborted))
                     if (await reader.ReadAsync(context.RequestAborted)) { found=true; state=reader.GetString(0); result=reader.IsDBNull(1) ? null : reader.GetString(1); }
@@ -117,7 +136,7 @@ public static class InstallationEndpoints
             if (context.Response.HasStarted) return;
             if (!found) { await Error(context,404,"NOT_FOUND"); return; }
             if (state=="completed" && result=="accepted")
-            { context.Response.StatusCode=202; await GetAsync(context,configuration,id); return; }
+            { context.Response.StatusCode=approval ? 200 : 202; await GetAsync(context,configuration,id); return; }
             if (state=="failed")
             {
                 var (status,reason)=result switch
