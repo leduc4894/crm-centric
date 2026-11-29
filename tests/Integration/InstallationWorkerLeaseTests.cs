@@ -967,6 +967,35 @@ print(r.stdout.strip())
         await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp()-interval '25 hours' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
         Assert.Equal(false,await Exec(admin,"SELECT platform.heartbeat_installation_activation_work($1,$2,$3)",tenant,work,replacement));
         await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp() WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.issue_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea),platform.consume_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        var challenge=Guid.NewGuid(); var generation=Guid.NewGuid(); var nonceHash=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        async Task<object?> IssueChallenge() => await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,challenge,nonceHash);
+        async Task<object?> ConsumeChallenge(long claim) => await Exec(admin,"SELECT platform.consume_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,claim,"issuer","subject",approvalRevision,7L,generation,challenge,nonceHash);
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.Equal(true,await IssueChallenge());
+            Assert.Equal(false,await ConsumeChallenge(replacement+1));
+            Assert.Equal(true,await ConsumeChallenge(replacement));
+            Assert.Equal(false,await ConsumeChallenge(replacement));
+            await tx.RollbackAsync();
+        }
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        Assert.Equal(true,await IssueChallenge());
+        await using (var tx=await admin.BeginTransactionAsync())
+        {
+            Assert.Equal(true,await ConsumeChallenge(replacement));
+            await using var otherConnection=await scanSource.OpenConnectionAsync();
+            await using var otherTx=await otherConnection.BeginTransactionAsync();
+            var duplicateConsume=Exec(otherConnection,"SELECT platform.consume_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,challenge,nonceHash);
+            Assert.NotSame(duplicateConsume,await Task.WhenAny(duplicateConsume,Task.Delay(250)));
+            await tx.CommitAsync();
+            Assert.Equal(false,await duplicateConsume.WaitAsync(TimeSpan.FromSeconds(4)));
+            await otherTx.RollbackAsync();
+        }
+        var expiredId=Guid.NewGuid(); var expiredNonce=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        Assert.Equal(true,await Exec(admin,"SELECT platform.issue_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,expiredId,expiredNonce));
+        await Exec(owner,"UPDATE platform.installation_challenges SET issued_at=t.n-interval '130 seconds',expires_at=t.n-interval '10 seconds' FROM (SELECT clock_timestamp() AS n) t WHERE tenant_id=$1 AND id=$2",tenant,expiredId);
+        Assert.Equal(false,await Exec(admin,"SELECT platform.consume_installation_challenge($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",tenant,installation,work,replacement,"issuer","subject",approvalRevision,7L,generation,expiredId,expiredNonce));
         var blocked=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128310000_InstallationSchemaPermitConsumption"));
         Assert.Contains("forward fix",blocked.MessageText);
         Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.get_installation_schema_summary(uuid,uuid)') IS NOT NULL"));
