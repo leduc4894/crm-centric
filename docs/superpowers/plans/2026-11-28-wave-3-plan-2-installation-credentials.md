@@ -77,7 +77,7 @@
 
 **Files:** `InstallationEndpoints.cs`, `InstallationTrustValidator.cs`, `InstallationEndpointsTests.cs`, `InstallationConcurrencyTests.cs`; modify auth/Program/store theo convention hiện có.
 
-**Consumes:** Task 1 contract, Task 2 store và Plan 1 operator trust snapshot. **Produces:** list/get/create/approve/state/delete tenant-scoped, versioned và audit; active chỉ sau Task 4.
+**Consumes:** Task 1 contract, Task 2 store và Plan 1 operator trust snapshot. **Produces:** list/get/create/approve và phần state/delete an toàn khi chưa có credential, tenant-scoped, versioned và audit; active chỉ sau Task 4. Các nhánh state/delete cần thu hồi credential được hoàn tất cùng Task 5, sau đó mới đóng toàn bộ Task 3.
 
 - [ ] Viết tests: membership active và quyền `integrations.install`, anonymous/role denied, tenant A đọc/mutate ID B không lộ tồn tại; cursor tenant-bound; missing/stale/malformed If-Match trả 428/412/400. Hai approvals cạnh tranh, stale hash, unrequested scope, origin chưa duyệt hoặc operator denied đều fail; snapshot change/new scope-origin cần approval mới, downgrade fail.
 - [ ] Kiểm thử current key revoked, namespace reassigned, origins thay đổi, approval/membership revoke và challenge chậm: no active/grant từ trust stale. Nếu trust nằm ngoài PostgreSQL, định nghĩa serialization/fencing hoặc fail-closed revalidation với race test theo quyết định Task 0; không hứa tính atomic chỉ từ đọc revision hai lần.
@@ -96,6 +96,8 @@
 - [ ] Chạy focused tests PASS với independent fixture và PostgreSQL thật; ghi limitations, secret lifecycle, audit và safe error mapping. Commit code/tests/config documentation.
 
 ## Task 5: Rotation, disable, uninstall và recovery
+
+**Phụ thuộc đã làm rõ:** hoàn tất state/delete cho installation đã có credential tại task này, sau đó xác minh và đóng phần lifecycle còn lại của Task 3. Các phần độc lập của Task 3 và Task 5 có thể triển khai trước khi activation hoàn tất; không giả lập thu hồi thực để trả thành công.
 
 **Files:** credential/lifecycle store và worker từ Tasks 2–4, `InstallationCredentialsTests.cs`, `InstallationConcurrencyTests.cs`, operator guide.
 

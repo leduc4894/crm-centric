@@ -130,7 +130,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
-            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid), platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid), platform.get_installation_consent_request(uuid,text,text), platform.request_installation_approval(uuid,text,text,bigint,text,text[],text[],text[],uuid), platform.get_installation_approval_request(uuid,text,text) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid), platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid), platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid), platform.get_installation_consent_request(uuid,text,text), platform.request_installation_approval(uuid,text,text,bigint,text,text[],text[],text[],uuid), platform.get_installation_approval_request(uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.register_manifest(bytea,text,bigint,text[],text[],text[],bytea[],text,text,text[],bytea[]) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
             GRANT SELECT, INSERT, UPDATE ON crm.contacts TO {role};
@@ -177,6 +177,12 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
+            ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)') IS NULL) OR
+              (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)')
+                AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE WITH GRANT OPTION'))
+               FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='uninstall_pending_installation')
             ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.create_installation_credential_intent(uuid,uuid,uuid,bigint,text,text,uuid,uuid,text,uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_credential_intents') AND c.relrowsecurity AND c.relforcerowsecurity)

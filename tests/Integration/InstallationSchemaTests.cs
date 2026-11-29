@@ -114,6 +114,27 @@ public sealed class InstallationSchemaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Uninstall_migration_downgrade_preserves_recorded_audit()
+    {
+        await Scalar(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Scalar(owner,"INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id) VALUES($1,$2,'issuer','subject','installation.uninstalled',$3,'Uninstalled','correlation')",Guid.NewGuid(),tenant,Guid.NewGuid());
+        var error=await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261128490000_InstallationCredentialIntentRead"));
+        Assert.Contains("forward fix",error.MessageText);
+        Assert.Equal(1L,await Scalar(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.uninstalled'",tenant));
+    }
+
+    [Fact]
+    public async Task Uninstall_function_rejects_public_and_delegable_execution()
+    {
+        const string signature="platform.uninstall_pending_installation(uuid,uuid,text,text,bigint,uuid)";
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+        await Scalar(owner,$"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC");
+        await Scalar(owner,$"GRANT EXECUTE ON FUNCTION {signature} TO {PostgresFixture.Quote(db.ApplicationRole)} WITH GRANT OPTION");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Readiness_rejects_work_access_through_set_role()
     {
         var elevated = "installation_extra_" + Guid.NewGuid().ToString("N");

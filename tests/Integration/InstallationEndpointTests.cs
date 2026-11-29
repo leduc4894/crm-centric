@@ -414,6 +414,53 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Uninstall_pending_installation_checks_tenant_revision_and_audits_atomically()
+    {
+        using var created=await Post("{\"manifestUrl\":\"https://example.test/manifest.json\"}");
+        using var receipt=JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id=receipt.RootElement.GetProperty("installationId").GetGuid();
+        async Task<HttpResponseMessage> Delete(Guid selected,string subject,string? revision)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{id:D}");
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject=subject,Scope="integrations.install" }));
+            request.Headers.Add("X-Tenant-Id",selected.ToString());
+            if (revision is not null) request.Headers.TryAddWithoutValidation("If-Match",revision);
+            return await client.SendAsync(request);
+        }
+        using (var missing=await Delete(tenant,"admin",null)) Assert.Equal((HttpStatusCode)428,missing.StatusCode);
+        using (var otherTenant=await Delete(other,"other","\"v1\"")) Assert.Equal(HttpStatusCode.NotFound,otherTenant.StatusCode);
+        using (var stale=await Delete(tenant,"admin","\"v2\"")) Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
+        using (var denied=await Delete(tenant,"agent","\"v1\"")) Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+        using (var success=await Delete(tenant,"admin","\"v1\"")) Assert.Equal(HttpStatusCode.NoContent,success.StatusCode);
+        Assert.Equal("uninstalled",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.uninstalled' AND target_id=$2",tenant,id));
+        Assert.Null(await Execute("SELECT work_id FROM platform.claim_installation_work($1)",tenant));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Uninstall_fails_closed_on_existing_activation_or_audit_failure(bool auditFailure)
+    {
+        using var created=await Post("{\"manifestUrl\":\"https://example.test/manifest.json\"}");
+        using var receipt=JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id=receipt.RootElement.GetProperty("installationId").GetGuid();
+        if (auditFailure)
+        {
+            await Execute("CREATE FUNCTION audit.test_fail_uninstall() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='installation.uninstalled' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+            await Execute("CREATE TRIGGER test_fail_uninstall BEFORE INSERT ON audit.entries FOR EACH ROW EXECUTE FUNCTION audit.test_fail_uninstall()");
+        }
+        else await Execute("UPDATE platform.installations SET phase='activating' WHERE tenant_id=$1 AND id=$2",tenant,id);
+        using var request=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{id:D}");
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+        request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.TryAddWithoutValidation("If-Match","\"v1\"");
+        using var response=await client.SendAsync(request);
+        Assert.Equal(auditFailure ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Conflict,response.StatusCode);
+        Assert.Equal(auditFailure ? "pending_manifest" : "activating",await Execute("SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,id));
+        Assert.Equal(0L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.uninstalled'",tenant));
+    }
+
+    [Fact]
     public async Task Accepted_receipt_is_stable_and_installation_work_and_audit_commit_once()
     {
         var key = Guid.NewGuid();
