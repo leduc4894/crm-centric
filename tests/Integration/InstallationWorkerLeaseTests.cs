@@ -2431,23 +2431,90 @@ print(r.stdout.strip())
     }
 
     [Fact]
+    public async Task Runtime_scans_work_with_one_verified_database_identity()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        await GrantRuntimeFunctionsAsync();
+        var options = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false };
+        await using var runtime = new InstallationWorkerRuntime(options.ConnectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
+        object? state = null;
+        try
+        {
+            while (!running.IsCompleted && !cancel.IsCancellationRequested)
+            {
+                state=await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
+                if (Equals(state,"leased")) break;
+                await Task.Delay(25,cancel.Token);
+            }
+            Assert.Equal("leased",state); Assert.False(running.IsCompleted);
+        }
+        finally { cancel.Cancel(); }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        Assert.False(runtime.IsReady);
+    }
+
+    [Fact]
+    public async Task Runtime_database_connection_failure_is_safe_and_correlated()
+    {
+        await Exec(admin, $"REVOKE CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} FROM PUBLIC, {PostgresFixture.Quote(workerRole)}");
+        var options = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false };
+        await using var runtime = new InstallationWorkerRuntime(options.ConnectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => runtime.RunAsync(TimeSpan.FromSeconds(1),default));
+        Assert.Equal("INSTALL_WORKER_UNAVAILABLE",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+        var log = new WorkerLog(); BootstrapFailureLogging.Write(log,error);
+        var message = Assert.Single(log.Messages); Assert.Contains(error.Reason,message); Assert.Contains(error.CorrelationId.ToString(),message);
+        Assert.DoesNotContain(workerPassword,message); Assert.DoesNotContain(options.ConnectionString,message);
+        Assert.False(runtime.IsReady);
+    }
+
+    [Fact]
+    public async Task Runtime_refuses_to_claim_work_before_full_privilege_check()
+    {
+        await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
+        var options = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false };
+        await using var runtime = new InstallationWorkerRuntime(options.ConnectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var error = await Assert.ThrowsAsync<BootstrapProcessingException>(() => runtime.RunAsync(TimeSpan.FromSeconds(1),default));
+        Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+        var log = new WorkerLog(); BootstrapFailureLogging.Write(log,error);
+        var message = Assert.Single(log.Messages); Assert.Contains(error.Reason,message); Assert.Contains(error.CorrelationId.ToString(),message);
+        Assert.DoesNotContain(workerPassword,message); Assert.DoesNotContain(options.ConnectionString,message);
+        Assert.Equal("pending",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+    }
+
+    [Fact]
     public async Task Runtime_self_readiness_accepts_only_the_exact_worker_authority_functions()
     {
         await DatabaseRoleGrants.ApplyInstallationWorkerAsync(owner, workerRole, db.ApplicationRole, default);
-        await Exec(owner, $"""
-            GRANT EXECUTE ON FUNCTION platform.lock_installation_trust(), platform.lock_installation_actor(uuid,uuid),
-            platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),
-            platform.bootstrap_sensitive_logging_safe(), platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),
-            platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea), platform.get_installation_work_source(uuid,uuid,bigint),
-            platform.get_installation_schema_candidate(uuid,uuid,bigint), platform.claim_installation_schema_work(uuid),
-            platform.heartbeat_installation_schema_work(uuid,uuid,bigint), platform.fail_installation_schema_work(uuid,uuid,bigint,text),
-            platform.expire_installation_schema_work(uuid), platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),
-            platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea), platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),
-            platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
-            """);
-        await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await GrantRuntimeFunctionsAsync();
+        var connectionString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString;
+        await using var worker = new NpgsqlConnection(connectionString);
         await worker.OpenAsync();
         await DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default);
+        await Exec(owner, "DELETE FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work);
+        await using (var runtime = new InstallationWorkerRuntime(connectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
+            while (!runtime.IsReady && !running.IsCompleted) await Task.Delay(25,cancel.Token);
+            Assert.True(runtime.IsReady);
+            await Exec(owner, $"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
+            var stopped = await Assert.ThrowsAsync<BootstrapProcessingException>(() => running);
+            Assert.Equal("INSTALL_WORKER_ROLE_UNSAFE",stopped.Reason); Assert.False(runtime.IsReady);
+            await Exec(owner, $"REVOKE SELECT ON platform.installation_work FROM {PostgresFixture.Quote(workerRole)}");
+        }
+        await using (var runtime = new InstallationWorkerRuntime(connectionString,db.ApplicationRole,Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var running = runtime.RunAsync(TimeSpan.FromSeconds(1),cancel.Token);
+            while (!runtime.IsReady && !running.IsCompleted) await Task.Delay(25,cancel.Token);
+            Assert.True(runtime.IsReady); cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+            Assert.False(runtime.IsReady);
+            var again = await Assert.ThrowsAsync<BootstrapProcessingException>(() => runtime.RunAsync(TimeSpan.FromSeconds(1),default));
+            Assert.Equal("INSTALL_WORKER_ALREADY_STARTED",again.Reason); Assert.NotEqual(Guid.Empty,again.CorrelationId);
+        }
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationWorkerSelfAsync(worker, workerRole, db.ApplicationRole, default));
         await Exec(owner, $"REVOKE EXECUTE ON FUNCTION platform.get_installation_work_source(uuid,uuid,bigint) FROM {PostgresFixture.Quote(workerRole)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
@@ -2469,6 +2536,21 @@ print(r.stdout.strip())
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
         await Exec(owner, $"REVOKE CREATE ON SCHEMA runtime_probe FROM {PostgresFixture.Quote(workerRole)}; GRANT SELECT ON runtime_probe.extra_table TO {PostgresFixture.Quote(workerRole)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateInstallationRuntimePrivilegesSelfAsync(worker, workerRole, db.ApplicationRole, default));
+    }
+
+    private async Task GrantRuntimeFunctionsAsync()
+    {
+        await Exec(owner, $"""
+            GRANT EXECUTE ON FUNCTION platform.lock_installation_trust(), platform.lock_installation_actor(uuid,uuid),
+            platform.store_installation_signed_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[],text,bytea,text,text),
+            platform.bootstrap_sensitive_logging_safe(), platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea),
+            platform.consume_installation_bootstrap_capability(uuid,uuid,uuid,bigint,text,text,uuid,bytea), platform.get_installation_work_source(uuid,uuid,bigint),
+            platform.get_installation_schema_candidate(uuid,uuid,bigint), platform.claim_installation_schema_work(uuid),
+            platform.heartbeat_installation_schema_work(uuid,uuid,bigint), platform.fail_installation_schema_work(uuid,uuid,bigint,text),
+            platform.expire_installation_schema_work(uuid), platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),
+            platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea), platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),
+            platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
+            """);
     }
 
     [Fact]

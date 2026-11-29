@@ -14,6 +14,14 @@ public sealed class InstallationWorkerPumpTests
         Assert.Equal("INSTALL_COMMIT_UNKNOWN",BootstrapFailureClassification.Reason(new InvalidOperationException(reason)));
     }
 
+    [Fact]
+    public void Runtime_rejects_multiple_database_hosts_before_opening_connections()
+    {
+        var error=Assert.Throws<BootstrapProcessingException>(() => new InstallationWorkerRuntime(
+            "Host=db-one.example,db-two.example;Database=fixture;Username=fixture", "app", new TestLog()));
+        Assert.Equal("INSTALL_WORKER_CONFIGURATION_INVALID",error.Reason); Assert.NotEqual(Guid.Empty,error.CorrelationId);
+    }
+
     private sealed class TestLog : ILogger
     {
         public readonly List<string> Messages=[];
