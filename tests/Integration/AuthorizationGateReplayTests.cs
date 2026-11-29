@@ -67,6 +67,29 @@ public sealed class AuthorizationGateReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Lost_postgres_commit_ack_after_vault_reservation_cannot_replay()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+        var options=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+        options.Host="127.0.0.1"; options.Port=proxy.Port;
+        await using var uncertain=new NpgsqlConnection(options.ConnectionString); await uncertain.OpenAsync();
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); const string rawToken="abc.def.ghi";
+        var input=new AuthorizationGateInput(check,Guid.NewGuid(),"demo.send.v1",new Uri("https://module.example/action"),new string('a',64),rawToken);
+        var token=new VerifiedIntegrationActionToken("https://issuer.example","client","https://module.example",DateTimeOffset.UtcNow.AddMinutes(2),null,[],ImmutableArray.CreateRange(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))));
+        var binding=new ResolvedIntegrationReceiver(1,receiver,tenant,installation,generation,[],DateTimeOffset.UtcNow.AddMinutes(1));
+        var evidence=await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default); Assert.NotNull(evidence);
+        await using var tx=await uncertain.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        Assert.NotNull(await IntegrationAuthorizationReservation.ReserveAsync(uncertain,tx,binding,input,token,evidence,Guid.NewGuid(),default));
+        proxy.DropNextCommitAcknowledgement();
+        await Assert.ThrowsAnyAsync<Exception>(() => tx.CommitAsync()); Assert.True(proxy.DroppedCommit);
+        Assert.Null(await store.ReserveAuthorizationCheckWithTimeAsync(receiver,check,default));
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.integration_authorization_checks WHERE receiver_id=$1 AND check_id=$2",receiver,check));
+    }
+
+    [Fact]
     public async Task Certificate_expiry_fences_the_reservation_and_decision_window()
     {
         var receiver=Guid.NewGuid(); var check=Guid.NewGuid(); var tokenExpiry=DateTime.UtcNow.AddHours(1);
