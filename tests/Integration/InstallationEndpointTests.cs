@@ -544,12 +544,23 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using var receipt=JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
         var id=receipt.RootElement.GetProperty("installationId").GetGuid();
         var generation=Guid.NewGuid(); var credential=Guid.NewGuid(); var clientId=Guid.NewGuid();
+        var issuerBuilder=WebApplication.CreateBuilder(); issuerBuilder.Logging.ClearProviders();
+        issuerBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback,0));
+        await using var issuerServer=issuerBuilder.Build(); var enabled=true; var issuerWrites=0;
+        issuerServer.Run(async context => {
+            if (context.Request.Path!=$"/admin/realms/fixture/clients/{clientId:D}") { context.Response.StatusCode=404; return; }
+            if (context.Request.Method=="PUT") { Interlocked.Increment(ref issuerWrites); enabled=false; context.Abort(); return; }
+            context.Response.ContentType="application/json";
+            await context.Response.WriteAsync($"{{\"id\":\"{clientId:D}\",\"clientId\":\"fixture-client\",\"enabled\":{enabled.ToString().ToLowerInvariant()}}}");
+        });
+        await issuerServer.StartAsync(); var issuerOrigin=issuerServer.Urls.Single();
+        using var issuerClient=KeycloakClientDisable.CreateLoopbackFixture(new Uri(issuerOrigin+"/"));
         await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
         await Execute("INSERT INTO platform.installation_manifest_snapshots(tenant_id,installation_id,manifest_bytes,manifest_hash,module_id,version,requested_scopes,requested_origins,schema_origins,trust_revision,sidecar_bytes,sidecar_hash,publisher_key_id,sidecar_url) VALUES($1,$2,convert_to('fixture','UTF8'),repeat('a',64),'com.example.demo','1.0.0',ARRAY['demo.read'],ARRAY['https://example.test'],ARRAY[]::text[],1,convert_to('sidecar','UTF8'),encode(sha256(convert_to('sidecar','UTF8')),'hex'),'key-1','https://example.test/a.sig.json')",tenant,id);
         await Execute("INSERT INTO platform.installation_approvals(tenant_id,installation_id,approval_revision,manifest_hash,schema_hashes,granted_scopes,approved_origins,trust_revision,actor_issuer,actor_subject,correlation_id) VALUES($1,$2,3,repeat('a',64),ARRAY[]::text[],ARRAY['demo.read'],ARRAY['https://example.test'],1,'issuer','subject',$3)",tenant,id,Guid.NewGuid());
         await Execute("INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state,vault_version) SELECT $1,$3,$2,w.id,3,$4,'challenge',repeat('a',64),'issuer','subject',$5,'stored',1 FROM platform.installation_work w WHERE w.tenant_id=$1 AND w.installation_id=$2",tenant,id,credential,generation,Guid.NewGuid());
         await Execute("UPDATE platform.installations SET phase='active',revision=6,active_approval_revision=3,active_generation_id=$2,last_health_at=clock_timestamp() WHERE id=$1",id,generation);
-        await Execute("INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,'https://issuer.example/realms/fixture','fixture-client','fixture-audience','https://issuer.example','fixture',$5,$6)",tenant,id,generation,Guid.NewGuid(),clientId,Guid.NewGuid());
+        await Execute("INSERT INTO platform.installation_issuer_bindings(tenant_id,installation_id,approval_revision,generation_id,receiver_id,receiver_revision,issuer,client_id,audience,admin_origin,realm,client_uuid,correlation_id) VALUES($1,$2,3,$3,$4,1,$7,'fixture-client','fixture-audience',$8,'fixture',$5,$6)",tenant,id,generation,Guid.NewGuid(),clientId,Guid.NewGuid(),issuerOrigin+"/realms/fixture",issuerOrigin);
         Assert.Equal("pending",await Execute("SELECT platform.begin_installation_disable($1,$2,$3,'admin',6,$4)",tenant,id,issuer.Issuer.AbsoluteUri,Guid.NewGuid()));
         await using var vault=new VaultFixture(); await vault.StartAsync();
         using var secrets=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
@@ -582,12 +593,17 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             async Task<bool> Disable(InstallationDisableIssuer target,CancellationToken ct)
             {
                 calls++; Assert.Equal(clientId,target.ClientUuid); Assert.Equal("fixture-client",target.ClientId);
-                await using var probe=await owner.BeginTransactionAsync(ct);
-                await probe.RollbackAsync(ct); return true;
+                await using (var probe=await owner.BeginTransactionAsync(ct)) await probe.RollbackAsync(ct);
+                return await InstallationDisableIssuerAdapter.DisableAsync(target,issuerOrigin,"fixture",issuerClient,"fixture.header.signature",ct);
             }
+            var issuerError=await Assert.ThrowsAsync<KeycloakClientDisableException>(() => InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,secrets,default));
+            Assert.Equal("INSTALL_ISSUER_UNAVAILABLE",issuerError.Reason); Assert.Equal(1,issuerWrites);
+            Assert.Equal(0L,await Execute("SELECT count(*) FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2 AND issuer_revoked_at IS NOT NULL",tenant,id));
+            using (await secrets.ReadExactAsync(binding,1,default)) { }
+            await Execute("UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
             var error=await Assert.ThrowsAsync<VaultSecretException>(() => InstallationDisableWorker.RunAsync(owner,tenant,id,6,Disable,faultySecrets,default));
             Assert.Equal("VAULT_RETIRE_UNKNOWN",error.Reason); Assert.Equal(1,dropped);
-            Assert.Equal(1,calls);
+            Assert.Equal(2,calls); Assert.Equal(1,issuerWrites);
             var state=await Execute("SELECT state FROM platform.installation_disable_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,id);
             Assert.Equal("revoking",state);
             await Task.Delay(1200);
