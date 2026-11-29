@@ -2076,12 +2076,18 @@ print(r.stdout.strip())
     public async Task Readiness_rejects_unforced_manifest_snapshot_rls()
     {
         await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true);
+        await using var transaction = await owner.BeginTransactionAsync();
+        await Exec(owner, "SAVEPOINT readiness_probe");
         await Exec(owner, "ALTER TABLE platform.installation_manifest_snapshots NO FORCE ROW LEVEL SECURITY");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
-        await Exec(owner, "DROP TABLE platform.installation_manifest_snapshots");
+        await Exec(owner, "ROLLBACK TO SAVEPOINT readiness_probe");
+        await Exec(owner, "DROP TABLE platform.installation_manifest_snapshots CASCADE");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await Exec(owner, "ROLLBACK TO SAVEPOINT readiness_probe");
         await Exec(owner, "DROP FUNCTION platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema:true));
+        await transaction.RollbackAsync();
     }
 
     [Fact]
