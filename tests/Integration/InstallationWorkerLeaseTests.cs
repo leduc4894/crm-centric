@@ -408,6 +408,31 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Worker_preserves_unknown_reason_after_actual_lost_permit_issuance_commit()
+    {
+        await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner, $"GRANT EXECUTE ON FUNCTION platform.claim_installation_work(uuid),platform.bootstrap_sensitive_logging_safe(),platform.issue_installation_bootstrap_capability(uuid,uuid,bigint,text,text,uuid,bytea) TO {PostgresFixture.Quote(workerRole)}");
+        await Exec(admin, $"ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length='0'; ALTER ROLE {PostgresFixture.Quote(workerRole)} SET log_parameter_max_length_on_error='0'");
+        await Exec(owner, "SELECT platform.replace_installation_egress_policy($1,$2,$3)",new[] { "https://module.example" },Guid.NewGuid(),0L);
+        await Exec(admin, $"SET ROLE {PostgresFixture.Quote(workerRole)}");
+        var token=(long)(await Exec(admin,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var options=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false,SslMode=SslMode.Disable };
+        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+        options.Host="127.0.0.1"; options.Port=proxy.Port;
+        var resolved=false;
+        Task<IPAddress[]> Resolve(string _,CancellationToken __) { resolved=true; return Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }); }
+        await using var capability=new BootstrapCapabilityClient(options.ConnectionString,Resolve);
+        var correlation=Guid.NewGuid();
+        proxy.DropNextCommitAcknowledgement();
+        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationBootstrapProcessor.ProcessAsync(admin,capability,new SafeFetchClient(Resolve),
+            tenant,work,token,"https://module.example/manifest.json",correlation,default));
+        Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.Equal(correlation,error.CorrelationId);
+        Assert.True(proxy.DroppedCommit); Assert.False(resolved);
+        Assert.Equal("leased",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_bootstrap_permits WHERE tenant_id=$1 AND work_id=$2 AND consumed_at IS NULL",tenant,work));
+    }
+
+    [Fact]
     public async Task Capability_does_not_connect_after_actual_lost_consume_commit_acknowledgement()
     {
         await Exec(owner, "INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
