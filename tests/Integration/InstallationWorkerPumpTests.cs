@@ -44,6 +44,16 @@ public sealed class InstallationWorkerPumpTests
     }
 
     [Fact]
+    public async Task Pump_processes_consent_requests_with_an_independent_cursor()
+    {
+        var log=new TestLog(); var seen=new List<Guid?>(); var next=Guid.NewGuid();
+        var pump=new InstallationWorkerPump((_,_) => Task.FromResult<Guid?>(null),(_,_) => Task.FromResult<Guid?>(null),log,
+            (cursor,_) => { seen.Add(cursor); return Task.FromResult<Guid?>(seen.Count==1 ? next : null); });
+        await pump.RunOnceAsync(default); await pump.RunOnceAsync(default);
+        Assert.Equal(new Guid?[] { null,next },seen); Assert.Empty(log.Messages);
+    }
+
+    [Fact]
     public async Task Cycles_both_phases_with_independent_cursors_and_recovers_after_failure()
     {
         var log=new TestLog(); var first=Guid.NewGuid(); var second=Guid.NewGuid();

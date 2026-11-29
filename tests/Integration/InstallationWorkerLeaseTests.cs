@@ -1819,6 +1819,55 @@ print(r.stdout.strip())
         Assert.Equal(2L, await Exec(owner, "SELECT active_consent_revision FROM platform.installations WHERE tenant_id=$1", tenant));
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("membership-revoked")]
+    [InlineData("trust-revoked")]
+    public async Task Consent_worker_reverifies_intent_and_records_result_atomically(string scenario)
+    {
+        var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json");
+        var document=JsonNode.Parse(await File.ReadAllBytesAsync(fixture))!;
+        document["actions"]![0]!["inputSchema"]!["uri"]="https://schemas.example.net/input.json";
+        var body=Encoding.UTF8.GetBytes(document.ToJsonString());
+        using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
+        var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var signature=JsonSerializer.SerializeToUtf8Bytes(new { algorithm="Ed25519",keyId="key-1",signature=Base64Url.EncodeToString(SignatureAlgorithm.Ed25519.Sign(signingKey,body)) });
+        var trust=JsonSerializer.SerializeToUtf8Bytes(new { publishers=new[] { new { moduleId="com.example.demo",keyId="key-1",publicKey=Convert.ToBase64String(key),status="active",allowedOrigins=new[] { "https://demo.example.net" } } },namespaces=new[] { new { moduleId="com.example.demo",prefix="demo." } } });
+        await Exec(owner,"INSERT INTO platform.staff_bindings(issuer,subject,status,verification_reference) VALUES('issuer','subject','active','fixture')");
+        await Exec(owner,"UPDATE platform.installations SET manifest_url='https://demo.example.net/manifest.json' WHERE tenant_id=$1",tenant);
+        await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",trust,Guid.NewGuid(),0L);
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        await DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint),platform.peek_installation_consent_request(uuid),platform.finish_installation_consent_request(uuid,uuid,text) TO {PostgresFixture.Quote(workerRole)}");
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        var token=(long)(await Exec(worker,"SELECT claim_token FROM platform.claim_installation_work($1)",tenant))!;
+        var source=new Uri("https://demo.example.net/manifest.json");
+        await using (var tx=await worker.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            Assert.True(await InstallationSignedManifestStore.StoreAsync(worker,tx,tenant,work,token,new([.. body],source),new([.. signature],new Uri(source+".sig.json")),default));
+            await tx.CommitAsync();
+        }
+        var installation=(Guid)(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work))!;
+        await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
+        await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        var request=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_consent($1,'issuer','subject',2,$2,$3,$4)",installation,Convert.ToHexStringLower(SHA256.HashData(body)),new[] { "https://schemas.example.net" },Guid.NewGuid()));
+        if (scenario=="membership-revoked") await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+        if (scenario=="trust-revoked") await Exec(owner,"SELECT platform.replace_installation_trust($1,$2,$3)",Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal)),Guid.NewGuid(),1L);
+        Assert.True(await InstallationConsentWorker.ProcessOneAsync(worker,tenant,default));
+        if (scenario!="valid")
+        {
+            Assert.Equal("awaiting_egress_consent",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+            Assert.Equal(scenario=="membership-revoked" ? "forbidden" : "trust_changed",await Exec(owner,"SELECT result FROM platform.installation_consent_requests WHERE tenant_id=$1 AND id=$2",tenant,request));
+            Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+            return;
+        }
+        Assert.Equal("fetching_schemas",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal("accepted",await Exec(app,"SELECT result FROM platform.get_installation_consent_request($1,'issuer','subject')",request));
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_egress_consents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        Assert.False(await InstallationConsentWorker.ProcessOneAsync(worker,tenant,default));
+    }
+
     [Fact]
     public async Task Consent_intent_is_tenant_scoped_durable_and_rejects_direct_app_access()
     {
@@ -1845,6 +1894,14 @@ print(r.stdout.strip())
         await Exec(owner,"ALTER TABLE platform.installation_consent_requests NO FORCE ROW LEVEL SECURITY");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
         await Exec(owner,"ALTER TABLE platform.installation_consent_requests FORCE ROW LEVEL SECURITY");
+        await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.peek_installation_consent_request(uuid),platform.finish_installation_consent_request(uuid,uuid,text) TO {PostgresFixture.Quote(workerRole)}");
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        Assert.Equal(id,await Exec(worker,"SELECT request_id FROM platform.peek_installation_consent_request($1)",tenant));
+        Assert.Equal(false,await Exec(worker,"SELECT platform.finish_installation_consent_request($1,$2,'accepted')",tenant,id));
+        Assert.Equal(true,await Exec(worker,"SELECT platform.finish_installation_consent_request($1,$2,'stale')",tenant,id));
+        Assert.Equal("stale",await Exec(app,"SELECT result FROM platform.get_installation_consent_request($1,'issuer','subject')",id));
+        Assert.Null(await Exec(app,"SELECT result FROM platform.get_installation_consent_request($1,'issuer','other')",id));
         await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
         Assert.True(await Request("subject",["https://schema.example"]) is null or DBNull);
     }
@@ -3148,7 +3205,10 @@ print(r.stdout.strip())
             platform.heartbeat_installation_schema_work(uuid,uuid,bigint), platform.fail_installation_schema_work(uuid,uuid,bigint,text),
             platform.expire_installation_schema_work(uuid), platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea),
             platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea), platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[]),
-            platform.get_installation_schema_correlation(uuid,uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
+            platform.get_installation_schema_correlation(uuid,uuid,bigint),
+            platform.peek_installation_consent_request(uuid),platform.finish_installation_consent_request(uuid,uuid,text),
+            platform.lock_installation_consent_actors(uuid,uuid,text,text),platform.lock_installation_consent_proof(uuid,uuid),
+            platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint) TO {PostgresFixture.Quote(workerRole)}
             """);
     }
 

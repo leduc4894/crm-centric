@@ -23,7 +23,10 @@ public static class DatabaseRoleGrants
         "platform.expire_installation_schema_work(uuid)", "platform.issue_installation_schema_permit(uuid,uuid,bigint,text,bytea,text,bigint,uuid,bytea)",
         "platform.consume_installation_schema_permit(uuid,uuid,uuid,bigint,bytea,uuid,bytea)",
         "platform.store_installation_schemas(uuid,uuid,bigint,text,bigint,text[],text[],text[],bytea[])",
-        "platform.get_installation_schema_correlation(uuid,uuid,bigint)"
+        "platform.get_installation_schema_correlation(uuid,uuid,bigint)",
+        "platform.peek_installation_consent_request(uuid)", "platform.finish_installation_consent_request(uuid,uuid,text)",
+        "platform.lock_installation_consent_actors(uuid,uuid,text,text)", "platform.lock_installation_consent_proof(uuid,uuid)",
+        "platform.store_reverified_installation_consent(uuid,uuid,text,text,bigint,text,text[],uuid,bigint)"
     ];
     public static async Task ApplyInstallationWorkerAsync(NpgsqlConnection connection, string workerRole, string applicationRole, CancellationToken cancellationToken)
     {
@@ -125,7 +128,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
-            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid), platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.accept_installation(uuid,text,text,uuid,text,uuid), platform.get_installation_manifest_summary(uuid,uuid), platform.get_installation_schema_summary(uuid,uuid), platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid), platform.get_installation_consent_request(uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.register_manifest(bytea,text,bigint,text[],text[],text[],bytea[],text,text,text[],bytea[]) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
             GRANT SELECT, INSERT, UPDATE ON crm.contacts TO {role};
@@ -173,10 +176,21 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='platform' AND c.relname IN ('installations','installation_work')
             ) AND (
+              (NOT @require_contact_schema AND to_regprocedure('platform.get_installation_consent_request(uuid,text,text)') IS NULL) OR
+              ((SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.get_installation_consent_request(uuid,text,text)')
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE')
+                  AND NOT has_function_privilege(@role,p.oid,'EXECUTE WITH GRANT OPTION'))
+                FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='get_installation_consent_request')
+                AND (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.peek_installation_consent_request(uuid)'),to_regprocedure('platform.finish_installation_consent_request(uuid,uuid,text)'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                  AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('peek_installation_consent_request','finish_installation_consent_request')))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid)') IS NULL) OR
               (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_consent_requests') AND c.relrowsecurity AND c.relforcerowsecurity)
                 AND (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.request_installation_consent(uuid,text,text,bigint,text,text[],uuid)')
-                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE')
+                  AND NOT has_function_privilege(@role,p.oid,'EXECUTE WITH GRANT OPTION'))
                   FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='request_installation_consent'))
             ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.store_installation_manifest(uuid,uuid,bigint,bigint,bytea,text,text,text,text[],text[],text[])') IS NULL) OR
