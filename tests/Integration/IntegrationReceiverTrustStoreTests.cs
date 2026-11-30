@@ -37,9 +37,20 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await using var installer=new NpgsqlConnection(external.MigrationConnectionString); await installer.OpenAsync();
         await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-witness.sql")));
         await PostgresFixture.ExecuteAsync(owner,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-local-fence.sql")));
+        await using var crmInstaller=new NpgsqlConnection(db.AdminConnectionString); await crmInstaller.OpenAsync();
+        await PostgresFixture.ExecuteAsync(crmInstaller,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-ownership-reader.sql")));
+        await PostgresFixture.ExecuteAsync(crmInstaller,$"GRANT EXECUTE ON FUNCTION trust_witness_local.ownership_matches() TO {PostgresFixture.Quote(db.MigrationRole)}");
         var role=PostgresFixture.Quote(external.ApplicationRole);
         await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA trust_witness TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA trust_witness TO {role}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA trust_witness TO {role}");
         await using var witness=new NpgsqlConnection(external.ApplicationConnectionString); await witness.OpenAsync();
+        await using var visibility=new NpgsqlCommand($"""
+            SELECT NOT pg_has_role('{db.MigrationRole}','crm_trust_ownership_reader','MEMBER')
+              AND NOT pg_has_role('{db.ApplicationRole}','crm_trust_ownership_reader','MEMBER')
+              AND NOT has_function_privilege('{db.ApplicationRole}','trust_witness_local.ownership_matches()','EXECUTE')
+              AND NOT rolcanlogin AND NOT rolbypassrls
+            FROM pg_roles WHERE rolname='crm_trust_ownership_reader'
+            """,crmInstaller);
+        Assert.Equal(true,await visibility.ExecuteScalarAsync());
         await using var idQuery=new NpgsqlCommand("SELECT id FROM trust_witness.stream",witness);
         var stream=(Guid)(await idQuery.ExecuteScalarAsync())!;
         // Assert the setting at COMMIT, after SECURITY DEFINER function settings unwind.
@@ -66,6 +77,9 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         second["bindings"]![0]!["clientId"]="second-client";
         initial["receivers"]!.AsArray().Add(second["receivers"]![0]!.DeepClone());
         initial["bindings"]!.AsArray().Add(second["bindings"]![0]!.DeepClone());
+        var historic=second["bindings"]![0]!.DeepClone();
+        historic["clientId"]="historic-client";
+        initial["bindings"]!.AsArray().Add(historic);
         var initialBytes=JsonSerializer.SerializeToUtf8Bytes(initial);
         // Hold the external stream until both publishers are actually waiting at the database.
         await using var guard=await installer.BeginTransactionAsync();
@@ -130,6 +144,7 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         var saved=await db.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",file,db.DatabaseName]);
         Assert.Equal(0,saved.ExitCode);
         var revoked=initial.DeepClone(); revoked["receivers"]![0]!["status"]="revoked";
+        revoked["bindings"]!.AsArray().RemoveAt(2);
         var bytes=JsonSerializer.SerializeToUtf8Bytes(revoked);
         var operation=Guid.NewGuid();
         async Task Drop(string connectionString,bool externalDrop,int ordinal)
@@ -190,6 +205,27 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await prior.OpenAsync();
         Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
         Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,Guid.NewGuid(),default)).Success);
+        await using var restoreAdmin=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Database=untrackedClone}.ConnectionString);
+        await restoreAdmin.OpenAsync();
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"CREATE TEMP TABLE original_owner AS SELECT * FROM platform.integration_receiver_client_owners WHERE client_id='historic-client'");
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"DELETE FROM platform.integration_receiver_client_owners WHERE client_id='historic-client'");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"INSERT INTO platform.integration_receiver_client_owners SELECT * FROM original_owner");
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"UPDATE platform.integration_receiver_client_owners SET generation_id=gen_random_uuid() WHERE client_id='historic-client'");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"UPDATE platform.integration_receiver_client_owners o SET generation_id=b.generation_id FROM original_owner b WHERE o.identity_hash=b.identity_hash");
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"INSERT INTO platform.integration_receiver_client_owners SELECT sha256('extra'::bytea),'https://extra.invalid','extra',gen_random_uuid(),gen_random_uuid(),gen_random_uuid()");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"DELETE FROM platform.integration_receiver_client_owners WHERE client_id='extra'");
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"ALTER TABLE platform.integration_receiver_trust_history DISABLE TRIGGER integration_receiver_client_ownership_guard");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"ALTER TABLE platform.integration_receiver_trust_history ENABLE ALWAYS TRIGGER integration_receiver_client_ownership_guard");
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"CREATE POLICY fixture_partial ON platform.integration_receiver_client_owners AS RESTRICTIVE FOR SELECT TO crm_trust_ownership_reader USING(false)");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"DROP POLICY fixture_partial ON platform.integration_receiver_client_owners");
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
         await PostgresFixture.ExecuteAsync(prior,"DELETE FROM trust_witness_local.rejections");
         Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
         Assert.Equal(2,(await IntegrationReceiverTrustStore.ReadCandidateAsync(prior,default))!.Revision);
