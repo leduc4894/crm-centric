@@ -1,0 +1,9 @@
+{
+  "moduleId": "com.example.demo",
+  "keyId": "demo-stage-20261130",
+  "publicKey": "CQ3GwzxaWNL98dw2HDqxRTZNOAVWoaNtnM8aBqOp7ak=",
+  "status": "active",
+  "allowedOrigins": [
+    "https://moduledemo.ducinvest.com"
+  ]
+}

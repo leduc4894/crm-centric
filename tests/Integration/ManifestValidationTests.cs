@@ -25,6 +25,24 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Stage_receiver_release_verifies_with_the_proposed_origin_bound_public_key()
+    {
+        var directory=Path.Combine(Root,"infra/stage/demo-module");
+        var entry=JsonNode.Parse(File.ReadAllBytes(Path.Combine(directory,"publisher-entry.json")))!;
+        var snapshot=new JsonObject { ["publishers"]=new JsonArray(entry), ["namespaces"]=new JsonArray() };
+        var trust=InstallationTrustSnapshotParser.Parse(1,Encoding.UTF8.GetBytes(snapshot.ToJsonString()));
+        var source=new Uri("https://moduledemo.ducinvest.com/manifest.json");
+        var body=File.ReadAllBytes(Path.Combine(directory,"public/manifest.json"));
+        var sidecar=File.ReadAllBytes(Path.Combine(directory,"public/manifest.json.sig.json"));
+        var verified=PublisherVerifier.Verify(new([..body],source),new([..sidecar],new Uri(source.AbsoluteUri+".sig.json")),trust,exactSidecar:true);
+        var manifest=ManifestValidator.Validate(body,verified);
+        Assert.Equal("https://moduledemo.ducinvest.com/health",InstallationActivationTarget.Health(manifest).AbsoluteUri);
+        Assert.True(IntegrationApprovedAction.Matches(manifest,"demo.echo.v1","https://moduledemo.ducinvest.com/api/v1/actions/echo",
+            ["demo.actions.invoke"],["demo.actions.invoke"]));
+        Assert.Equal(2,manifest.SchemaReferences.Length);
+    }
+
+    [Fact]
     public void Action_evidence_requires_signed_exact_descriptor_and_both_scope_sets()
     {
         var manifest = Validate(Demo());

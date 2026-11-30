@@ -89,3 +89,26 @@ authdemo.ducinvest.com {
         respond 404
     }
 }
+
+moduledemo.ducinvest.com {
+    header {
+        Cache-Control "no-store"
+        X-Content-Type-Options "nosniff"
+    }
+    @release {
+        method GET HEAD
+        path /manifest.json /manifest.json.sig.json /schemas/demo-echo-input.schema.json /schemas/demo-echo-output.schema.json
+    }
+    handle @release {
+        root * /var/www/crm-demo-module/v1.0.0
+        file_server
+    }
+    @pending path /health /.well-known/crm-installation-challenge /api/v1/actions/echo
+    handle @pending {
+        header Content-Type application/json
+        respond `{"reasonToken":"DEMO_INSTALLATION_PENDING","correlationId":"{http.request.uuid}"}` 503
+    }
+    handle {
+        respond 404
+    }
+}

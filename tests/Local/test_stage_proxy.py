@@ -17,7 +17,7 @@ class StageProxyTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0)); port=sock.getsockname()[1]
         source=(ROOT/'infra/stage/Caddyfile').read_text()
-        for host in ('crmdemo.ducinvest.com','authdemo.ducinvest.com'):
+        for host in ('crmdemo.ducinvest.com','authdemo.ducinvest.com','moduledemo.ducinvest.com'):
             source=source.replace(host+' {',f'http://{host}:{port} {{\n    bind 127.0.0.1',1)
         with tempfile.TemporaryDirectory() as tmp:
             config=Path(tmp)/'Caddyfile'; config.write_text('{\n    admin off\n}\n'+source)

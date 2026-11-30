@@ -51,3 +51,11 @@ python3 tests/Local/demo_stage_drill.py --image crm-demo-receiver:drill
 The Compose file does not install a proxy route, issue a certificate, change DNS, publish a database endpoint or start any production worker. Before a separate approved rollout, verify the actual receiver server certificate chain/SAN from the proxy, the gate and issuer trust/revocation configuration, backup/restore and independent security history. Public DNS resolution alone does not establish any of these controls.
 
 External readiness also requires PostgreSQL client certificate revocation evidence, a positive decision from the real gate, a receiver health probe beyond Compose service-start ordering and verified TLS/SNI plus the approved Host header on the actual proxy hop. The local drill checks its HTTPS hostname directly.
+
+## Public release before installation
+
+The version 1.0.0 manifest advertises the receiver's health and echo action. Publish the exact files `public/manifest.json` and `public/manifest.json.sig.json` at the site root, and the repository's `docs/contracts/demo-echo-input.schema.json` and `docs/contracts/demo-echo-output.schema.json` under `/schemas/`. The stage Caddy site serves only these four paths with GET/HEAD. The health, challenge and action paths return correlated HTTP 503 while installation is pending. These responses come from the proxy.
+
+The publisher entry in `publisher-entry.json` is a proposal for the operator's current trust snapshot. Verify its key fingerprint independently and preserve existing publishers, namespaces and trust revision before any authorized update. Keep the release signing key with the publisher. The public host receives neither the signing key nor the trust proposal.
+
+Use an authenticated tenant administrator through the CRM installations UI or API to request installation of `https://moduledemo.ducinvest.com/manifest.json`. Record the returned installation UUID, signed manifest hash and later approved scope. Provision the DB only after the genuine installation binding is available. Start the receiver only after authenticated delivery of the exact generation key. Until the gate and recovery proofs are available, keep action authorization closed.
