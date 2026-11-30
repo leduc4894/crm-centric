@@ -89,5 +89,89 @@ public sealed class KeycloakIssuerAuthorityRealmTests
             Assert.Equal(correlation, failed.CorrelationId);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
+
+        using var allowAudienceOnly = await bootstrap.PutAsJsonAsync(realmPath, new {
+            attributes = new Dictionary<string,string> { ["allowedProtocolMapperTypesForClientAdministrators"] = "oidc-audience-mapper" }
+        });
+        Assert.Equal(HttpStatusCode.NoContent, allowAudienceOnly.StatusCode);
+        const string probeId = "module-native-identity";
+        const string expectedAudience = "https://receiver.example";
+        var probeSecret = Guid.NewGuid().ToString("N");
+        using var createProbe = await authority.PostAsJsonAsync($"{realmPath}/clients", new {
+            clientId = probeId, secret = probeSecret, enabled = false, protocol = "openid-connect", publicClient = false,
+            serviceAccountsEnabled = true, standardFlowEnabled = false, directAccessGrantsEnabled = false, fullScopeAllowed = false,
+            protocolMappers = new[] { new { name = "crm-receiver-audience", protocol = "openid-connect", protocolMapper = "oidc-audience-mapper",
+                config = new Dictionary<string,string> { ["included.custom.audience"] = expectedAudience, ["access.token.claim"] = "true" } } }
+        });
+        Assert.Equal(HttpStatusCode.Created, createProbe.StatusCode);
+        var probePath = $"{realmPath}/clients/{createProbe.Headers.Location!.Segments.Last()}";
+        // Production preparation removes all realm defaults outside the installation's granted scopes.
+        using var defaults = JsonDocument.Parse(await authority.GetByteArrayAsync($"{probePath}/default-client-scopes"));
+        foreach (var scope in defaults.RootElement.EnumerateArray())
+        {
+            using var removed = await authority.DeleteAsync($"{probePath}/default-client-scopes/{scope.GetProperty("id").GetString()}");
+            Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+        }
+        using var enableFixture = await bootstrap.PutAsJsonAsync(probePath, new { enabled = true });
+        Assert.Equal(HttpStatusCode.NoContent, enableFixture.StatusCode);
+        using var stripped = await Token(probeId, probeSecret);
+        Assert.Equal(HttpStatusCode.OK, stripped.StatusCode);
+        using var strippedGrant = JsonDocument.Parse(await stripped.Content.ReadAsByteArrayAsync());
+        var reader = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler();
+        var strippedJwt = reader.ReadJsonWebToken(strippedGrant.RootElement.GetProperty("access_token").GetString());
+        Assert.Equal(probeId, strippedJwt.GetClaim("azp").Value);
+        Assert.False(strippedJwt.TryGetClaim("client_id", out _));
+
+        var serviceScope = scopes.RootElement.EnumerateArray().Single(scope => scope.GetProperty("name").GetString() == "service_account");
+        var serviceScopeUuid = serviceScope.GetProperty("id").GetGuid();
+        var serviceScopePath = $"{realmPath}/client-scopes/{serviceScopeUuid:D}";
+        using var serviceDefinition = JsonDocument.Parse(await authority.GetByteArrayAsync(serviceScopePath));
+        var definition = serviceDefinition.RootElement;
+        Assert.Equal(serviceScopeUuid, definition.GetProperty("id").GetGuid());
+        Assert.Equal("openid-connect", definition.GetProperty("protocol").GetString());
+        Assert.Equal("false", definition.GetProperty("attributes").GetProperty("include.in.token.scope").GetString());
+        var builtins = definition.GetProperty("protocolMappers").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "clientAddress", "clientHost", "client_id" }, builtins
+            .Select(m => m.GetProperty("config").GetProperty("claim.name").GetString()).Order(StringComparer.Ordinal));
+        foreach (var mapper in builtins)
+        {
+            Assert.Equal("oidc-usersessionmodel-note-mapper", mapper.GetProperty("protocolMapper").GetString());
+            var config = mapper.GetProperty("config");
+            Assert.Equal(config.GetProperty("claim.name").GetString(), config.GetProperty("user.session.note").GetString());
+            Assert.Equal("true", config.GetProperty("access.token.claim").GetString());
+        }
+        var identityMapper = builtins.Single(m => m.GetProperty("config").GetProperty("claim.name").GetString() == "client_id");
+        var renamed = System.Text.Json.Nodes.JsonNode.Parse(identityMapper.GetRawText())!;
+        renamed["name"] = "fixture renamed identity mapper";
+        using var forbiddenEdit = await authority.PutAsJsonAsync(
+            $"{serviceScopePath}/protocol-mappers/models/{identityMapper.GetProperty("id").GetString()}", renamed);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenEdit.StatusCode);
+
+        using var attach = await authority.PutAsync($"{probePath}/default-client-scopes/{serviceScopeUuid:D}", null);
+        Assert.Equal(HttpStatusCode.NoContent, attach.StatusCode);
+        var introspectorSecret = Guid.NewGuid().ToString("N");
+        using var introspector = await bootstrap.PostAsJsonAsync($"{realmPath}/clients", new {
+            clientId = expectedAudience, secret = introspectorSecret, publicClient = false, enabled = true, standardFlowEnabled = false
+        });
+        Assert.Equal(HttpStatusCode.Created, introspector.StatusCode);
+        using var issuedProbe = await Token(probeId, probeSecret);
+        Assert.Equal(HttpStatusCode.OK, issuedProbe.StatusCode);
+        using var grant = JsonDocument.Parse(await issuedProbe.Content.ReadAsByteArrayAsync());
+        var accessToken = grant.RootElement.GetProperty("access_token").GetString()!;
+        var jwt = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().ReadJsonWebToken(accessToken);
+        using var check = new HttpRequestMessage(HttpMethod.Post, $"realms/{realm}/protocol/openid-connect/token/introspect");
+        check.Content = new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["token"] = accessToken, ["client_id"] = expectedAudience, ["client_secret"] = introspectorSecret
+        });
+        using var checkedToken = await oidc.SendAsync(check);
+        Assert.Equal(HttpStatusCode.OK, checkedToken.StatusCode);
+        using var introspection = JsonDocument.Parse(await checkedToken.Content.ReadAsByteArrayAsync());
+        Assert.True(introspection.RootElement.GetProperty("active").GetBoolean());
+        Assert.Equal(probeId, introspection.RootElement.GetProperty("client_id").GetString());
+        Assert.Equal(probeId, introspection.RootElement.GetProperty("azp").GetString());
+        Assert.Equal(probeId, jwt.GetClaim("azp").Value);
+        Assert.Contains(expectedAudience, jwt.Audiences);
+        Assert.True(jwt.TryGetClaim("client_id", out var nativeClient) && nativeClient.Value == probeId,
+            "Access token did not contain the native client_id required by the existing receiver contract.");
     }
 }
