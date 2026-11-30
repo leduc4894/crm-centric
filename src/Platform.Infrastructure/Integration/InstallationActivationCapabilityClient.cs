@@ -112,7 +112,7 @@ internal sealed class InstallationActivationCapabilityClient : IAsyncDisposable
         await durable.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<Stream> OpenSocketAsync(IPAddress address,int port,CancellationToken ct)
+    internal static async Task<Stream> OpenSocketAsync(IPAddress address,int port,CancellationToken ct)
     {
         var socket=new Socket(address.AddressFamily,SocketType.Stream,ProtocolType.Tcp);
         try { await socket.ConnectAsync(new IPEndPoint(address,port),ct); return new NetworkStream(socket,ownsSocket:true); }

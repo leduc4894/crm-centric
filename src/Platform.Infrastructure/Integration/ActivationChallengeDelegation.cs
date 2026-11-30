@@ -16,15 +16,16 @@ internal sealed partial class ActivationChallengeDelegation : IDisposable
     private readonly byte[] capability;
     private readonly string role;
     private readonly string appRole;
-    private ActivationChallengeDelegation(Guid id,byte[] capability,string role,string appRole)
-    { this.id=id; this.capability=capability; this.role=role; this.appRole=appRole; }
+    private readonly Uri challengeTarget;
+    private ActivationChallengeDelegation(Guid id,byte[] capability,string role,string appRole,Uri challengeTarget)
+    { this.id=id; this.capability=capability; this.role=role; this.appRole=appRole; this.challengeTarget=challengeTarget; }
     public void Dispose() => CryptographicOperations.ZeroMemory(capability);
     public override string ToString() => nameof(ActivationChallengeDelegation);
 
     internal static async Task<ActivationChallengeDelegation?> EnrollAsync(NpgsqlConnection owner,Guid tenant,Guid installation,Guid work,
-        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct,bool verifyResponse=false)
+        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct,bool verifyResponse=false,bool sendChallenge=false)
     {
-        if (peerSha256.Length!=32) return null;
+        if (peerSha256.Length!=32 || (sendChallenge && !verifyResponse)) return null;
         await using var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
         await DatabaseRoleGrants.ValidateChallengeAuthorityAsync(owner,tx,executorRole,appRole,false,ct);
         await using (var scope=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true),set_config('synchronous_commit','on',true)",owner,tx))
@@ -56,19 +57,19 @@ internal sealed partial class ActivationChallengeDelegation : IDisposable
         {
             await using var save=new NpgsqlCommand("""
                 INSERT INTO platform.activation_challenge_delegations(id,tenant_id,installation_id,work_id,lease,generation,actor_issuer,actor_subject,
-                  login_oid,login_name,peer,capability_hash,evidence_hash,expires_at,verify_response)
-                SELECT $1,$2,$3,$4,$5,$6,$7,$8,r.oid,r.rolname,$9,$10,p.evidence,clock_timestamp()+interval '60 seconds',$14
+                  login_oid,login_name,peer,capability_hash,evidence_hash,expires_at,verify_response,send_challenge)
+                SELECT $1,$2,$3,$4,$5,$6,$7,$8,r.oid,r.rolname,$9,$10,p.evidence,clock_timestamp()+interval '60 seconds',$14,$15
                   FROM platform.lock_challenge_delegation_proof($2,$3,$4,$5,$7,$8,$6) p JOIN pg_roles r ON r.rolname=$11
                   WHERE EXISTS(SELECT FROM platform.installation_credential_deliveries d WHERE d.tenant_id=$2 AND d.installation_id=$3
                     AND d.work_id=$4 AND d.generation_id=$6 AND d.operation_id=$12 AND d.receiver_origin=$13)
                 """,owner,tx);
             foreach (var value in new object[] {id,tenant,installation,work,lease,generation,issuer,subject,peerSha256,
-                SHA256.HashData(capability),executorRole,intent.OperationId,InstallationManifestProjection.Origin(target),verifyResponse})
+                SHA256.HashData(capability),executorRole,intent.OperationId,InstallationManifestProjection.Origin(target),verifyResponse,sendChallenge})
                 save.Parameters.Add(new NpgsqlParameter { Value=value });
             if (await save.ExecuteNonQueryAsync(ct)!=1) return null;
             try { await tx.CommitAsync(ct); }
             catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",id,error); }
-            return new(id,capability.ToArray(),executorRole,appRole);
+            return new(id,capability.ToArray(),executorRole,appRole,target);
         }
         finally { CryptographicOperations.ZeroMemory(capability); }
     }

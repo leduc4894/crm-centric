@@ -4117,6 +4117,9 @@ print(r.stdout.strip())
                                                 var delegated=Assert.Single(outcomes.Where(o=>o is not null))!;
                                                 Assert.Equal(1L,await Exec(owner,countChallenges,tenant,installation));
                                                 Assert.Null(await Race(executor));
+                                                var sendDisabled=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                    (tls,ct)=>fresh.SendChallengeAsync(executor,tls,[peerTls.Root],http,delegated,ct)));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",sendDisabled.Reason);
                                                 using (var capability=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default))
                                                 using (var answer=await http.ChallengeAsync(connector,capability,delegated,default))
                                                 {
@@ -4245,13 +4248,40 @@ print(r.stdout.strip())
                                                 await using (var tx=await operatorSession.BeginTransactionAsync())
                                                     Assert.False(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext,default));
                                                 Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                                                using var sendLost=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
+                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true);
+                                                Assert.NotNull(sendLost);
+                                                var lostChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>sendLost.IssueAsync(executor,tls,[peerTls.Root],ct));
+                                                var lostConnection=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                                await using (var proxy=await PostgresCommitDropProxy.StartAsync(lostConnection.Host!,lostConnection.Port))
+                                                {
+                                                    lostConnection.Host="127.0.0.1"; lostConnection.Port=proxy.Port;
+                                                    await using var interrupted=await executor.CloneWithAsync(lostConnection.ConnectionString);
+                                                    await interrupted.OpenAsync();
+                                                    proxy.DropNextCommitAcknowledgement();
+                                                    var uncertain=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>sendLost.SendChallengeAsync(interrupted,tls,[peerTls.Root],http,lostChallenge,ct)));
+                                                    Assert.True(proxy.DroppedCommit);
+                                                    Assert.Equal("INSTALL_COMMIT_UNKNOWN",uncertain.Reason);
+                                                    Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.challenge_egress_permit AND p.tenant_id=g.tenant_id WHERE g.id=$1 AND p.consumed_at IS NOT NULL",uncertain.CorrelationId));
+                                                }
+                                                var spent=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                    (tls,ct)=>sendLost.SendChallengeAsync(executor,tls,[peerTls.Root],http,lostChallenge,ct)));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",spent.Reason);
                                                 // A fresh operator enrollment is required after permanent response revocation.
                                                 using var replacement=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
-                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true);
+                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true);
                                                 Assert.NotNull(replacement);
                                                 var newChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.IssueAsync(executor,tls,[peerTls.Root],ct));
-                                                using var newPermit=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default);
-                                                using var newAnswer=await http.ChallengeAsync(connector,newPermit,newChallenge,default);
+                                                Task<InstallationActivationResponse> Send(IssuedInstallationChallenge value) =>
+                                                    peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.SendChallengeAsync(executor,tls,[peerTls.Root],http,value,ct));
+                                                var otherPeer=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Other,peerTls.ServerFingerprint,
+                                                    (tls,ct)=>replacement.SendChallengeAsync(executor,tls,[peerTls.Root],http,newChallenge,ct)));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",otherPeer.Reason);
+                                                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Send(newChallenge with {ModuleId="wrong"}));
+                                                using var newAnswer=await Send(newChallenge);
+                                                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Send(newChallenge));
+                                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.challenge_egress_permit AND p.tenant_id=g.tenant_id WHERE g.issued=$1 AND p.consumed_at IS NOT NULL",newChallenge.ChallengeId));
                                                 using var scopedReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
                                                 Task<bool> Observe(NpgsqlConnection session) => peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,async (tls,ct)=>
                                                 {

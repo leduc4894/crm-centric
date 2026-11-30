@@ -28,20 +28,27 @@ internal sealed class InstallationActivationHttpClient : IDisposable
         if (permit.Kind!="challenge" || permit.Installation!=challenge.InstallationId || permit.Target.AbsolutePath!="/.well-known/crm-installation-challenge" || permit.Target.Query.Length!=0)
             throw new BootstrapProcessingException("INSTALL_PERMIT_TARGET_INVALID",permit.Correlation,new InvalidOperationException());
         var body=InstallationChallengeRequest.Serialize(challenge);
-        try { return await SendAsync(connector,permit,HttpMethod.Post,body,ct); }
+        try { return await SendAsync(permit.Target,permit.Correlation,token=>connector.ConnectAsync(permit,token),HttpMethod.Post,body,ct); }
         finally { CryptographicOperations.ZeroMemory(body); }
     }
 
     internal async Task<bool> HealthAsync(InstallationActivationCapabilityClient connector,InstallationActivationCapabilityAttempt permit,CancellationToken ct)
     {
         if (permit.Kind!="health") throw new BootstrapProcessingException("INSTALL_PERMIT_TARGET_INVALID",permit.Correlation,new InvalidOperationException());
-        using var result=await SendAsync(connector,permit,HttpMethod.Get,null,ct);
+        using var result=await SendAsync(permit.Target,permit.Correlation,token=>connector.ConnectAsync(permit,token),HttpMethod.Get,null,ct);
         return InstallationHealthVerifier.IsHealthy(200,"application/json",result.Bytes);
     }
 
-    private async Task<InstallationActivationResponse> SendAsync(InstallationActivationCapabilityClient connector,InstallationActivationCapabilityAttempt permit,HttpMethod method,byte[]? body,CancellationToken ct)
+    internal async Task<InstallationActivationResponse> SendBoundChallengeAsync(Uri target,Guid correlation,IssuedInstallationChallenge challenge,
+        Func<CancellationToken,Task<Stream>> connect,CancellationToken ct)
     {
-        var target=permit.Target;
+        var body=InstallationChallengeRequest.Serialize(challenge);
+        try { return await SendAsync(target,correlation,connect,HttpMethod.Post,body,ct); }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
+    private async Task<InstallationActivationResponse> SendAsync(Uri target,Guid correlation,Func<CancellationToken,Task<Stream>> connect,HttpMethod method,byte[]? body,CancellationToken ct)
+    {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(5));
         using var handler=new SocketsHttpHandler
         {
@@ -50,7 +57,7 @@ internal sealed class InstallationActivationHttpClient : IDisposable
             {
                 if (!string.Equals(context.DnsEndPoint.Host,target.IdnHost,StringComparison.OrdinalIgnoreCase) || context.DnsEndPoint.Port!=target.Port)
                     throw new InvalidOperationException("INSTALL_PERMIT_TARGET_INVALID");
-                return new ValueTask<Stream>(connector.ConnectAsync(permit,token));
+                return new ValueTask<Stream>(connect(token));
             },
             SslOptions=new SslClientAuthenticationOptions
             {
@@ -93,7 +100,7 @@ internal sealed class InstallationActivationHttpClient : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or InvalidOperationException)
-        { throw new BootstrapProcessingException(method==HttpMethod.Post ? "INSTALL_CHALLENGE_UNAVAILABLE" : "INSTALL_HEALTH_UNAVAILABLE",permit.Correlation,error); }
+        { throw new BootstrapProcessingException(method==HttpMethod.Post ? "INSTALL_CHALLENGE_UNAVAILABLE" : "INSTALL_HEALTH_UNAVAILABLE",correlation,error); }
     }
 
     private static bool ValidContentType(HttpContentHeaders headers)
