@@ -156,7 +156,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         }
     }
 
-    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions,string? cancelDuring)
+    private sealed record ReceiverFixture(WebApplication ManifestServer,Uri Origin,IPAddress Address,X509Certificate2 Certificate,
+        string Repository,string ManifestHash);
+
+    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions,string? cancelDuring,ReceiverFixture fixture)
     {
         var credential = await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,
             "issuer","subject",Guid.NewGuid(),vault,default);
@@ -696,7 +699,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(0,await Bind(tenant));
         Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
         Assert.Equal(audiences.Single(a=>a!="https://actions.example.net"),await Exec(owner,"SELECT audience FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2 AND primary_binding",tenant,installation));
-        await CheckPrimaryIssuerObservation(issuer,tls,vault,installation,generation,token);
+        await CheckPrimaryIssuerObservation(issuer,tls,vault,installation,generation,token,vaultServer,fixture);
         var migration=new Platform.Infrastructure.Persistence.Migrations.BoundIssuerPreparation();
         var downgrade=Assert.Single(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
         await using (var rollback=new NpgsqlConnection(db.MigrationConnectionString))
@@ -715,7 +718,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     }
 
     private async Task CheckPrimaryIssuerObservation(KeycloakGateFixture issuer,IssuerAuthorityTlsFixture tls,VaultKv2SecretStore vault,
-        Guid installation,Guid generation,long lease)
+        Guid installation,Guid generation,long lease,VaultFixture vaultServer,ReceiverFixture fixture)
     {
         var role="issuer_observe_"+Guid.NewGuid().ToString("N");
         await using var reader=await CreateAuthorityLoginAsync(role);
@@ -807,9 +810,11 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 Assert.Equal(baseline+1,replies);
                 Assert.True(await Complete(completeGrant,raw,secondaryToken));
                 Assert.Equal(baseline+3,replies);
+                await CheckCombinedPreflight(fixture,vaultServer,vault,tls,provider,reader,role,installation,generation,lease,[raw,secondaryToken]);
+                Assert.Equal(baseline+5,replies);
                 mutateSecondary=true;
                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,secondaryToken));
-                Assert.Equal(baseline+5,replies); // both issuer observations succeeded before CRM rejected the changed set
+                Assert.Equal(baseline+7,replies); // both issuer observations succeeded before CRM rejected the changed set
                 await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET scopes=array_remove(scopes,'test.changed') WHERE tenant_id=$1 AND operation_id=$2",tenant,clients[1].Operation);
                 using var secondarySecret=await vault.ReadExactAsync(new(clients[1].Operation,generation,"issuer-client",clients[1].Fingerprint),1,default);
                 using var revocation=await oidc.PostAsync("realms/modules/protocol/openid-connect/revoke",new FormUrlEncodedContent(new Dictionary<string,string>{
@@ -821,7 +826,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 using var sampled=JsonDocument.Parse(await inactive.Content.ReadAsByteArrayAsync());
                 Assert.False(sampled.RootElement.GetProperty("active").GetBoolean());
                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,secondaryToken));
-                Assert.Equal(baseline+7,replies);
+                Assert.Equal(baseline+9,replies);
                 var priorRevoke=replies;
                 revoke=true;
                 var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
@@ -842,6 +847,87 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             });
         }
         finally { CryptographicOperations.ZeroMemory(gateSecret); }
+    }
+
+    private async Task CheckCombinedPreflight(ReceiverFixture fixture,VaultFixture vaultServer,VaultKv2SecretStore vault,
+        IssuerAuthorityTlsFixture tls,EnrolledIssuerObservation issuer,NpgsqlConnection issuerReader,string issuerRole,
+        Guid installation,Guid generation,long lease,string[] tokens)
+    {
+        var role="preflight_receiver_"+Guid.NewGuid().ToString("N");
+        await using var executor=await CreateAuthorityLoginAsync(role);
+        await DatabaseRoleGrants.ApplyChallengeAuthorityAsync(owner,role,db.ApplicationRole,default);
+        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length=0; ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length_on_error=0");
+        await executor.CloseAsync(); await executor.OpenAsync();
+        var peer=tls.Client.GetCertHash(HashAlgorithmName.SHA256);
+        Guid operation; string fingerprint;
+        await using (var command=new NpgsqlCommand("SELECT operation_id,binding_fingerprint FROM platform.installation_credential_intents WHERE tenant_id=$1 AND generation_id=$2 AND purpose='challenge'",owner))
+        {
+            command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(generation);
+            await using var row=await command.ExecuteReaderAsync(); Assert.True(await row.ReadAsync());
+            operation=row.GetGuid(0); fingerprint=row.GetString(1);
+        }
+        using var scoped=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",await vaultServer.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
+        using var http=new InstallationActivationHttpClient(fixture.Certificate);
+        var runtime=new EnrolledInstallationPreflight.Runtime(executor,issuerReader,[tls.Root],http,scoped,issuer);
+        Task<EnrolledInstallationPreflight?> Enroll()=>EnrolledInstallationPreflight.EnrollAsync(owner,tenant,installation,work,lease,generation,
+            role,issuerRole,db.ApplicationRole,peer,runtime,default);
+        Assert.Null(await Enroll()); // delivery receipt is required
+        var target=new Uri(fixture.Origin,"/.well-known/crm-installation-challenge");
+        var descriptor=string.Join("\n","crm-demo-binding-v1",tenant,installation,generation,operation,"1",fingerprint,await vault.ReadProviderPinAsync(default),target.AbsoluteUri);
+        var directory=Directory.CreateTempSubdirectory("crm-combined-preflight-").FullName;
+        try
+        {
+            var start=new System.Diagnostics.ProcessStartInfo("/usr/bin/python3") {RedirectStandardOutput=true,RedirectStandardError=true};
+            foreach(var arg in new[]{Path.Combine(fixture.Repository,"tests/Integration/delivery-sshd-fixture.py"),directory,
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(descriptor))),fixture.Address.ToString()}) start.ArgumentList.Add(arg);
+            using var sshd=System.Diagnostics.Process.Start(start)!;
+            try
+            {
+                var port=int.Parse((await sshd.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
+                using (var ready=new TcpClient())
+                {
+                    for (var attempt=0;;attempt++)
+                    {
+                        try { await ready.ConnectAsync(fixture.Address,port); break; }
+                        catch(SocketException) when(attempt<20) { await Task.Delay(50); }
+                    }
+                }
+                var recipient=new InstallationSshRecipient(target,fixture.Address,port,Environment.UserName,Path.Combine(directory,"client"),
+                    Path.Combine(directory,"known"),[System.Net.IPNetwork.Parse(fixture.Address+"/32")]);
+                var delivered=await InstallationCredentialDelivery.DeliverAsync(owner,tenant,installation,work,lease,"issuer","subject",vault,recipient,Guid.NewGuid(),default);
+                Assert.True(delivered.Confirmed);
+                using var preflight=await Enroll(); Assert.NotNull(preflight);
+                await fixture.ManifestServer.StopAsync();
+                using var expected=await vault.ReadExactAsync(new(operation,generation,"challenge",fingerprint),1,default);
+                var dll=Path.Combine(fixture.Repository,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+                await IndependentReceiverTests.WithHttpsReceiverAsync(dll,directory,fixture.Origin,fixture.Certificate,installation,
+                    fixture.ManifestHash,Path.Combine(directory,"challenge.key"),expected.Bytes,async client=>
+                {
+                    const string audits="SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2";
+                    var baselineAudit=await Exec(owner,audits,tenant,installation);
+                    var pending=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,(stream,ct)=>
+                        preflight.RunAsync(stream,tokens,ct));
+                    Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",pending.Reason);
+                    Assert.NotEqual(Guid.Empty,pending.Correlation);
+                    Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND generation=$3 AND id=$4",tenant,installation,generation,pending.Challenge));
+                    Assert.Equal(true,await Exec(owner,"SELECT phase='activating' AND active_generation_id IS NULL FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                    using var another=await Enroll(); Assert.NotNull(another);
+                    const string issuedCount="SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND generation=$3";
+                    var beforeRejected=await Exec(owner,issuedCount,tenant,installation,generation);
+                    var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,(stream,ct)=>
+                        another.RunAsync(stream,[tokens[0]],ct)));
+                    Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",refused.Reason);
+                    Assert.NotEqual(Guid.Empty,refused.CorrelationId);
+                    Assert.Equal(beforeRejected,await Exec(owner,issuedCount,tenant,installation,generation));
+                    Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND generation=$3 AND consumed_at IS NOT NULL",tenant,installation,generation));
+                    Assert.Equal(baselineAudit,await Exec(owner,audits,tenant,installation));
+                    using var action=await client.PostAsJsonAsync("api/v1/actions/echo",new {});
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
+                });
+            }
+            finally { if (!sshd.HasExited) sshd.Kill(entireProcessTree:true); await sshd.WaitForExitAsync(); }
+        }
+        finally { Directory.Delete(directory,true); }
     }
 
     private async Task<NpgsqlConnection> CreateAuthorityLoginAsync(string role)
@@ -3945,7 +4031,8 @@ print(r.stdout.strip())
                             await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
                             if (scenario is "bound-module-preparation" or "bound-module-no-actions")
                             {
-                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions",cancelDuring);
+                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions",cancelDuring,
+                                    new(server,new Uri(origin),address,certificate,root.FullName,Convert.ToHexStringLower(SHA256.HashData(body))));
                                 return;
                             }
                             var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");
