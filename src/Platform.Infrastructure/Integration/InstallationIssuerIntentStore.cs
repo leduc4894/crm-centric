@@ -63,9 +63,10 @@ internal static class InstallationIssuerIntentStore
             {
                 var endpoint=new Uri(action.GetProperty("endpoint").GetString()!,UriKind.Absolute);
                 if (InstallationManifestProjection.Origin(endpoint)!=audience) continue;
+                var required=action.GetProperty("requiredScopes").EnumerateArray().Select(scope => scope.GetString()!).ToArray();
+                if (required.Any(scope => !granted.Contains(scope))) continue;
                 matchingAction=true;
-                foreach (var scope in action.GetProperty("requiredScopes").EnumerateArray())
-                    if (scope.GetString() is { } value && granted.Contains(value)) scopes.Add(value);
+                foreach (var scope in required) scopes.Add(scope);
             }
         if (actionAudience is not null && !matchingAction) return null;
         var ordered=scopes.Order(StringComparer.Ordinal).ToArray();

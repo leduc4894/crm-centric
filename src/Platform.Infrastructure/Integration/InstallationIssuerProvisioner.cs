@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace Platform.Infrastructure.Integration;
 
-internal enum IssuerProvisionResult { Disabled,GuardRejected,RemediationRequired }
+internal enum IssuerProvisionResult { Disabled,NotRequired,GuardRejected,RemediationRequired }
 internal sealed record IssuerProvisionOutcome(IssuerProvisionResult Result,string Reason,Guid CorrelationId);
 
 // Unregistered orchestration. An outcome records that a client was observed

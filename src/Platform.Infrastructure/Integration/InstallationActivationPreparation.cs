@@ -1,5 +1,6 @@
 using Npgsql;
 using Platform.Infrastructure.Persistence;
+using System.Data;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -23,9 +24,27 @@ internal static class InstallationActivationPreparation
             return challenge.Result==CredentialProvisionResult.GuardRejected
                 ? new(IssuerProvisionResult.GuardRejected,challenge.Reason,challenge.CorrelationId)
                 : new(IssuerProvisionResult.RemediationRequired,challenge.Reason,challenge.CorrelationId);
-        var intent=await InstallationIssuerIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,
-            adminOrigin,realm,gateAudience,correlation,ct,issuerWorker:issuerWorker);
-        if (intent is null) return new(IssuerProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
-        return await InstallationIssuerProvisioner.ProvisionAsync(connection,tenant,installation,work,token,issuer,subject,intent,vault,keycloak,adminToken,ct,issuerWorker);
+        string[] audiences;
+        await using (var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
+        {
+            var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
+            var current=proof is null ? null : await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
+            if (proof is null || current is null || current.State!="stored" || current.VaultVersion!=1 || current.ApprovalRevision!=proof.ApprovalRevision ||
+                current.Fingerprint!=InstallationCredentialIntentStore.Fingerprint(tenant,installation,issuer,subject,proof))
+                return new(IssuerProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
+            try { audiences=InstallationIssuerAudiences.Select(proof.Proof.Manifest,proof.GrantedScopes,proof.ApprovedOrigins,proof.Proof.AllowedOrigins); }
+            catch (InvalidOperationException) { return new(IssuerProvisionResult.GuardRejected,"INSTALL_EGRESS_DENIED",correlation); }
+            await transaction.CommitAsync(ct);
+        }
+        if (audiences.Length==0) return new(IssuerProvisionResult.NotRequired,"INSTALL_ISSUER_NOT_REQUIRED",correlation);
+        foreach (var audience in audiences)
+        {
+            var intent=await InstallationIssuerIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,
+                adminOrigin,realm,gateAudience,correlation,ct,audience,issuerWorker);
+            if (intent is null) return new(IssuerProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
+            var result=await InstallationIssuerProvisioner.ProvisionAsync(connection,tenant,installation,work,token,issuer,subject,intent,vault,keycloak,adminToken,ct,issuerWorker);
+            if (result.Result!=IssuerProvisionResult.Disabled) return result;
+        }
+        return new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation);
     }
 }

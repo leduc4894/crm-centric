@@ -157,6 +157,21 @@ public class ManifestValidationTests
     }
 
     [Fact]
+    public void Issuer_audiences_include_each_approved_action_origin_and_reject_unapproved_origins()
+    {
+        var demo=Demo();
+        var extra=demo["actions"]![0]!.DeepClone(); extra["id"]="demo.echo2.v1"; extra["endpoint"]="https://actions.example.net/run";
+        demo["actions"]!.AsArray().Add(extra);
+        var manifest=Validate(demo);
+        string[] allowed=["https://demo.example.net","https://actions.example.net"];
+        string[] scopes=["demo.actions.invoke"];
+        Assert.Empty(InstallationIssuerAudiences.Select(manifest,[],[],allowed));
+        Assert.Throws<InvalidOperationException>(() => InstallationIssuerAudiences.Select(manifest,scopes,[],allowed));
+        Assert.Throws<InvalidOperationException>(() => InstallationIssuerAudiences.Select(manifest,scopes,["https://actions.example.net"],["https://demo.example.net"]));
+        Assert.Equal(new[] { "https://actions.example.net","https://demo.example.net" },InstallationIssuerAudiences.Select(manifest,scopes,["https://actions.example.net"],allowed));
+    }
+
+    [Fact]
     public async Task SignedDemoUsesExactPinnedSchemas()
     {
         var entry = new PublisherTrustEntry(Module, "fixture-publisher-1",
