@@ -234,7 +234,7 @@ internal sealed class KeycloakClientProvision : IDisposable
             if (!await RemoveExtraScopesAsync(adminToken,realm,operation,ExpectedDefaults(scopes),deadline.Token)) return false;
             if (!await Check("/default-client-scopes",root => root.ValueKind==JsonValueKind.Array &&
                 root.EnumerateArray().All(item => identityScope is null || item.GetProperty("name").GetString() != KeycloakModuleIdentityScope.ScopeName ||
-                    item.GetProperty("id").GetGuid() == identityScope.ScopeId) &&
+                    (item.TryGetProperty("id",out var id) && id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var uuid) && uuid == identityScope.ScopeId)) &&
                 root.EnumerateArray().Select(item => item.GetProperty("name").GetString()).Order(StringComparer.Ordinal).SequenceEqual(ExpectedDefaults(scopes).Order(StringComparer.Ordinal),StringComparer.Ordinal))) return false;
             if (!await Check("/optional-client-scopes",root => root.ValueKind==JsonValueKind.Array && root.GetArrayLength()==0)) return false;
             return await Check("/protocol-mappers/models",root => {
@@ -245,7 +245,10 @@ internal sealed class KeycloakClientProvision : IDisposable
                     if (!mappers.TryGetValue(name,out var mapper) || mapper.GetProperty("protocol").GetString()!="openid-connect" ||
                         mapper.GetProperty("protocolMapper").GetString()!=type) return false;
                     var config=mapper.GetProperty("config");
-                    return config.GetProperty(field).GetString()==value && config.GetProperty("access.token.claim").GetString()=="true" &&
+                    return (identityScope is null || (config.GetPropertyCount()==5 &&
+                        config.GetProperty("introspection.token.claim").GetString()=="true" &&
+                        config.GetProperty("userinfo.token.claim").GetString()=="false")) &&
+                        config.GetProperty(field).GetString()==value && config.GetProperty("access.token.claim").GetString()=="true" &&
                         config.GetProperty("id.token.claim").GetString()=="false";
                 }
                 return (identityScope is not null || Mapper("crm-client-identity","oidc-hardcoded-claim-mapper","claim.value",clientId) &&
