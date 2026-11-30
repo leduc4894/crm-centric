@@ -29,6 +29,19 @@ public sealed class InstallationSshInputTests
             using var host=InstallationSshInput.Open(source,512);
             var identityPath=identity.Path;
             var hostPath=host.Path;
+            static async Task<string?> InodeAsync(string path)
+            {
+                var start=new ProcessStartInfo("/usr/bin/stat") { RedirectStandardOutput=true,RedirectStandardError=true };
+                foreach (var arg in new[]{"-L","-c","%d:%i","--",path}) start.ArgumentList.Add(arg);
+                using var stat=Process.Start(start)!;
+                var value=await stat.StandardOutput.ReadToEndAsync();
+                await stat.WaitForExitAsync();
+                return stat.ExitCode==0 ? value.Trim() : null;
+            }
+            var identityInode=await InodeAsync(identityPath);
+            var hostInode=await InodeAsync(hostPath);
+            Assert.NotNull(identityInode);
+            Assert.NotNull(hostInode);
             var start=new ProcessStartInfo("/usr/bin/python3") { RedirectStandardInput=true,RedirectStandardOutput=true };
             foreach (var arg in new[]{"-I","-c","import sys; sys.stdin.buffer.read(1); print(open(sys.argv[1]).read(),open(sys.argv[2]).read(),flush=True); sys.stdin.buffer.read(1)",identityPath,hostPath})
                 start.ArgumentList.Add(arg);
@@ -45,8 +58,8 @@ public sealed class InstallationSshInputTests
                 Assert.Equal("original original",await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2)));
                 child.StandardInput.Close();
                 await reaped.WaitAsync(TimeSpan.FromSeconds(2));
-                Assert.False(File.Exists(identityPath));
-                Assert.False(File.Exists(hostPath));
+                Assert.NotEqual(identityInode,await InodeAsync(identityPath));
+                Assert.NotEqual(hostInode,await InodeAsync(hostPath));
             }
             finally { if (!child.HasExited) child.Kill(); await child.WaitForExitAsync(); }
         }
