@@ -1,0 +1,25 @@
+services:
+  vault:
+    image: hashicorp/vault@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    user: "100:1000"
+    command: [server]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    volumes:
+      - vault-data:/vault/data
+      - ./vault.hcl:/vault/config/vault.hcl:ro
+      - ${VAULT_PKI_DIR}:/vault/tls:ro
+    networks:
+      vault-private:
+        aliases: [vault.crm-demo.internal]
+volumes:
+  vault-data:
+    name: crm-demo-vault-data
+    external: true
+networks:
+  vault-private:
+    name: crm-demo-vault
+    internal: true
