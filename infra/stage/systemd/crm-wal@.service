@@ -1,7 +1,7 @@
 [Unit]
 Description=CRM PostgreSQL WAL operation %i
 After=docker.service
-Requires=docker.service
+Wants=docker.service
 
 [Service]
 Type=oneshot

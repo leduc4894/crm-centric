@@ -58,3 +58,18 @@ class WalHostTests(unittest.TestCase):
         self.assertEqual((code, message), (0, ''))
         self.assertIn(self.container['Id'], docker.call_args.args[0])
         self.assertEqual(docker.call_args.args[0][-1], 'backup')
+
+    def test_timer_runs_error_reporter_even_when_docker_fails_to_start(self):
+        from configparser import ConfigParser
+        unit = ConfigParser(interpolation=None)
+        unit.read(SCRIPT.parent / 'systemd/crm-wal@.service')
+        self.assertIn('docker.service', unit['Unit']['After'].split())
+        self.assertIn('docker.service', unit['Unit'].get('Wants', '').split())
+        self.assertNotIn('docker.service', unit['Unit'].get('Requires', '').split())
+        self.assertIn('crm-stage-wal-host.py', unit['Service']['ExecStart'])
+
+    def test_docker_unavailable_returns_correlated_inspect_failure(self):
+        code, message, docker = self.invoke([FileNotFoundError('private-fixture-value')])
+        self.assertEqual(code, 1)
+        self.assertRegex(message, r'^WAL_DOCKER_INSPECT_FAILED correlation=[0-9a-f-]{36}\n$')
+        self.assertEqual(docker.call_count, 1)
