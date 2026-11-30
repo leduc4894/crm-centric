@@ -46,6 +46,7 @@ public static class DatabaseRoleGrants
         "platform.record_installation_vault_binding_verified(uuid,uuid,bigint,uuid,uuid,text)",
         "platform.begin_installation_vault_disable(uuid,uuid,bigint,uuid,uuid)",
         "platform.mark_installation_vault_retired(uuid,uuid,bigint,uuid,uuid)",
+        "platform.get_disable_issuer_secret(uuid,uuid,bigint)", "platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)",
         "platform.finish_installation_disable(uuid,uuid,bigint)"
     ];
 
@@ -317,6 +318,13 @@ public static class DatabaseRoleGrants
                   AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
                    ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent')))
+            ) AND (
+              (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)') IS NULL AND to_regprocedure('platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)') IS NULL) OR
+              (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)'),
+                    to_regprocedure('platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                  AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                 FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('get_disable_issuer_secret','advance_disable_issuer_secret'))
             ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)') IS NULL) OR
               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)')

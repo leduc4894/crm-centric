@@ -45,6 +45,58 @@ internal static class InstallationDisableWorker
         if (!profileFresh() || !await vault.RetirementPolicyIsSafeAsync(binding,ct) || !profileFresh()) return false;
         if (!await disableIssuer(issuer,ct) || !profileFresh()) return false;
         if (!await StageAsync("SELECT platform.mark_installation_issuer_revoked($1,$2,$3,$4)",issuer.ClientUuid)) return false;
+        while (true)
+        {
+            Guid issuerOperation,issuerGeneration; string issuerFingerprint,provisionState,retirementState,adminOrigin,realm,audience;
+            await using (var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
+            {
+                await using var command=new NpgsqlCommand("SELECT * FROM platform.get_disable_issuer_secret($1,$2,$3)",connection,transaction);
+                command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(operation); command.Parameters.AddWithValue(token);
+                await using (var reader=await command.ExecuteReaderAsync(ct))
+                {
+                    if (!await reader.ReadAsync(ct)) break;
+                    issuerOperation=reader.GetGuid(0); issuerGeneration=reader.GetGuid(1); issuerFingerprint=reader.GetString(2);
+                    provisionState=reader.GetString(3); retirementState=reader.GetString(4); adminOrigin=reader.GetString(5); realm=reader.GetString(6); audience=reader.GetString(7);
+                }
+                if (!profileFresh()) return false;
+                try { await transaction.CommitAsync(ct); }
+                catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }
+            }
+            if (!profileFresh()) return false;
+            if (retirementState=="pending" && provisionState=="prepared")
+            {
+                if (!await StageAsync("SELECT platform.advance_disable_issuer_secret($1,$2,$3,$4,$5,$6)",issuerOperation,"pending","retired")) return false;
+                continue;
+            }
+            if (retirementState=="pending")
+            {
+                if (provisionState is "client_creating" or "client_disabled")
+                {
+                    var target=new InstallationDisableIssuer(adminOrigin+"/realms/"+realm,KeycloakClientProvision.ClientIdFor(installation,issuerGeneration,audience),audience,adminOrigin,realm,issuerOperation,correlation);
+                    if (!await disableIssuer(target,ct) || !profileFresh()) return false;
+                }
+                if (!await StageAsync("SELECT platform.advance_disable_issuer_secret($1,$2,$3,$4,$5,$6)",issuerOperation,"pending","issuer_revoked")) return false;
+                continue;
+            }
+            if (retirementState=="issuer_revoked")
+            {
+                if (!await StageAsync("SELECT platform.advance_disable_issuer_secret($1,$2,$3,$4,$5,$6)",issuerOperation,"issuer_revoked","retiring")) return false;
+                continue;
+            }
+            if (retirementState!="retiring") return false;
+            var issuerBinding=new VaultSecretBinding(issuerOperation,issuerGeneration,"issuer-client",issuerFingerprint);
+            if (!await vault.RetirementPolicyIsSafeAsync(issuerBinding,ct) || !profileFresh()) return false;
+            var issuerObservation=await vault.ObserveRetirementAsync(issuerBinding,1,ct);
+            if (!profileFresh()) return false;
+            if (issuerObservation==VaultRetirementObservation.Present)
+            {
+                await vault.RetireExactAsync(issuerBinding,1,ct);
+                if (!profileFresh()) return false;
+                issuerObservation=await vault.ObserveRetirementAsync(issuerBinding,1,ct);
+            }
+            if (issuerObservation!=VaultRetirementObservation.Retired || !profileFresh() || !await vault.RetirementPolicyIsSafeAsync(issuerBinding,ct)) return false;
+            if (!await StageAsync("SELECT platform.advance_disable_issuer_secret($1,$2,$3,$4,$5,$6)",issuerOperation,"retiring","retired")) return false;
+        }
         if (!await StageAsync("SELECT platform.begin_installation_vault_disable($1,$2,$3,$4,$5)",credential,generation))
         {
             using (await vault.ReadExactAsync(binding,1,ct)) { }
