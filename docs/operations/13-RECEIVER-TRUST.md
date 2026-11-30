@@ -70,3 +70,15 @@ The operator can run `crm-migrate --issuer-binding <absolute-protected-json-path
 The [stage WAL runbook](16-STAGE-WAL.md) covers encrypted physical backups and archive checks. Reconcile acknowledged security history, independent replay reservations, external credentials and the recovery barrier before authorizing any restored state.
 
 For an operator profile with an independent witness, use the witnessed publish and verify commands in the [security history runbook](18-SECURITY-HISTORY.md). They cover receiver-trust revisions and permanent client ownership. Global recovery admission remains closed.
+
+## Bind clients from a completed preparation receipt
+
+On the migration host, use the schema-owner connection for an installation in the `activating` phase. Supply the receipt's tenant, installation, generation, work ID and integer claim token.
+
+```sh
+crm-migrate --bind-prepared-issuer-clients TENANT_UUID INSTALLATION_UUID GENERATION_UUID WORK_UUID CLAIM_TOKEN
+```
+
+Each approved action audience needs an active receiver binding for the prepared client with matching scopes. The command verifies the signed manifest, current approval, publisher trust revision, authority enrollment and recorded disabled clients. It registers the entire receipt and writes its audit entries in one CRM transaction. The manifest base origin is primary when present, otherwise the first audience in canonical order is primary. An empty receipt, incomplete receiver policy, inconsistent existing bindings or an obsolete receipt fails closed. A retry with the same arguments under the same policy can reconcile an unknown COMMIT.
+
+This operation records client identities. Activation still requires current evidence from the issuer, receiver and recovery controls. The recorded preparation receipt describes the issuer observation at preparation time.

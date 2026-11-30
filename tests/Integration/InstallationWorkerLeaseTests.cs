@@ -628,6 +628,26 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var replays=await Task.WhenAll(Prepare(tls.Client),Prepare(tls.Client,connection:concurrent));
         Assert.All(replays,result=>Assert.Equal(IssuerProvisionResult.Disabled,result.Result));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1 AND work_id=$2 AND claim_token=$3",tenant,work,token));
+        var generation=Assert.IsType<Guid>(await Exec(owner,"SELECT DISTINCT generation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
+        var audiences=Assert.IsType<string[]>(await Exec(owner,"SELECT array_agg(audience ORDER BY audience) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
+        var receiver=Guid.NewGuid();
+        byte[] ReceiverSnapshot(IEnumerable<string> destinations) => JsonSerializer.SerializeToUtf8Bytes(new {
+            receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status="active" } },
+            bindings=destinations.Select(audience=>new { issuer="https://issuer.example/realms/modules",clientId=KeycloakClientProvision.ClientIdFor(installation,generation,audience),
+                audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { "demo.actions.invoke" },status="active" })
+        });
+        async Task<int> Bind(Guid requestedTenant) => (await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,
+            arguments:["--bind-prepared-issuer-clients",requestedTenant.ToString(),installation.ToString(),generation.ToString(),work.ToString(),token.ToString()])).ExitCode;
+        Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,ReceiverSnapshot(audiences.Where(a=>a!="https://actions.example.net")),0,Guid.NewGuid(),default));
+        Assert.NotEqual(0,await Bind(tenant));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
+        Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,ReceiverSnapshot(audiences),1,Guid.NewGuid(),default));
+        Assert.NotEqual(0,await Bind(other));
+        Assert.Equal(0,await Bind(tenant));
+        Assert.Equal(0,await Bind(tenant));
+        Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
+        Assert.Equal(audiences.Single(a=>a!="https://actions.example.net"),await Exec(owner,"SELECT audience FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2 AND primary_binding",tenant,installation));
         var migration=new Platform.Infrastructure.Persistence.Migrations.BoundIssuerPreparation();
         var downgrade=Assert.Single(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
         await using (var rollback=new NpgsqlConnection(db.MigrationConnectionString))

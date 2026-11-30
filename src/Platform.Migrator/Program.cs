@@ -86,6 +86,27 @@ if (args.FirstOrDefault() == "--membership-baseline")
         return 1;
     }
 }
+if (args.FirstOrDefault()=="--bind-prepared-issuer-clients")
+{
+    try
+    {
+        if (args.Length!=6 || !long.TryParse(args[5],out var claim) || claim<=0) throw new ArgumentException();
+        var options=DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        await using var connection=new NpgsqlConnection(options.ConnectionString);
+        await connection.OpenAsync();
+        if (!await PreparedIssuerBindings.RegisterAsync(connection,Guid.ParseExact(args[1],"D"),Guid.ParseExact(args[2],"D"),
+            Guid.ParseExact(args[3],"D"),Guid.ParseExact(args[4],"D"),claim,Guid.ParseExact(correlationId,"N"),CancellationToken.None))
+            throw new InvalidOperationException();
+        ProcessDiagnostic.Write(Console.Out,"crm-migrate","prepared_issuer_bindings_recorded",correlationId,status:"recorded");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","prepared_issuer_bindings_failed",correlationId,
+            reasonToken:error is BootstrapProcessingException { Reason:"INSTALL_COMMIT_UNKNOWN" } ? "INSTALL_COMMIT_UNKNOWN" : "INSTALL_ISSUER_BINDING_UNAVAILABLE");
+        return 1;
+    }
+}
 if (args.Length==2 && args[0]=="--issuer-binding")
 {
     byte[]? bytes=null;

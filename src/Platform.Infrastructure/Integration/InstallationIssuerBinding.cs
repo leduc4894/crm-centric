@@ -30,6 +30,16 @@ internal static class InstallationIssuerBinding
             if (await installationCommand.ExecuteScalarAsync(ct) is not Guid) return false;
         }
         var trust=await IntegrationReceiverTrustStore.ReadLockedAsync(connection,transaction,ct); if (trust is null) return false;
+        var result=await RegisterLockedAsync(connection,transaction,tenant,installation,generation,issuer,client,audience,adminOrigin,realm!,clientUuid,correlation,trust,ct);
+        try { await transaction.CommitAsync(ct); }
+        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }
+        return result;
+    }
+
+    internal static async Task<bool> RegisterLockedAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,Guid tenant,Guid installation,
+        Guid generation,string issuer,string client,string audience,string adminOrigin,string realm,Guid clientUuid,Guid correlation,
+        VersionedIntegrationReceiverTrust trust,CancellationToken ct)
+    {
         var bindings=trust.Snapshot.Bindings.Where(b => b.Active && b.Issuer==issuer && b.ClientId==client && b.Audience==audience &&
             b.TenantId==tenant && b.InstallationId==installation && b.GenerationId==generation).Take(2).ToArray();
         if (bindings.Length!=1 || !trust.Snapshot.Receivers.Any(r => r.Id==bindings[0].ReceiverId && r.Active)) return false;
@@ -38,9 +48,6 @@ internal static class InstallationIssuerBinding
         command.Parameters.AddWithValue("receiver",bindings[0].ReceiverId); command.Parameters.AddWithValue("revision",trust.Revision); command.Parameters.AddWithValue("issuer",issuer);
         command.Parameters.AddWithValue("client",client); command.Parameters.AddWithValue("audience",audience); command.Parameters.AddWithValue("origin",adminOrigin);
         command.Parameters.AddWithValue("realm",realm); command.Parameters.AddWithValue("uuid",clientUuid); command.Parameters.AddWithValue("correlation",correlation);
-        var result=await command.ExecuteScalarAsync(ct) is true;
-        try { await transaction.CommitAsync(ct); }
-        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }
-        return result;
+        return await command.ExecuteScalarAsync(ct) is true;
     }
 }
