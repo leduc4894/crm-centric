@@ -730,19 +730,22 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Null(await PrimaryIssuerObservationGrant.EnrollAsync(owner,other,installation,generation,work,lease,role,db.ApplicationRole,peer,default));
         using var grant=await PrimaryIssuerObservationGrant.EnrollAsync(owner,tenant,installation,generation,work,lease,role,db.ApplicationRole,peer,default);
         Assert.NotNull(grant);
+        using var completeGrant=await PrimaryIssuerObservationGrant.EnrollAsync(owner,tenant,installation,generation,work,lease,role,db.ApplicationRole,peer,default,complete:true);
+        Assert.NotNull(completeGrant);
         var denied=await Assert.ThrowsAsync<PostgresException>(()=>Exec(reader,"SELECT * FROM platform.primary_issuer_observation_grants"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
-        string clientId; Guid operation; string fingerprint;
+        var clients=new List<(string Client,Guid Operation,string Fingerprint)>();
         await using (var row=new NpgsqlCommand("""
             SELECT b.client_id,b.client_uuid,x.binding_fingerprint FROM platform.installation_issuer_bindings b
             JOIN platform.installation_issuer_provision_intents x ON (x.tenant_id,x.operation_id)=(b.tenant_id,b.client_uuid)
-            WHERE b.tenant_id=$1 AND b.installation_id=$2 AND b.generation_id=$3 AND b.primary_binding
+            WHERE b.tenant_id=$1 AND b.installation_id=$2 AND b.generation_id=$3 ORDER BY b.audience COLLATE "C"
             """,owner))
         {
             foreach (var value in new[]{tenant,installation,generation}) row.Parameters.Add(new NpgsqlParameter { Value=value });
-            await using var values=await row.ExecuteReaderAsync(); Assert.True(await values.ReadAsync());
-            clientId=values.GetString(0); operation=values.GetGuid(1); fingerprint=values.GetString(2);
+            await using var values=await row.ExecuteReaderAsync();
+            while (await values.ReadAsync()) clients.Add((values.GetString(0),values.GetGuid(1),values.GetString(2)));
         }
+        Assert.Equal(2,clients.Count);
         using var providerAdmin=new HttpClient {BaseAddress=issuer.Endpoint};
         providerAdmin.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",issuer.AdminToken);
         const string gate="module-gate";
@@ -752,16 +755,20 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             using var gateClient=await providerAdmin.PostAsJsonAsync("admin/realms/modules/clients",new {clientId=gate,secret=Encoding.ASCII.GetString(gateSecret),
                 enabled=true,publicClient=false,serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false,fullScopeAllowed=false});
             Assert.Equal(HttpStatusCode.Created,gateClient.StatusCode);
-            using var enabled=await providerAdmin.PutAsJsonAsync("admin/realms/modules/clients/"+operation.ToString("D"),new {enabled=true});
-            Assert.Equal(HttpStatusCode.NoContent,enabled.StatusCode);
-            using var stored=await vault.ReadExactAsync(new(operation,generation,"issuer-client",fingerprint),1,default);
             using var oidc=new HttpClient {BaseAddress=issuer.Endpoint};
-            using var issued=await oidc.PostAsync("realms/modules/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
-                ["client_id"]=clientId,["client_secret"]=Base64Url.EncodeToString(stored.Bytes.Span),["grant_type"]="client_credentials"}));
-            Assert.Equal(HttpStatusCode.OK,issued.StatusCode);
-            using var document=JsonDocument.Parse(await issued.Content.ReadAsByteArrayAsync());
-            var raw=document.RootElement.GetProperty("access_token").GetString()!;
-            var replies=0; var revoke=false;
+            async Task<string> Issue((string Client,Guid Operation,string Fingerprint) client)
+            {
+                using var enabled=await providerAdmin.PutAsJsonAsync("admin/realms/modules/clients/"+client.Operation.ToString("D"),new {enabled=true});
+                Assert.Equal(HttpStatusCode.NoContent,enabled.StatusCode);
+                using var stored=await vault.ReadExactAsync(new(client.Operation,generation,"issuer-client",client.Fingerprint),1,default);
+                using var issued=await oidc.PostAsync("realms/modules/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
+                    ["client_id"]=client.Client,["client_secret"]=Base64Url.EncodeToString(stored.Bytes.Span),["grant_type"]="client_credentials"}));
+                Assert.Equal(HttpStatusCode.OK,issued.StatusCode);
+                using var document=JsonDocument.Parse(await issued.Content.ReadAsByteArrayAsync());
+                return document.RootElement.GetProperty("access_token").GetString()!;
+            }
+            var raw=await Issue(clients[0]); var secondaryToken=await Issue(clients[1]);
+            var replies=0; var revoke=false; var mutateSecondary=false;
             await KeycloakObservationHttps.RunEnrolledAsync(issuer.Endpoint,"modules",async (bridge,networks,root)=>
             {
                 using var provider=EnrolledIssuerObservation.ForFixture("https://issuer.example","modules",gate,gateSecret,networks,bridge,root);
@@ -787,16 +794,50 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",changed.Reason);
                 await Exec(owner,shiftApproval,tenant,installation,TimeSpan.FromSeconds(1));
                 Assert.Equal(1,replies);
+                Task<bool> Complete(PrimaryIssuerObservationGrant selected,params string[] tokens)=>tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
+                {
+                    await provider.ObserveCompleteAsync(selected,reader,stream,[tls.Root],tokens,ct);
+                    return true;
+                });
+                var baseline=replies;
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(grant,raw,secondaryToken));
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw));
+                Assert.Equal(baseline,replies);
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,raw));
+                Assert.Equal(baseline+1,replies);
+                Assert.True(await Complete(completeGrant,raw,secondaryToken));
+                Assert.Equal(baseline+3,replies);
+                mutateSecondary=true;
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,secondaryToken));
+                Assert.Equal(baseline+5,replies); // both issuer observations succeeded before CRM rejected the changed set
+                await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET scopes=array_remove(scopes,'test.changed') WHERE tenant_id=$1 AND operation_id=$2",tenant,clients[1].Operation);
+                using var secondarySecret=await vault.ReadExactAsync(new(clients[1].Operation,generation,"issuer-client",clients[1].Fingerprint),1,default);
+                using var revocation=await oidc.PostAsync("realms/modules/protocol/openid-connect/revoke",new FormUrlEncodedContent(new Dictionary<string,string>{
+                    ["client_id"]=clients[1].Client,["client_secret"]=Base64Url.EncodeToString(secondarySecret.Bytes.Span),["token"]=secondaryToken,["token_type_hint"]="access_token"}));
+                Assert.Equal(HttpStatusCode.OK,revocation.StatusCode);
+                using var inactive=await oidc.PostAsync("realms/modules/protocol/openid-connect/token/introspect",new FormUrlEncodedContent(new Dictionary<string,string>{
+                    ["client_id"]=gate,["client_secret"]=Encoding.ASCII.GetString(gateSecret),["token"]=secondaryToken}));
+                Assert.Equal(HttpStatusCode.OK,inactive.StatusCode);
+                using var sampled=JsonDocument.Parse(await inactive.Content.ReadAsByteArrayAsync());
+                Assert.False(sampled.RootElement.GetProperty("active").GetBoolean());
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,secondaryToken));
+                Assert.Equal(baseline+7,replies);
+                var priorRevoke=replies;
                 revoke=true;
                 var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
                 Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",refused.Reason);
                 Assert.Equal(grant.Correlation,refused.CorrelationId);
-                Assert.Equal(2,replies);
+                Assert.Equal(priorRevoke+1,replies);
                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
-                Assert.Equal(2,replies);
+                Assert.Equal(priorRevoke+1,replies);
             },async ()=>
             {
                 replies++;
+                if (mutateSecondary)
+                {
+                    mutateSecondary=false;
+                    await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET scopes=array_append(scopes,'test.changed') WHERE tenant_id=$1 AND operation_id=$2",tenant,clients[1].Operation);
+                }
                 if (revoke) Assert.Equal(true,await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND cert_sha256=$2 AND revoked_at IS NULL RETURNING true",tenant,peer));
             });
         }

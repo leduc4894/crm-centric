@@ -38,22 +38,39 @@ internal sealed class EnrolledIssuerObservation : IDisposable
 
     internal async Task ObserveAsync(PrimaryIssuerObservationGrant grant,NpgsqlConnection reader,SslStream peer,IReadOnlyCollection<X509Certificate2> roots,
         string token,CancellationToken ct)
+        => await ObserveSubjectsAsync(grant,reader,peer,roots,[token],false,ct);
+
+    internal Task ObserveCompleteAsync(PrimaryIssuerObservationGrant grant,NpgsqlConnection reader,SslStream peer,IReadOnlyCollection<X509Certificate2> roots,
+        IReadOnlyList<string> tokens,CancellationToken ct)=>ObserveSubjectsAsync(grant,reader,peer,roots,tokens,true,ct);
+
+    private async Task ObserveSubjectsAsync(PrimaryIssuerObservationGrant grant,NpgsqlConnection reader,SslStream peer,IReadOnlyCollection<X509Certificate2> roots,
+        IReadOnlyList<string> tokens,bool all,CancellationToken ct)
     {
         BootstrapProcessingException Denied()=>new("INSTALL_ISSUER_OBSERVATION_DENIED",grant.Correlation,new InvalidOperationException());
-        var before=await grant.ReadAsync(reader,peer,roots,ct);
-        if (before.Issuer!=issuer || before.Gate!=gate) throw Denied();
+        if (tokens.Count is <1 or >128) throw Denied();
+        var supplied=tokens.ToArray();
+        var before=await grant.ReadSubjectsAsync(reader,peer,roots,all,ct);
+        if (before.Count!=supplied.Length || before.Any(s=>s.Issuer!=issuer || s.Gate!=gate)) throw Denied();
         var started=Stopwatch.GetTimestamp();
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var budget=before.Remaining;
+        var budget=before.Min(s=>s.Remaining);
         if (budget<=TimeSpan.Zero) throw Denied();
-        deadline.CancelAfter(budget);
-        DateTimeOffset expiry;
-        try { expiry=await PreparedIssuerTokenObservation.ObserveAsync(before.Installation,before.Generation,issuer,before.Audience,gate,
-            before.Scopes,token,keys,live,secret,grant.Correlation,deadline.Token); }
+        deadline.CancelAfter(budget<TimeSpan.FromSeconds(5) ? budget : TimeSpan.FromSeconds(5));
+        var earliestExpiry=DateTimeOffset.MaxValue;
+        try
+        {
+            for (var i=0;i<before.Count;i++)
+            {
+                var subject=before[i];
+                var expiry=await PreparedIssuerTokenObservation.ObserveAsync(subject.Installation,subject.Generation,issuer,subject.Audience,gate,
+                    subject.Scopes,supplied[i],keys,live,secret,grant.Correlation,deadline.Token);
+                if (expiry<earliestExpiry) earliestExpiry=expiry;
+            }
+            var after=await grant.ReadSubjectsAsync(reader,peer,roots,all,deadline.Token);
+            if (before.Count!=after.Count || !CryptographicOperations.FixedTimeEquals(before[0].Evidence,after[0].Evidence) ||
+                Stopwatch.GetElapsedTime(started)>=TimeSpan.FromSeconds(5) || earliestExpiry<=DateTimeOffset.UtcNow) throw Denied();
+        }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested) { throw Denied(); }
-        var after=await grant.ReadAsync(reader,peer,roots,ct);
-        if (!CryptographicOperations.FixedTimeEquals(before.Evidence,after.Evidence) ||
-            Stopwatch.GetElapsedTime(started)>=TimeSpan.FromSeconds(5) || expiry<=DateTimeOffset.UtcNow) throw Denied();
     }
     public void Dispose() { CryptographicOperations.ZeroMemory(secret); keys.Dispose(); live.Dispose(); }
 }

@@ -58,7 +58,8 @@ public static class DatabaseRoleGrants
     internal static Task ValidatePreparationRetirementAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string appRole,CancellationToken ct) =>
         ValidateInstallationWorkerCoreAsync(connection,transaction,role,appRole,true,true,PreparationRetirementFunctions,ct);
 
-    private static readonly string[] IssuerObservationFunctions=["platform.read_primary_issuer_observation(uuid,bytea,bytea)"];
+    private static readonly string[] IssuerObservationFunctions=["platform.read_primary_issuer_observation(uuid,bytea,bytea)",
+        "platform.read_complete_issuer_observation(uuid,bytea,bytea)"];
     internal static Task ApplyIssuerObservationAsync(NpgsqlConnection connection,string role,string appRole,CancellationToken ct) =>
         ApplyInstallationRuntimeCoreAsync(connection,role,appRole,null,ct,IssuerObservationFunctions);
     internal static Task ValidateIssuerObservationAsync(NpgsqlConnection connection,NpgsqlTransaction tx,string role,string appRole,bool self,CancellationToken ct) =>
