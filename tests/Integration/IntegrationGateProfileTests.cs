@@ -9,7 +9,7 @@ namespace Integration;
 public sealed class IntegrationGateProfileTests
 {
     [Fact]
-    public void Protected_operator_profile_reloads_and_detects_secret_or_policy_changes()
+    public async Task Protected_operator_profile_reloads_and_detects_secret_or_policy_changes()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var directory=Path.Combine(Path.GetTempPath(),"crm-gate-profile-"+Guid.NewGuid().ToString("N"));
@@ -47,6 +47,34 @@ public sealed class IntegrationGateProfileTests
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
             File.WriteAllText(database,"Host=db.example;Database=crm;Username=gate;Password=fixture-secret;SSL Mode=VerifyFull");
             var original=File.ReadAllText(profilePath); var invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!;
+            var module = System.Text.Json.Nodes.JsonNode.Parse(original)!;
+            module["issuerTokenProfile"] = "keycloak-module-native-v1";
+            File.WriteAllText(profilePath, module.ToJsonString());
+            using (var moduleProfile = IntegrationGateProfile.Load(profilePath))
+            using (var moduleRuntime = moduleProfile.CreateRuntime())
+            {
+                var claims = new System.Text.Json.Nodes.JsonObject {
+                    ["iss"] = "https://issuer.example/realm", ["aud"] = "https://module.example",
+                    ["typ"] = "Bearer", ["client_id"] = "module-client", ["exp"] = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds()
+                };
+                var signingKey = new Microsoft.IdentityModel.Tokens.RsaSecurityKey(signing) { KeyId = "key-1" };
+                string Sign() => new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().CreateToken(claims.ToJsonString(),
+                    new Microsoft.IdentityModel.Tokens.SigningCredentials(signingKey,"RS256"));
+                Assert.Null(await moduleRuntime.ValidateTokenAsync(Sign()));
+                claims["azp"] = "other-client";
+                Assert.Null(await moduleRuntime.ValidateTokenAsync(Sign()));
+                claims["azp"] = "module-client";
+                var verified = await moduleRuntime.ValidateTokenAsync(Sign());
+                Assert.NotNull(verified);
+                claims["active"] = true;
+                Assert.True(IntegrationIntrospectionVerifier.Matches(JsonSerializer.SerializeToUtf8Bytes(claims), verified));
+                claims["azp"] = "other-client";
+                Assert.False(IntegrationIntrospectionVerifier.Matches(JsonSerializer.SerializeToUtf8Bytes(claims), verified));
+            }
+            module["issuerTokenProfile"] = "unknown";
+            File.WriteAllText(profilePath, module.ToJsonString());
+            Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath));
+            File.WriteAllText(profilePath, original);
             invalid["recoveryVersion"]=0; File.WriteAllText(profilePath,invalid.ToJsonString());
             Assert.Throws<ArgumentException>(() => IntegrationGateProfile.Load(profilePath)); File.WriteAllText(profilePath,original);
             invalid=System.Text.Json.Nodes.JsonNode.Parse(original)!; invalid["recoveryEpoch"]="invalid"; File.WriteAllText(profilePath,invalid.ToJsonString());

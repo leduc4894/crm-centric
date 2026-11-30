@@ -26,13 +26,14 @@ internal sealed class IntegrationGateProfile : IDisposable
     private readonly long validUntil,loaded=Stopwatch.GetTimestamp();
     private readonly Guid recoveryEpoch;
     private readonly long recoveryVersion;
+    private readonly bool requireAuthorizedParty;
 
     private IntegrationGateProfile(Dictionary<string,byte[]> hashes,RSA? signing,IntegrationJwksClient? jwks,X509Certificate2 receiverRoot,IntegrationIntrospectionClient introspection,
-        VaultKv2SecretStore vault,byte[] secret,string database,string role,string appRole,string issuer,string audience,string keyId,string clientId,long until,Guid recoveryEpoch,long recoveryVersion)
+        VaultKv2SecretStore vault,byte[] secret,string database,string role,string appRole,string issuer,string audience,string keyId,string clientId,long until,Guid recoveryEpoch,long recoveryVersion,bool requireAuthorizedParty)
     {
         this.hashes=hashes; this.signing=signing; this.jwks=jwks; this.receiverRoot=receiverRoot; this.introspection=introspection; this.vault=vault; introspectionSecret=secret;
         this.database=database; this.role=role; applicationRole=appRole; this.issuer=issuer; this.audience=audience; this.keyId=keyId; introspectionClientId=clientId; validUntil=until;
-        this.recoveryEpoch=recoveryEpoch; this.recoveryVersion=recoveryVersion;
+        this.recoveryEpoch=recoveryEpoch; this.recoveryVersion=recoveryVersion; this.requireAuthorizedParty=requireAuthorizedParty;
     }
 
     internal static IntegrationGateProfile Load(string profilePath)
@@ -56,6 +57,12 @@ internal sealed class IntegrationGateProfile : IDisposable
                     "introspectionUrl","introspectionClientId","introspectionSecretFile","vaultUrl","vaultMount","vaultTokenFile","recoveryEpoch","recoveryVersion","privateNetworks"] :
                     ["issuer","audience","keyId","keyValidUntil","publicKeyFile","receiverCaFile","databaseFile","databaseRole","applicationRole",
                     "introspectionUrl","introspectionClientId","introspectionSecretFile","vaultUrl","vaultMount","vaultTokenFile","recoveryEpoch","recoveryVersion","privateNetworks"];
+                var moduleProfile = item.TryGetProperty("issuerTokenProfile",out var tokenProfile);
+                if (moduleProfile)
+                {
+                    if (tokenProfile.ValueKind != JsonValueKind.String || !tokenProfile.ValueEquals("keycloak-module-native-v1")) throw Invalid();
+                    fields = [..fields, "issuerTokenProfile"];
+                }
                 if (item.ValueKind!=JsonValueKind.Object || item.GetPropertyCount()!=fields.Length || item.EnumerateObject().Any(p => !fields.Contains(p.Name,StringComparer.Ordinal))) throw Invalid();
                 string Text(string name,int max)
                 {
@@ -119,7 +126,7 @@ internal sealed class IntegrationGateProfile : IDisposable
                     jwks=new IntegrationJwksClient(jwksUri,[InstallationManifestProjection.Origin(jwksUri)],networks,Dns.GetHostAddressesAsync);
                 }
                 vault=VaultKv2SecretStore.CreatePinned(vaultUri,Text("vaultMount",64),vaultToken,[vaultOrigin],networks,Dns.GetHostAddressesAsync);
-                var result=new IntegrationGateProfile(hashes,signing,jwks,root,introspection,vault,secret,database,role,appRole,issuer,audience,keyId,clientId,until,recoveryEpoch,recoveryVersion);
+                var result=new IntegrationGateProfile(hashes,signing,jwks,root,introspection,vault,secret,database,role,appRole,issuer,audience,keyId,clientId,until,recoveryEpoch,recoveryVersion,moduleProfile);
                 signing=null; jwks=null; root=null; introspection=null; vault=null; secret=null; return result;
             }
             finally { CryptographicOperations.ZeroMemory(data); }
@@ -149,8 +156,8 @@ internal sealed class IntegrationGateProfile : IDisposable
     }
 
     internal IntegrationGateRuntime CreateRuntime() => jwks is not null
-        ? IntegrationGateRuntime.CreateOperatorWithJwks(database,role,applicationRole,issuer,audience,jwks,introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh,ct => vault.RecoveryBarrierMatchesAsync(recoveryEpoch,recoveryVersion,ct))
-        : IntegrationGateRuntime.CreateOperator(database,role,applicationRole,issuer,audience,[new RsaSecurityKey(signing!) { KeyId=keyId }],introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh,ct => vault.RecoveryBarrierMatchesAsync(recoveryEpoch,recoveryVersion,ct));
+        ? IntegrationGateRuntime.CreateOperatorWithJwks(database,role,applicationRole,issuer,audience,jwks,introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh,ct => vault.RecoveryBarrierMatchesAsync(recoveryEpoch,recoveryVersion,ct),requireAuthorizedParty)
+        : IntegrationGateRuntime.CreateOperator(database,role,applicationRole,issuer,audience,[new RsaSecurityKey(signing!) { KeyId=keyId }],introspection,introspectionClientId,introspectionSecret,vault,receiverRoot,IsFresh,ct => vault.RecoveryBarrierMatchesAsync(recoveryEpoch,recoveryVersion,ct),requireAuthorizedParty);
 
     private static byte[] ReadProtected(string path,int limit)
     {

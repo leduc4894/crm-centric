@@ -163,6 +163,14 @@ public sealed class KeycloakIssuerAuthorityRealmTests
             clientId = expectedAudience, secret = introspectorSecret, publicClient = false, enabled = true, standardFlowEnabled = false
         });
         Assert.Equal(HttpStatusCode.Created, introspector.StatusCode);
+        const string actionScope = "demo.actions.invoke";
+        using var addScope = await bootstrap.PostAsJsonAsync($"{realmPath}/client-scopes", new {
+            name = actionScope, protocol = "openid-connect", attributes = new Dictionary<string,string> { ["include.in.token.scope"] = "true" }
+        });
+        Assert.Equal(HttpStatusCode.Created, addScope.StatusCode);
+        var actionScopeId = addScope.Headers.Location!.Segments.Last();
+        using var attachAction = await bootstrap.PutAsync($"{probePath}/default-client-scopes/{actionScopeId}", null);
+        Assert.Equal(HttpStatusCode.NoContent, attachAction.StatusCode);
         using var issuedProbe = await Token(probeId, probeSecret);
         Assert.Equal(HttpStatusCode.OK, issuedProbe.StatusCode);
         using var grant = JsonDocument.Parse(await issuedProbe.Content.ReadAsByteArrayAsync());
@@ -179,10 +187,8 @@ public sealed class KeycloakIssuerAuthorityRealmTests
         Assert.Equal(probeId, introspection.RootElement.GetProperty("client_id").GetString());
         Assert.Equal(probeId, introspection.RootElement.GetProperty("azp").GetString());
         Assert.Equal(probeId, jwt.GetClaim("azp").Value);
-        Assert.Contains(expectedAudience, jwt.Audiences);
-        Assert.True(jwt.TryGetClaim("client_id", out var nativeClient) && nativeClient.Value == probeId,
-            "Access token did not contain the native client_id required by the existing receiver contract.");
-
+        Assert.Equal(new[] { expectedAudience }, jwt.Audiences.ToArray());
+        Assert.Equal(actionScope, jwt.GetClaim("scope").Value);
         using var pinned = KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint, pin);
         var nativeSecret = RandomNumberGenerator.GetBytes(32);
         try
@@ -201,5 +207,23 @@ public sealed class KeycloakIssuerAuthorityRealmTests
             Assert.Equal("INSTALL_ISSUER_CONFIGURATION_INVALID", wrongRealm.Reason);
         }
         finally { CryptographicOperations.ZeroMemory(nativeSecret); }
+        var keySet = new Microsoft.IdentityModel.Tokens.JsonWebKeySet(await oidc.GetStringAsync($"realms/{realm}/protocol/openid-connect/certs"));
+        var jwk = keySet.Keys.Single(key => key.Kid == jwt.Kid && key.Kty == "RSA" && key.Use == "sig");
+        var publicKey = new Microsoft.IdentityModel.Tokens.RsaSecurityKey(new RSAParameters {
+            Modulus = Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(jwk.N),
+            Exponent = Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(jwk.E)
+        }) { KeyId = jwk.Kid };
+        var verified = await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(accessToken,
+            $"https://issuer.example/realms/{realm}", expectedAudience, [publicKey], ["RS256"], requireAuthorizedParty: true);
+        Assert.NotNull(verified);
+        Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(
+            await checkedToken.Content.ReadAsByteArrayAsync(), verified));
+        var mismatched = System.Text.Json.Nodes.JsonNode.Parse(introspection.RootElement.GetRawText())!;
+        mismatched["azp"] = "fixture-other-client";
+        Assert.False(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(
+            System.Text.Encoding.UTF8.GetBytes(mismatched.ToJsonString()), verified));
+        Assert.True(jwt.TryGetClaim("client_id", out var nativeClient) && nativeClient.Value == probeId,
+            "Access token did not contain the native client_id required by the existing receiver contract.");
+
     }
 }

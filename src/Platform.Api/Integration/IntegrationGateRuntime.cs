@@ -20,6 +20,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     private readonly Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer;
     private readonly Func<bool> profileFresh;
     private readonly bool restoreSafetyEstablished;
+    private readonly bool requireAuthorizedParty;
     private readonly Func<CancellationToken,Task<bool>> recoveryBarrier;
     private readonly Func<Guid,Guid,CancellationToken,Task<bool>> replayPolicy;
     private byte[]? secret;
@@ -27,13 +28,14 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     private IntegrationGateRuntime(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,IntegrationJwksClient? jwks=null,bool restoreSafetyEstablished=false,
-        Func<CancellationToken,Task<bool>>? recoveryBarrier=null,Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null)
+        Func<CancellationToken,Task<bool>>? recoveryBarrier=null,Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null,bool requireAuthorizedParty=false)
     {
         var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false,LogParameters=false,Enlist=false,Multiplexing=false };
         this.connectionString=options.ConnectionString; this.role=role; this.applicationRole=applicationRole; this.issuer=issuer; this.audience=audience;
         this.keys=keys; this.algorithms=algorithms; this.introspection=introspection; this.introspectionClientId=introspectionClientId;
         this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks; this.restoreSafetyEstablished=restoreSafetyEstablished;
         this.recoveryBarrier=recoveryBarrier ?? (_ => Task.FromResult(false));
+        this.requireAuthorizedParty=requireAuthorizedParty;
         this.replayPolicy=replayPolicy ?? ((_,_,_) => Task.FromResult(false));
     }
 
@@ -51,14 +53,17 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
         new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,jwks,restoreSafetyEstablished:true,recoveryBarrier:_ => Task.FromResult(true),replayPolicy:(_,_,_) => Task.FromResult(true));
 
     internal static IntegrationGateRuntime CreateOperator(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
-        IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh,Func<CancellationToken,Task<bool>>? recoveryBarrier=null) =>
+        IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh,Func<CancellationToken,Task<bool>>? recoveryBarrier=null,bool requireAuthorizedParty=false) =>
         new(connectionString,role,applicationRole,issuer,audience,keys,[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,
-            peer => IntegrationReceiverCertificateVerifier.VerifyChain(peer,[receiverRoot],DateTimeOffset.UtcNow),profileFresh,recoveryBarrier:recoveryBarrier,replayPolicy:vault.ReplayPolicyIsSafeAsync);
+            peer => IntegrationReceiverCertificateVerifier.VerifyChain(peer,[receiverRoot],DateTimeOffset.UtcNow),profileFresh,recoveryBarrier:recoveryBarrier,replayPolicy:vault.ReplayPolicyIsSafeAsync,requireAuthorizedParty:requireAuthorizedParty);
 
     internal static IntegrationGateRuntime CreateOperatorWithJwks(string connectionString,string role,string applicationRole,string issuer,string audience,IntegrationJwksClient jwks,
-        IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh,Func<CancellationToken,Task<bool>>? recoveryBarrier=null) =>
+        IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh,Func<CancellationToken,Task<bool>>? recoveryBarrier=null,bool requireAuthorizedParty=false) =>
         new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,
-            peer => IntegrationReceiverCertificateVerifier.VerifyChain(peer,[receiverRoot],DateTimeOffset.UtcNow),profileFresh,jwks,recoveryBarrier:recoveryBarrier,replayPolicy:vault.ReplayPolicyIsSafeAsync);
+            peer => IntegrationReceiverCertificateVerifier.VerifyChain(peer,[receiverRoot],DateTimeOffset.UtcNow),profileFresh,jwks,recoveryBarrier:recoveryBarrier,replayPolicy:vault.ReplayPolicyIsSafeAsync,requireAuthorizedParty:requireAuthorizedParty);
+
+    internal Task<VerifiedIntegrationActionToken?> ValidateTokenAsync(string token,IReadOnlyCollection<SecurityKey>? liveKeys=null) =>
+        IntegrationActionTokenValidator.ValidateAsync(token,issuer,audience,liveKeys ?? keys,algorithms,requireAuthorizedParty);
 
     public async Task<IntegrationAuthorizationDecisionResult?> CheckAsync(X509Certificate2 peer,AuthorizationGateInput input,Guid correlation,CancellationToken ct)
     {
@@ -69,7 +74,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
         var peerEvidence=verifyPeer(peer); if (peerEvidence is null) return null;
         using var liveKeys=jwks is null ? null : await jwks.FetchAsync(correlation,ct);
         bool Fresh() => profileFresh() && (liveKeys is null || liveKeys.IsFresh);
-        var token=await IntegrationActionTokenValidator.ValidateAsync(input.Token,issuer,audience,liveKeys?.Keys ?? keys,algorithms);
+        var token=await ValidateTokenAsync(input.Token,liveKeys?.Keys);
         if (token is null || !Fresh()) return null;
         await using var connection=new NpgsqlConnection(connectionString); await connection.OpenAsync(ct);
         await DatabaseRoleGrants.ValidateIntegrationGateRuntimeSelfAsync(connection,role,applicationRole,ct);
