@@ -24,6 +24,13 @@ if len(sys.argv) == 3:
     receipt, _ = child.communicate(sys.stdin.buffer.read(33))
     if child.returncode:
         sys.exit(1)
+    if (directory / 'stderr-flood').exists():
+        sys.stderr.buffer.write(bytes(512 * 1024))
+        sys.stderr.buffer.flush()
+    if (directory / 'replay').exists():
+        sys.stdout.buffer.write((directory / 'previous-receipt').read_bytes())
+        sys.exit(0)
+    (directory / 'previous-receipt').write_bytes(receipt)
     if (directory / 'timeout').exists():
         time.sleep(18)
     if (directory / 'forge').exists():

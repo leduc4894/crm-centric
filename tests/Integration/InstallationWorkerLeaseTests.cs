@@ -3490,6 +3490,7 @@ print(r.stdout.strip())
     [InlineData("legacy-missing-generation-vault-pin")]
     [InlineData("cancel-client-create")]
     [InlineData("write-missing")]
+    [InlineData("ssh-delivery-remount")]
     [InlineData("ssh-delivery")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
@@ -3524,7 +3525,8 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
-        var sshDelivery=scenario=="ssh-delivery";
+        var remountDuringReceipt=scenario=="ssh-delivery-remount";
+        var sshDelivery=remountDuringReceipt || scenario=="ssh-delivery";
         if (sshDelivery) scenario="write-recover";
         var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" or "generation-vault-pin" or "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin" ? scenario : null;
         if (cancelDuring=="legacy-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130900000_PinPreparationVault");
@@ -3958,6 +3960,30 @@ print(r.stdout.strip())
                                         async Task<bool> Deliver(Guid t, InstallationSshRecipient target) =>
                                             (await InstallationCredentialDelivery.DeliverAsync(owner,t,installation,work,activationToken,"issuer","subject",
                                                 provider,target,Guid.NewGuid(),default)).Confirmed;
+                                        var hold=Path.Combine(sshDirectory,"hold");
+                                        var pending=Path.Combine(sshDirectory,"pending");
+                                        async Task WaitForReceiptAsync()
+                                        {
+                                            for (var attempt=0;attempt<120 && !File.Exists(pending);attempt++) await Task.Delay(50);
+                                            Assert.True(File.Exists(pending));
+                                        }
+                                        if (remountDuringReceipt)
+                                        {
+                                            await File.WriteAllTextAsync(hold,"");
+                                            var waiting=Deliver(tenant,recipient);
+                                            await WaitForReceiptAsync();
+                                            using var vaultAdmin=new HttpClient { BaseAddress=vault.Endpoint };
+                                            vaultAdmin.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",vault.Token);
+                                            using var removed=await vaultAdmin.DeleteAsync("v1/sys/mounts/fixture");
+                                            removed.EnsureSuccessStatusCode();
+                                            using var replaced=await vaultAdmin.PostAsJsonAsync("v1/sys/mounts/fixture",new {type="kv",options=new {version="2"}});
+                                            replaced.EnsureSuccessStatusCode();
+                                            Assert.NotEqual(pin,await provider.ReadProviderPinAsync(default));
+                                            File.Delete(hold);
+                                            Assert.False(await waiting);
+                                            Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                            return;
+                                        }
                                         Assert.False(await Deliver(other,recipient));
                                         Assert.False(await Deliver(tenant,recipient with {Challenge=new Uri("https://other.example/")}));
                                         var known=await File.ReadAllTextAsync(recipient.KnownHostsFile);
@@ -3989,18 +4015,40 @@ print(r.stdout.strip())
                                         Assert.True(File.Exists(installed));
                                         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                                         File.Delete(drop);
+                                        var replay=Path.Combine(sshDirectory,"replay");
+                                        await File.WriteAllTextAsync(replay,"");
+                                        await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        File.Delete(replay);
                                         var delayed=Path.Combine(sshDirectory,"timeout");
                                         await File.WriteAllTextAsync(delayed,"");
-                                        var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        var timedOut=Deliver(tenant,recipient);
+                                        int? sshPid=null;
+                                        for (var attempt=0;attempt<100 && sshPid is null;attempt++)
+                                        {
+                                            foreach (var processDir in Directory.EnumerateDirectories("/proc"))
+                                            {
+                                                if (!int.TryParse(Path.GetFileName(processDir),out var pid)) continue;
+                                                try
+                                                {
+                                                    if (File.ReadAllText(Path.Combine(processDir,"comm")).Trim()!="ssh") continue;
+                                                    var status=File.ReadAllLines(Path.Combine(processDir,"status"));
+                                                    if (!status.Contains($"PPid:\t{Environment.ProcessId}")) continue;
+                                                    if (File.ReadAllText(Path.Combine(processDir,"cmdline")).Split('\0').Contains("HostKeyAlias=crm-"+digest)) sshPid=pid;
+                                                }
+                                                catch (IOException) { /* PID exited during observation. */ }
+                                            }
+                                            if (sshPid is null) await Task.Delay(25);
+                                        }
+                                        Assert.NotNull(sshPid);
+                                        var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>timedOut);
+                                        Assert.False(Directory.Exists("/proc/"+sshPid));
                                         Assert.Equal("INSTALL_DELIVERY_UNCONFIRMED",unknown.Reason);
                                         Assert.NotEqual(Guid.Empty,unknown.CorrelationId);
                                         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                                         File.Delete(delayed);
-                                        var hold=Path.Combine(sshDirectory,"hold");
                                         await File.WriteAllTextAsync(hold,"");
                                         var inFlight=Deliver(tenant,recipient);
-                                        for (var attempt=0;attempt<100 && !File.Exists(Path.Combine(sshDirectory,"pending"));attempt++) await Task.Delay(50);
-                                        Assert.True(File.Exists(Path.Combine(sshDirectory,"pending")));
+                                        await WaitForReceiptAsync();
                                         await using (var concurrent=new NpgsqlConnection(db.MigrationConnectionString))
                                         {
                                             await concurrent.OpenAsync();
@@ -4011,6 +4059,7 @@ print(r.stdout.strip())
                                         Assert.False(await inFlight);
                                         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                                         await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                        await File.WriteAllTextAsync(Path.Combine(sshDirectory,"stderr-flood"),"");
                                         Assert.True(await Deliver(tenant,recipient));
                                         Assert.True(await Deliver(tenant,recipient));
                                         await IndependentReceiverTests.VerifyExportedChallengeAsync(installed,installation,Convert.ToHexStringLower(SHA256.HashData(body)),recovered.Bytes);

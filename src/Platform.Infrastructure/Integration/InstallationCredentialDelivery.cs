@@ -35,6 +35,7 @@ internal static class InstallationCredentialDelivery
             using var key=await store.ReadExactAsync(new(current.OperationId,current.GenerationId,"challenge",current.Fingerprint),1,ct);
             if (await store.ReadProviderPinAsync(ct)!=pin) return rejected;
             await recipient.TransferAsync(binding,key,ct);
+            if (await store.ReadProviderPinAsync(ct)!=pin) return rejected;
             var confirmed=await ConfirmAsync(connection,tenant,installation,work,token,issuer,subject,current.OperationId,current.GenerationId,
                 1,correlation,ct,pin);
             return confirmed ? new(true,"INSTALL_CREDENTIAL_DELIVERED",correlation) : rejected;

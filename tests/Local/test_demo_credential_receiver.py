@@ -78,3 +78,26 @@ class ReceiverTests(unittest.TestCase):
         result = self.receive(self.prefix + self.key)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(result.stdout), 32)
+
+    def test_kill_after_link_before_directory_sync_requires_new_receipt(self):
+        # Inject process death on the directory fsync. The file is already linked.
+        fault = """
+import os, runpy, signal, stat, sys
+receive = runpy.run_path(sys.argv[1])['receive']
+sync = os.fsync
+def interrupt_directory(fd):
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        os.kill(os.getpid(), signal.SIGKILL)
+    sync(fd)
+os.fsync = interrupt_directory
+receive(sys.argv[2], bytes.fromhex(sys.argv[3]))
+"""
+        result = subprocess.run([sys.executable, '-I', '-c', fault, RECEIVER, self.directory,
+                                 self.binding.hex()], input=self.prefix + self.key, capture_output=True, timeout=3)
+        self.assertLess(result.returncode, 0)
+        self.assertEqual(len(result.stdout), 32)
+        self.assertTrue(hmac.compare_digest((self.directory / 'challenge.key').read_bytes(), self.key))
+        fresh = DOMAIN + self.binding + os.urandom(32)
+        retried = self.receive(fresh + self.key)
+        self.assertEqual(retried.returncode, 0)
+        self.assertEqual(retried.stdout[-32:], hmac.digest(self.key, fresh, hashlib.sha256))

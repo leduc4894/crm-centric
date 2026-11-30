@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace Platform.Infrastructure.Integration;
 
@@ -15,28 +14,31 @@ internal sealed record InstallationSshRecipient(Uri Challenge, IPAddress Address
         if (!new FetchPolicy(Challenge,operatorPrivateNetworks:PrivateNetworks).Allows(Address) ||
             Port is <1 or >65535 || !System.Text.RegularExpressions.Regex.IsMatch(Login,@"\A[a-z_][a-z0-9_-]{0,31}\z"))
             throw new InvalidDataException();
-        foreach (var path in new[]{ IdentityFile,KnownHostsFile })
-            if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(path) ||
-                path.Any(c => !(char.IsAsciiLetterOrDigit(c) || "/._-".Contains(c))) ||
-                new FileInfo(path).LinkTarget is not null || (File.GetUnixFileMode(path) & (UnixFileMode)63)!=0)
-                throw new InvalidDataException();
+        ct.ThrowIfCancellationRequested();
+        using var identity=InstallationSshInput.Open(IdentityFile,16384);
+        using var host=InstallationSshInput.Open(KnownHostsFile,512);
         var alias="crm-"+binding;
-        var allowedHost=File.ReadAllText(KnownHostsFile).TrimEnd('\n').Split(' ');
-        if (allowedHost.Length!=3 || allowedHost[0]!=alias || allowedHost[1]!="ssh-ed25519" ||
-            Convert.FromBase64String(allowedHost[2]).Length!=51) throw new InvalidDataException();
+        var allowedHost=File.ReadAllText(host.Path).TrimEnd('\n').Split(' ');
+        if (allowedHost.Length!=3 || allowedHost[0]!=alias || allowedHost[1]!="ssh-ed25519") throw new InvalidDataException();
+        var hostKey=Convert.FromBase64String(allowedHost[2]);
+        if (hostKey.Length!=51 || Convert.ToBase64String(hostKey)!=allowedHost[2] ||
+            !hostKey.AsSpan(0,19).SequenceEqual("\0\0\0\x0bssh-ed25519\0\0\0 "u8))
+            throw new InvalidDataException();
 
         var start=new ProcessStartInfo("/usr/bin/ssh") { RedirectStandardInput=true,RedirectStandardOutput=true,
             RedirectStandardError=true, UseShellExecute=false };
         start.Environment.Clear();
         foreach (var arg in new[]{"-T","-F","/dev/null","-o","BatchMode=yes","-o","IdentitiesOnly=yes",
             "-o","StrictHostKeyChecking=yes","-o","GlobalKnownHostsFile=/dev/null","-o","HostKeyAlgorithms=ssh-ed25519",
-            "-o","PreferredAuthentications=publickey","-o","UpdateHostKeys=no","-o","IdentityAgent=none",
-            "-o","ConnectTimeout=5","-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+KnownHostsFile,
-            "-i",IdentityFile,"-p",Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-o","PubkeyAcceptedAlgorithms=ssh-ed25519","-o","PreferredAuthentications=publickey","-o","UpdateHostKeys=no","-o","IdentityAgent=none",
+            "-o","ConnectTimeout=5","-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+host.Path,
+            "-i",identity.Path,"-p",Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "-l",Login,"--",Address.ToString(),"receive-credential"}) start.ArgumentList.Add(arg);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         using var ssh=Process.Start(start) ?? throw new IOException();
+        using var drainTimeout=new CancellationTokenSource();
+        var diagnostics=ssh.StandardError.BaseStream.CopyToAsync(Stream.Null,4096,drainTimeout.Token);
         try
         {
             var input=ssh.StandardInput.BaseStream;
@@ -59,7 +61,16 @@ internal sealed record InstallationSshRecipient(Uri Challenge, IPAddress Address
         }
         finally
         {
-            if (!ssh.HasExited) ssh.Kill(entireProcessTree:true);
+            try
+            {
+                if (!ssh.HasExited) ssh.Kill(entireProcessTree:true);
+                await ssh.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                drainTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+                await diagnostics;
+            }
         }
     }
 }
