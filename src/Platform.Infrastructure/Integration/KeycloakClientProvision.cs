@@ -72,6 +72,10 @@ internal sealed class KeycloakClientProvision : IDisposable
     // evidence that no permission exists, and never permits activation.
     internal async Task<bool> GrantClientPermissionAsync(string adminToken,string realm,Guid permissionsClient,Guid account,Guid target,Guid correlation,CancellationToken ct)
     {
+        // A direct Keycloak grant bypasses the CRM lease on every subsequent use.
+        // Until independent enforcement is available, exercise it only in the isolated fixture.
+        if (!loopbackFixture)
+            throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_DELEGATION_DISABLED", correlation);
         if (permissionsClient==Guid.Empty || account==Guid.Empty || target==Guid.Empty || target==permissionsClient || correlation==Guid.Empty ||
             realm is "." or ".." || !Regex.IsMatch(realm ?? "","\\A[a-zA-Z0-9._-]{1,128}\\z",RegexOptions.CultureInvariant) ||
             string.IsNullOrWhiteSpace(adminToken) || adminToken.Length>16384 || adminToken.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
@@ -81,8 +85,25 @@ internal sealed class KeycloakClientProvision : IDisposable
         var permissionName=$"crm-issuer-grant-{account:N}-{target:N}";
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var writeAttempted = false;
         async Task<bool> Create(string path,object body)
         {
+            using var lookup = new HttpRequestMessage(HttpMethod.Get, $"admin/realms/{realm}/clients/{permissionsClient:D}");
+            lookup.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            using var identity = await client.SendAsync(lookup, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (identity.StatusCode != HttpStatusCode.OK)
+                throw new KeycloakClientProvisionException(writeAttempted ? "INSTALL_ISSUER_PERMISSION_UNKNOWN" : "INSTALL_ISSUER_PERMISSION_SERVER_INVALID", correlation);
+            await identity.Content.LoadIntoBufferAsync(65536, deadline.Token);
+            var representation = await identity.Content.ReadAsByteArrayAsync(deadline.Token);
+            try
+            {
+                using var document = JsonDocument.Parse(representation, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 20 });
+                var server = document.RootElement;
+                if (!server.TryGetProperty("id"u8, out var id) || !id.TryGetGuid(out var actual) || actual != permissionsClient ||
+                    !server.TryGetProperty("clientId"u8, out var name) || name.GetString() != "admin-permissions")
+                    throw new KeycloakClientProvisionException(writeAttempted ? "INSTALL_ISSUER_PERMISSION_UNKNOWN" : "INSTALL_ISSUER_PERMISSION_SERVER_INVALID", correlation);
+            }
+            finally { CryptographicOperations.ZeroMemory(representation); }
             var bytes=JsonSerializer.SerializeToUtf8Bytes(body);
             try
             {
@@ -90,6 +111,7 @@ internal sealed class KeycloakClientProvision : IDisposable
                 request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
                 request.Content=new ByteArrayContent(bytes);
                 request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+                writeAttempted = true;
                 using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
                 return response.StatusCode==HttpStatusCode.Created;
             }
@@ -103,8 +125,8 @@ internal sealed class KeycloakClientProvision : IDisposable
                 throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_UNKNOWN",correlation);
             return true;
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException)
-        { throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_UNKNOWN",correlation); }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or JsonException)
+        { throw new KeycloakClientProvisionException(writeAttempted ? "INSTALL_ISSUER_PERMISSION_UNKNOWN" : "INSTALL_ISSUER_PERMISSION_SERVER_INVALID",correlation); }
     }
 
     internal async Task<DisabledIssuerClient?> CreateDisabledAsync(string adminToken,string realm,Guid installation,Guid generation,Guid operation,

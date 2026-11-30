@@ -11,6 +11,20 @@ namespace Integration;
 public sealed class KeycloakIssuerPermissionsTests
 {
     [Fact]
+    public async Task Production_transport_refuses_worker_permission_delegation_before_contacting_issuer()
+    {
+        var origin = new Uri("https://issuer.example");
+        using var adapter = KeycloakClientProvision.Create(origin, [origin.ToString().TrimEnd('/')], [],
+            (_, _) => throw new Xunit.Sdk.XunitException("Disabled delegation performed DNS resolution"));
+        var correlation = Guid.NewGuid();
+        var denial = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
+            adapter.GrantClientPermissionAsync("fixture", "fixture", Guid.NewGuid(), Guid.NewGuid(),
+                Guid.NewGuid(), correlation, default));
+        Assert.Equal("INSTALL_ISSUER_PERMISSION_DELEGATION_DISABLED", denial.Reason);
+        Assert.Equal(correlation, denial.CorrelationId);
+    }
+
+    [Fact]
     public async Task Restricted_creator_cannot_manage_disabled_registration_or_access_another_client()
     {
         await using var issuer=new KeycloakGateFixture();
@@ -99,6 +113,12 @@ public sealed class KeycloakIssuerPermissionsTests
         using var grantClient=KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint);
         await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Empty,Guid.NewGuid(),default));
         await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(permissions),Guid.NewGuid(),default));
+        var wrongServerCorrelation = Guid.NewGuid();
+        var wrongServer = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
+            grantClient.GrantClientPermissionAsync(issuer.AdminToken, "fixture", Guid.Parse(workerUuid),
+                Guid.Parse(accountId!), Guid.Parse(uuid!), wrongServerCorrelation, default));
+        Assert.Equal("INSTALL_ISSUER_PERMISSION_SERVER_INVALID", wrongServer.Reason);
+        Assert.Equal(wrongServerCorrelation, wrongServer.CorrelationId);
         Assert.True(await grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(uuid!),Guid.NewGuid(),default));
         var correlation=Guid.NewGuid();
         var duplicate=await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(uuid!),correlation,default));
@@ -117,6 +137,13 @@ public sealed class KeycloakIssuerPermissionsTests
         using var linkedResources = JsonDocument.Parse(await admin.GetByteArrayAsync(
             $"{prefix}/policy/{permissionId}/resources"));
         Assert.Equal(uuid, Assert.Single(linkedResources.RootElement.EnumerateArray()).GetProperty("name").GetString());
+        using var linkedPolicies = JsonDocument.Parse(await admin.GetByteArrayAsync(
+            $"{prefix}/policy/{permissionId}/associatedPolicies"));
+        Assert.Equal(policyId, Assert.Single(linkedPolicies.RootElement.EnumerateArray()).GetProperty("id").GetString());
+        using var linkedScopes = JsonDocument.Parse(await admin.GetByteArrayAsync(
+            $"{prefix}/policy/{permissionId}/scopes"));
+        Assert.Equal(new[] { "manage", "view" }, linkedScopes.RootElement.EnumerateArray()
+            .Select(scope => scope.GetProperty("name").GetString()).Order(StringComparer.Ordinal));
         using var grantedOwn=await limited.GetAsync($"admin/realms/fixture/clients/{uuid}/client-secret");
         Assert.Equal(HttpStatusCode.OK,grantedOwn.StatusCode);
         using var deniedOther=await limited.GetAsync($"admin/realms/fixture/clients/{other}/client-secret");
