@@ -14,8 +14,13 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
     private int armed,dropped,delayMilliseconds;
     private readonly TaskCompletionSource pausedResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource releaseResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int pauseChallenge,pauseCommit;
+    private int pauseChallenge,pauseCommit,pauseBeginOrdinal;
     internal Task ResultPaused => pausedResult.Task;
+    internal void PauseBeginAcknowledgement(int ordinal)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(ordinal,1);
+        Interlocked.Exchange(ref pauseBeginOrdinal,ordinal);
+    }
     internal void PauseNextCommit() => Volatile.Write(ref pauseCommit,1);
     internal void PauseChallengeResult() => Volatile.Write(ref pauseChallenge,1);
     internal void ReleaseResult() => releaseResult.TrySetResult();
@@ -63,6 +68,12 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
                     pausedResult.TrySetResult();
                     await releaseResult.Task.WaitAsync(ct);
                     challengeRows=false;
+                }
+                if (header[0]=='C' && body.AsSpan().SequenceEqual("BEGIN\0"u8) &&
+                    Volatile.Read(ref pauseBeginOrdinal)>0 && Interlocked.Decrement(ref pauseBeginOrdinal)==0)
+                {
+                    pausedResult.TrySetResult();
+                    await releaseResult.Task.WaitAsync(ct);
                 }
                 if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8))
                 {

@@ -72,6 +72,27 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         return await command.ExecuteScalarAsync();
     }
     [Fact]
+    public async Task Response_revocation_upgrade_requires_fresh_enrollment_for_existing_grants()
+    {
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201000300_DelegatedResponseInspection");
+        var old=Guid.NewGuid();
+        await Exec(owner,"""
+            INSERT INTO platform.activation_challenge_delegations
+              (id,tenant_id,installation_id,work_id,lease,generation,actor_issuer,actor_subject,login_oid,login_name,peer,
+               capability_hash,evidence_hash,expires_at,verify_response)
+            SELECT $1,w.tenant_id,w.installation_id,w.id,1,gen_random_uuid(),'issuer','subject',r.oid,r.rolname,
+                   sha256('peer'::bytea),sha256('synthetic'::bytea),sha256('evidence'::bytea),clock_timestamp()+interval '1 minute',true
+            FROM platform.installation_work w,pg_roles r WHERE w.tenant_id=$2 AND w.id=$3 AND r.rolname=current_user
+            """,old,tenant,work);
+        Assert.Equal(true,await Exec(owner,"SELECT verify_response FROM platform.activation_challenge_delegations WHERE id=$1",old));
+        await migrator.MigrateAsync("20261201000400_PermanentDelegatedResponseRevocation");
+        Assert.Equal(false,await Exec(owner,"SELECT verify_response FROM platform.activation_challenge_delegations WHERE id=$1",old));
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=true WHERE id=$1",old));
+        Assert.Equal("activation_response_regrant",denied.ConstraintName);
+    }
+
+    [Fact]
     public async Task Authority_functions_put_temporary_schema_last_and_qualify_catalog_roles()
     {
         foreach (var signature in new[] { "platform.claim_bound_issuer_preparation(uuid)", "platform.resolve_issuer_authority_lease(uuid,uuid,uuid,bigint,bytea)" })
@@ -4126,6 +4147,7 @@ print(r.stdout.strip())
                                                         await fresh.VerifyResponseAsync(session,tls,[peerTls.Root],selected,delegated,answer.Bytes,ct);
                                                         return true;
                                                     }
+                                                    Assert.True(await Verify(peerTls.Client,delegated,answer.Bytes));
                                                     var dial=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
                                                     await using (var proxy=await PostgresCommitDropProxy.StartAsync(dial.Host!,dial.Port))
                                                     {
@@ -4137,14 +4159,15 @@ print(r.stdout.strip())
                                                         {
                                                             await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
                                                             Assert.Equal(false,await Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=false WHERE issued=$1 RETURNING verify_response",delegated.ChallengeId));
+                                                            var reenable=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=true WHERE issued=$1",delegated.ChallengeId));
+                                                            Assert.Equal(PostgresErrorCodes.CheckViolation,reenable.SqlState);
+                                                            Assert.Equal("activation_response_regrant",reenable.ConstraintName);
                                                         }
                                                         finally { proxy.ReleaseResult(); }
                                                         var fenced=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>pending);
                                                         Assert.Equal("INSTALL_CHALLENGE_RESPONSE_DENIED",fenced.Reason);
                                                     }
                                                     await Denied(peerTls.Client,delegated,answer.Bytes);
-                                                    await Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=true WHERE issued=$1",delegated.ChallengeId);
-                                                    Assert.True(await Verify(peerTls.Client,delegated,answer.Bytes));
                                                     Assert.Equal(false,await Exec(executor,"SELECT has_function_privilege(current_user,'platform.consume_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea)','EXECUTE')"));
                                                     Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND id=$2",tenant,delegated.ChallengeId));
                                                     await using (var tx=await operatorSession.BeginTransactionAsync())
@@ -4222,6 +4245,38 @@ print(r.stdout.strip())
                                                 await using (var tx=await operatorSession.BeginTransactionAsync())
                                                     Assert.False(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext,default));
                                                 Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                                                // A fresh operator enrollment is required after permanent response revocation.
+                                                using var replacement=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
+                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true);
+                                                Assert.NotNull(replacement);
+                                                var newChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.IssueAsync(executor,tls,[peerTls.Root],ct));
+                                                using var newPermit=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default);
+                                                using var newAnswer=await http.ChallengeAsync(connector,newPermit,newChallenge,default);
+                                                using var scopedReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
+                                                Task<bool> Observe(NpgsqlConnection session) => peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,async (tls,ct)=>
+                                                {
+                                                    await replacement.VerifyResponseAsync(session,tls,[peerTls.Root],scopedReader,newChallenge,newAnswer.Bytes,ct);
+                                                    return true;
+                                                });
+                                                var betweenStores=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                                await using (var proxy=await PostgresCommitDropProxy.StartAsync(betweenStores.Host!,betweenStores.Port))
+                                                {
+                                                    betweenStores.Host="127.0.0.1"; betweenStores.Port=proxy.Port;
+                                                    await using var paused=await executor.CloneWithAsync(betweenStores.ConnectionString); await paused.OpenAsync();
+                                                    // The second BEGIN follows the exact KV read and MAC check, before the final CRM observation.
+                                                    proxy.PauseBeginAcknowledgement(2);
+                                                    var verified=Observe(paused);
+                                                    try
+                                                    {
+                                                        await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
+                                                        Assert.Equal(HttpStatusCode.NoContent,await vault.SoftDeleteAsync(operation,generation));
+                                                    }
+                                                    finally { proxy.ReleaseResult(); }
+                                                    Assert.True(await verified);
+                                                }
+                                                var deleted=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(executor));
+                                                Assert.Equal("INSTALL_CHALLENGE_RESPONSE_UNAVAILABLE",deleted.Reason);
+                                                Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND id=$2",tenant,newChallenge.ChallengeId));
                                                 using var action=await receiver.PostAsJsonAsync("api/v1/actions/echo",new { });
                                                 Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
                                             });

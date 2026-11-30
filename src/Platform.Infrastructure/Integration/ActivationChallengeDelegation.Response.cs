@@ -13,8 +13,8 @@ internal sealed partial class ActivationChallengeDelegation
     private sealed record ResponseSubject(VaultSecretBinding Key,string Provider,string Module,Guid Installation,
         string Manifest,long Issued,long Expires);
 
-    // Verifies a point-in-time response only. Do not grant an activation or
-    // persist consumption based on a prior successful call.
+    // The MAC matches the Vault key at read time. The later CRM observation
+    // cannot attest that the provider still serves that version.
     internal async Task VerifyResponseAsync(NpgsqlConnection executor,SslStream server,IReadOnlyCollection<X509Certificate2> roots,
         VaultKv2SecretStore vault,IssuedInstallationChallenge challenge,ReadOnlyMemory<byte> response,CancellationToken ct)
     {
