@@ -74,6 +74,26 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     private enum HealthInterruption { RevokeBeforeSpend, LoseAcknowledgement, ExpireAfterSpend }
 
     [Fact]
+    public async Task Activation_hold_survives_other_tenant_and_refuses_downgrade()
+    {
+        var installation=Assert.IsType<Guid>(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE id=$1",work));
+        var hold=Guid.NewGuid();
+        await Exec(owner,"UPDATE platform.installations SET activation_hold=$3 WHERE tenant_id=$1 AND id=$2",tenant,installation,hold);
+        await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Another','issuer','subject','fixture')",other);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        Assert.Equal(true,await Exec(owner,"""
+            INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id)
+            VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,sha256(''::bytea),$4)
+            RETURNING activation_hold IS NULL
+            """,other,installation,Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Equal(true,await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1 AND id=$2 RETURNING true",other,installation));
+        var downgrade=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201000900_CompleteIssuerObservation"));
+        Assert.Contains("activation hold downgrade unsafe",downgrade.MessageText);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(hold,await Exec(owner,"SELECT activation_hold FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+    }
+
+    [Fact]
     public async Task Response_revocation_upgrade_requires_fresh_enrollment_for_existing_grants()
     {
         var migrator=context.GetService<IMigrator>();
@@ -872,6 +892,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Task<EnrolledInstallationPreflight?> Enroll()=>EnrolledInstallationPreflight.EnrollAsync(owner,tenant,installation,work,lease,generation,
             role,issuerRole,db.ApplicationRole,peer,runtime,default);
         Assert.Null(await Enroll()); // delivery receipt is required
+        const string readHold="SELECT activation_hold FROM platform.installations WHERE tenant_id=$1 AND id=$2";
+        Assert.Equal(DBNull.Value,await Exec(owner,readHold,tenant,installation));
         var target=new Uri(fixture.Origin,"/.well-known/crm-installation-challenge");
         var descriptor=string.Join("\n","crm-demo-binding-v1",tenant,installation,generation,operation,"1",fingerprint,await vault.ReadProviderPinAsync(default),target.AbsoluteUri);
         var directory=Directory.CreateTempSubdirectory("crm-combined-preflight-").FullName;
@@ -897,6 +919,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 var delivered=await InstallationCredentialDelivery.DeliverAsync(owner,tenant,installation,work,lease,"issuer","subject",vault,recipient,Guid.NewGuid(),default);
                 Assert.True(delivered.Confirmed);
                 using var preflight=await Enroll(); Assert.NotNull(preflight);
+                var hold=Assert.IsType<Guid>(await Exec(owner,readHold,tenant,installation));
+                var clear=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,
+                    "UPDATE platform.installations SET activation_hold=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",clear.MessageText);
                 await fixture.ManifestServer.StopAsync();
                 using var expected=await vault.ReadExactAsync(new(operation,generation,"challenge",fingerprint),1,default);
                 var dll=Path.Combine(fixture.Repository,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
@@ -930,9 +956,19 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                         preflight.RunAsync(stream,tokens,ct));
                     Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",pending.Reason);
                     Assert.NotEqual(Guid.Empty,pending.Correlation);
+                    await using (var attempt=await owner.BeginTransactionAsync())
+                    {
+                        Assert.Equal(true,await Exec(owner,"UPDATE platform.installation_challenges SET consumed_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING true",tenant,pending.Challenge));
+                        var blocked=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,
+                            "UPDATE platform.installations SET phase='active',active_generation_id=$3,last_health_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",
+                            tenant,installation,generation));
+                        Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",blocked.MessageText);
+                        await attempt.RollbackAsync();
+                    }
                     Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND generation=$3 AND id=$4",tenant,installation,generation,pending.Challenge));
                     Assert.Equal(true,await Exec(owner,"SELECT phase='activating' AND active_generation_id IS NULL FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
                     using var another=await Enroll(); Assert.NotNull(another);
+                    Assert.Equal(hold,await Exec(owner,readHold,tenant,installation));
                     const string issuedCount="SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND generation=$3";
                     var beforeRejected=await Exec(owner,issuedCount,tenant,installation,generation);
                     var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,(stream,ct)=>

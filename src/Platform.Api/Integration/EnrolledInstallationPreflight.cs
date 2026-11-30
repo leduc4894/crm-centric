@@ -23,7 +23,7 @@ internal sealed class EnrolledInstallationPreflight : IDisposable
     {
         if (receiverRole==observerRole) return null;
         var receiver=await ActivationChallengeDelegation.EnrollAsync(owner,tenant,installation,work,lease,generation,receiverRole,appRole,
-            peer,ct,verifyResponse:true,sendChallenge:true,checkHealth:true);
+            peer,ct,verifyResponse:true,sendChallenge:true,checkHealth:true,holdActivation:true);
         if (receiver is null) return null;
         try
         {

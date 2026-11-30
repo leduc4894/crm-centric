@@ -24,7 +24,7 @@ internal sealed partial class ActivationChallengeDelegation : IDisposable
     public override string ToString() => nameof(ActivationChallengeDelegation);
 
     internal static async Task<ActivationChallengeDelegation?> EnrollAsync(NpgsqlConnection owner,Guid tenant,Guid installation,Guid work,
-        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct,bool verifyResponse=false,bool sendChallenge=false,bool checkHealth=false)
+        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct,bool verifyResponse=false,bool sendChallenge=false,bool checkHealth=false,bool holdActivation=false)
     {
         if (peerSha256.Length!=32 || (sendChallenge && !verifyResponse) || (checkHealth && !sendChallenge)) return null;
         await using var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
@@ -71,6 +71,18 @@ internal sealed partial class ActivationChallengeDelegation : IDisposable
             save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType=NpgsqlTypes.NpgsqlDbType.Text,Value=health is null ? DBNull.Value : InstallationManifestProjection.Origin(health) });
             save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType=NpgsqlTypes.NpgsqlDbType.Bytea,Value=health is null ? DBNull.Value : SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(health.OriginalString)) });
             if (await save.ExecuteNonQueryAsync(ct)!=1) return null;
+            if (holdActivation)
+            {
+                // The installation row is already locked. Either both the hold and the
+                // delegation commit, or neither does. Re-enrollment preserves the first ID.
+                await using var hold=new NpgsqlCommand("""
+                    UPDATE platform.installations SET activation_hold=coalesce(activation_hold,$3)
+                    WHERE tenant_id=$1 AND id=$2 AND phase='activating' AND active_generation_id IS NULL
+                    """,owner,tx);
+                foreach (var value in new object[] {tenant,installation,id})
+                    hold.Parameters.Add(new NpgsqlParameter { Value=value });
+                if (await hold.ExecuteNonQueryAsync(ct)!=1) return null;
+            }
             try { await tx.CommitAsync(ct); }
             catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",id,error); }
             return new(id,capability.ToArray(),executorRole,appRole,target,health);
