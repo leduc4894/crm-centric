@@ -1,0 +1,144 @@
+using System.Buffers.Text;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Integration.Fixtures;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+using Xunit;
+
+namespace Integration;
+
+// A representative issuance check cannot attest issuer-wide purpose or key policy.
+public sealed class InstallationBrowserIssuerTests
+{
+    private const string Realm="installation-profile";
+    private const string Issuer="https://issuer.example/realms/"+Realm;
+    private const string Client="crm-web-demo";
+    private const string Scope="integrations.install";
+    private const string Callback="https://crmdemo.ducinvest.com/auth/callback";
+
+    [Fact]
+    public async Task Browser_pkce_separates_access_and_id_and_requests_only_assigned_optional_scope()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var ct=timeout.Token;
+        await using var keycloak=new KeycloakGateFixture();
+        await keycloak.StartAsync("crm-api",ct);
+        using var admin=new HttpClient { BaseAddress=keycloak.Endpoint };
+        admin.DefaultRequestHeaders.Authorization=new("Bearer",keycloak.AdminToken);
+        var directory=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../infra/stage"));
+        var realm=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(directory,"crm-demo-realm.json"),ct))!.AsObject();
+        realm["realm"]=Realm;
+        realm["sslRequired"]="none";
+        var password=Guid.NewGuid().ToString("N");
+        var users=new JsonArray();
+        foreach (var name in new[]{"permitted","ordinary"})
+            users.Add(JsonSerializer.SerializeToNode(new {username=name,firstName="Fixture",lastName="Test",email=name+"@example.invalid",
+                emailVerified=true,enabled=true,credentials=new[]{new {type="password",value=password,temporary=false}}}));
+        realm["users"]=users;
+        using var created=await admin.PostAsJsonAsync("admin/realms",realm,ct);
+        Assert.Equal(HttpStatusCode.Created,created.StatusCode);
+
+        var path="admin/realms/"+Realm;
+        using var clients=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/clients?clientId="+Client,ct));
+        var clientId=clients.RootElement.EnumerateArray().Single().GetProperty("id").GetString();
+        var scopeResponse=await admin.PostAsJsonAsync(path+"/client-scopes",new {name=Scope,protocol="openid-connect",
+            attributes=new Dictionary<string,string>{{"include.in.token.scope","true"}}},ct);
+        using (scopeResponse) Assert.Equal(HttpStatusCode.Created,scopeResponse.StatusCode);
+        using var scopes=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/client-scopes",ct));
+        var scopeId=scopes.RootElement.EnumerateArray().Single(s=>s.GetProperty("name").GetString()==Scope).GetProperty("id").GetString();
+        var attach=path+"/clients/"+clientId+"/optional-client-scopes/"+scopeId;
+        using var attached=await admin.PutAsync(attach,null,ct);
+        Assert.True(attached.IsSuccessStatusCode);
+        var ordinary=await IssueAsync(keycloak.Endpoint,"ordinary",password,false,ct);
+        Assert.False(ordinary.InstallScope);
+        var explicitRequest=await IssueAsync(keycloak.Endpoint,"permitted",password,true,ct);
+        Assert.True(explicitRequest.InstallScope);
+
+        // Constrain even explicit requests to selected identities. This issuer-side role
+        // is independent of tenant owner/admin authority enforced inside CRM.
+        const string roleName="fixture-install-requester";
+        using var createRole=await admin.PostAsJsonAsync(path+"/roles",new {name=roleName},ct);
+        Assert.Equal(HttpStatusCode.Created,createRole.StatusCode);
+        var role=JsonNode.Parse(await admin.GetByteArrayAsync(path+"/roles/"+roleName,ct))!.AsObject();
+        var mapping=new[]{new {id=role["id"]!.GetValue<string>(),name=roleName}};
+        using var mapped=await admin.PostAsJsonAsync(path+"/client-scopes/"+scopeId+"/scope-mappings/realm",mapping,ct);
+        Assert.True(mapped.IsSuccessStatusCode);
+        using var selected=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/users?exact=true&username=permitted",ct));
+        var userId=selected.RootElement.EnumerateArray().Single().GetProperty("id").GetString();
+        using var roleGrant=await admin.PostAsJsonAsync(path+"/users/"+userId+"/role-mappings/realm",mapping,ct);
+        Assert.True(roleGrant.IsSuccessStatusCode);
+        Assert.False((await IssueAsync(keycloak.Endpoint,"ordinary",password,true,ct)).InstallScope);
+        Assert.True((await IssueAsync(keycloak.Endpoint,"permitted",password,true,ct)).InstallScope);
+        using var remove=new HttpRequestMessage(HttpMethod.Delete,path+"/users/"+userId+"/role-mappings/realm") {Content=JsonContent.Create(mapping)};
+        using var removed=await admin.SendAsync(remove,ct);
+        Assert.True(removed.IsSuccessStatusCode);
+        Assert.False((await IssueAsync(keycloak.Endpoint,"permitted",password,true,ct)).InstallScope);
+    }
+
+    private sealed record Issuance(bool InstallScope);
+
+    private static async Task<Issuance> IssueAsync(Uri local,string username,string password,bool requestScope,CancellationToken ct)
+    {
+        using var client=new HttpClient(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false,UseCookies=false}) {BaseAddress=local};
+        var endpoint="realms/"+Realm+"/protocol/openid-connect/";
+        var verifier=Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        var nonce=Guid.NewGuid().ToString("N");
+        var state=Guid.NewGuid().ToString("N");
+        using var query=new FormUrlEncodedContent(new Dictionary<string,string>{{"client_id",Client},{"redirect_uri",Callback},
+            {"response_type","code"},{"scope",requestScope ? "openid "+Scope : "openid"},{"state",state},{"nonce",nonce},
+            {"code_challenge_method","S256"},{"code_challenge",Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)))}});
+        using var page=await client.GetAsync(endpoint+"auth?"+await query.ReadAsStringAsync(ct),ct);
+        Assert.Equal(HttpStatusCode.OK,page.StatusCode);
+        var html=await page.Content.ReadAsStringAsync(ct);
+        var match=Regex.Match(html,"<form[^>]*id=\"kc-form-login\"[^>]*action=\"([^\"]+)\"",RegexOptions.CultureInvariant);
+        Assert.True(match.Success,"Expected standard Keycloak login form.");
+        var submit=new Uri(WebUtility.HtmlDecode(match.Groups[1].Value));
+        Assert.True(submit.GetLeftPart(UriPartial.Path)==Issuer+"/login-actions/authenticate");
+        using var form=new FormUrlEncodedContent(new Dictionary<string,string>{{"username",username},{"password",password}});
+        // The fixture transports the public HTTPS issuer over a loopback HTTP port.
+        // Apply browser cookie scope at the public URI while keeping transport local.
+        var cookies=new CookieContainer();
+        foreach (var cookie in page.Headers.GetValues("Set-Cookie"))
+            cookies.SetCookies(new Uri(Issuer+"/protocol/openid-connect/auth"),cookie);
+        using var submission=new HttpRequestMessage(HttpMethod.Post,submit.PathAndQuery){Content=form};
+        submission.Headers.Add("Cookie",cookies.GetCookieHeader(submit));
+        using var login=await client.SendAsync(submission,ct);
+        Assert.Equal(HttpStatusCode.Found,login.StatusCode);
+        var redirect=login.Headers.Location!;
+        Assert.True(redirect.GetLeftPart(UriPartial.Path)==Callback);
+        var result=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(redirect.Query);
+        Assert.True(result["state"]==state && result["code"].Count==1);
+        using var exchange=new FormUrlEncodedContent(new Dictionary<string,string>{{"grant_type","authorization_code"},
+            {"client_id",Client},{"redirect_uri",Callback},{"code_verifier",verifier},{"code",result["code"].ToString()}});
+        using var response=await client.PostAsync(endpoint+"token",exchange,ct);
+        Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+        using var tokens=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        var keys=new JsonWebKeySet(await client.GetStringAsync(endpoint+"certs",ct));
+        async Task<JsonDocument> VerifyAsync(string field,string audience)
+        {
+            var value=tokens.RootElement.GetProperty(field).GetString()!;
+            var validated=await new JsonWebTokenHandler().ValidateTokenAsync(value,new TokenValidationParameters {
+                ValidateIssuer=true,ValidIssuer=Issuer,ValidateAudience=true,ValidAudience=audience,
+                ValidateIssuerSigningKey=true,IssuerSigningKeys=keys.GetSigningKeys(),ValidAlgorithms=[SecurityAlgorithms.RsaSha256],
+                RequireSignedTokens=true,RequireExpirationTime=true,ValidateLifetime=true,ClockSkew=TimeSpan.Zero});
+            Assert.True(validated.IsValid,"Provider signature, issuer, audience or time failed.");
+            return JsonDocument.Parse(Base64Url.DecodeFromChars(((JsonWebToken)validated.SecurityToken).EncodedPayload),
+                new JsonDocumentOptions {AllowDuplicateProperties=false});
+        }
+        using var access=await VerifyAsync("access_token","crm-api");
+        using var identity=await VerifyAsync("id_token",Client);
+        var a=access.RootElement;
+        var i=identity.RootElement;
+        Assert.True(a.GetProperty("typ").ValueEquals("Bearer"));
+        Assert.True(!i.TryGetProperty("typ",out var purpose) || !purpose.ValueEquals("Bearer"));
+        Assert.True(i.GetProperty("nonce").ValueEquals(nonce) && i.GetProperty("sub").GetString()==a.GetProperty("sub").GetString());
+        Assert.True(a.GetProperty("azp").ValueEquals(Client));
+        return new(a.GetProperty("scope").GetString()!.Split(' ').Contains(Scope,StringComparer.Ordinal));
+    }
+}
