@@ -120,7 +120,11 @@ public sealed class CancellationReservationTests
             var second = Create(!firstIsReservation);
             var results = await Task.WhenAll(first, second);
             if (order == "cancel-first") Assert.All(results, status => Assert.Equal(HttpStatusCode.Conflict, status));
-            else Assert.Single(results, status => status == HttpStatusCode.Created);
+            else
+            {
+                Assert.Single(results, status => status == HttpStatusCode.Created);
+                Assert.Single(results, status => status == HttpStatusCode.Conflict);
+            }
             if (order == "write-first") Assert.Equal(HttpStatusCode.Created, results[0]);
             Assert.Equal(HttpStatusCode.Conflict, await Create(true, Guid.NewGuid(), Guid.NewGuid()));
             // Re-read the exact UUID after conflict or lost acknowledgement.
