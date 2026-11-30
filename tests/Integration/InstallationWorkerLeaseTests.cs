@@ -70,6 +70,70 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    private async Task CheckAuthorityLeaseBindingAsync(Guid installation)
+    {
+        const string claimSql = "SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)";
+        const string readSql = "SELECT actor_subject FROM platform.resolve_issuer_authority_lease($1,$2,$3,$4,$5)";
+        var peer = RandomNumberGenerator.GetBytes(32);
+        var otherPeer = RandomNumberGenerator.GetBytes(32);
+        var peerRole = "issuer_peer_" + Guid.NewGuid().ToString("N");
+        var authorityRole = "issuer_auth_" + Guid.NewGuid().ToString("N");
+        async Task<NpgsqlConnection> Login(string role)
+        {
+            var password = Guid.NewGuid().ToString("N");
+            await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS");
+            await Exec(admin, $"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
+            var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
+                Username=role, Password=password, Pooling=false
+            }.ConnectionString);
+            await connection.OpenAsync();
+            return connection;
+        }
+        await using var claimant = await Login(peerRole);
+        await using var authority = await Login(authorityRole);
+        await DatabaseRoleGrants.ApplyIssuerAuthorityClaimantAsync(owner,peerRole,db.ApplicationRole,default);
+        await DatabaseRoleGrants.ApplyIssuerAuthorityReaderAsync(owner,authorityRole,db.ApplicationRole,default);
+        var wrongInstallation = Guid.NewGuid();
+        await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Another','issuer','subject','fixture')",other);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        await Exec(owner,"INSERT INTO platform.installations(tenant_id,id,manifest_url,actor_issuer,actor_subject,idempotency_key,request_hash,correlation_id) VALUES($1,$2,'https://module.example/manifest.json','issuer','subject',$3,decode(repeat('ab',32),'hex'),$4)",other,wrongInstallation,Guid.NewGuid(),Guid.NewGuid());
+        var otherWork = Guid.NewGuid();
+        await Exec(owner,"INSERT INTO platform.installation_work(tenant_id,id,installation_id) VALUES($1,$2,$3)",other,otherWork,wrongInstallation);
+        await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
+        Assert.Null(await Exec(claimant,claimSql,tenant));
+        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,peer);
+        var token = Assert.IsType<long>(await Exec(claimant,claimSql,tenant));
+        Assert.Null(await Exec(claimant,claimSql,tenant));
+        Assert.Null(await Exec(claimant,claimSql,other));
+        Assert.Equal("subject",await Exec(authority,readSql,tenant,installation,work,token,peer));
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,token,otherPeer));
+        Assert.Null(await Exec(authority,readSql,other,wrongInstallation,otherWork,token,peer));
+        Assert.Null(await Exec(authority,readSql,tenant,wrongInstallation,work,token,peer));
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,token+1,peer));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
+            Exec(claimant,readSql,tenant,installation,work,token,peer))).SqlState);
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
+            Exec(authority,claimSql,tenant))).SqlState);
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
+            Exec(authority,"SELECT cert_sha256 FROM platform.issuer_authority_enrollments"))).SqlState);
+        Assert.Equal("inactive",await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject' RETURNING status",tenant));
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,token,peer));
+        Assert.Equal("active",await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject' RETURNING status",tenant));
+        await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,token,peer));
+        var fresh = Assert.IsType<long>(await Exec(claimant,claimSql,tenant));
+        Assert.True(fresh>token);
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,token,peer));
+        Assert.Equal("subject",await Exec(authority,readSql,tenant,installation,work,fresh,peer));
+        var baselineTrust = Assert.IsType<long>(await Exec(owner,"SELECT revision FROM platform.installation_trust_head WHERE singleton"));
+        Assert.Equal(baselineTrust+1,await Exec(owner,"UPDATE platform.installation_trust_head SET revision=revision+1 WHERE singleton RETURNING revision"));
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,fresh,peer));
+        Assert.Equal(baselineTrust,await Exec(owner,"UPDATE platform.installation_trust_head SET revision=$1 WHERE singleton RETURNING revision",baselineTrust));
+        await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND login_name=$2",tenant,peerRole);
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,fresh,peer));
+    }
+
     [Fact]
     public async Task Schema_work_claim_is_tenant_phase_and_lease_fenced()
     {
@@ -3065,6 +3129,7 @@ print(r.stdout.strip())
                                         provider, issuerClient, actualIssuer.AdminToken, default);
                                     Assert.Equal(IssuerProvisionResult.GuardRejected, rejected.Result);
                                 }
+                                await CheckAuthorityLeaseBindingAsync(installation);
                                 await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp(),issuer_attempt=12 WHERE tenant_id=$1 AND id=$2",tenant,work);
                                 await using var source=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
                                 var page=await InstallationIssuerScan.ReadPageAsync(restricted,issuerRole,db.ApplicationRole,null,100,default);

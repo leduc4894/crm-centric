@@ -49,6 +49,15 @@ public static class DatabaseRoleGrants
         "platform.get_disable_issuer_secret(uuid,uuid,bigint)", "platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)",
         "platform.finish_installation_disable(uuid,uuid,bigint)"
     ];
+    private static readonly string[] IssuerClaimantFunctions = ["platform.claim_bound_issuer_preparation(uuid)"];
+    private static readonly string[] IssuerAuthorityReaderFunctions = ["platform.resolve_issuer_authority_lease(uuid,uuid,uuid,bigint,bytea)"];
+
+    internal static Task ApplyIssuerAuthorityClaimantAsync(NpgsqlConnection connection,string role,string applicationRole,CancellationToken ct) =>
+        ApplyInstallationRuntimeCoreAsync(connection,role,applicationRole,null,ct,IssuerClaimantFunctions);
+
+    internal static Task ApplyIssuerAuthorityReaderAsync(NpgsqlConnection connection,string role,string applicationRole,CancellationToken ct) =>
+        ApplyInstallationRuntimeCoreAsync(connection,role,applicationRole,null,ct,IssuerAuthorityReaderFunctions);
+
     private static readonly string[] IssuerFunctions =
     [
         "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",
@@ -140,15 +149,16 @@ public static class DatabaseRoleGrants
         ApplyInstallationRuntimeCoreAsync(connection,workerRole,applicationRole,afterGrant,cancellationToken);
 
     private static async Task ApplyInstallationRuntimeCoreAsync(NpgsqlConnection connection, string workerRole, string applicationRole,
-        Func<NpgsqlConnection,NpgsqlTransaction,CancellationToken,Task>? afterGrant, CancellationToken cancellationToken)
+        Func<NpgsqlConnection,NpgsqlTransaction,CancellationToken,Task>? afterGrant, CancellationToken cancellationToken,string[]? permittedFunctions=null)
     {
+        var functions=permittedFunctions ?? RuntimeFunctions;
         await using var transaction=await connection.BeginTransactionAsync(cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,false,false,RuntimeFunctions,cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,false,false,functions,cancellationToken);
         var role=new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
-        await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",RuntimeFunctions)} TO {role}",connection,transaction);
+        await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",functions)} TO {role}",connection,transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
         if (afterGrant is not null) await afterGrant(connection,transaction,cancellationToken);
-        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,true,false,RuntimeFunctions,cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,workerRole,applicationRole,true,false,functions,cancellationToken);
         try { await transaction.CommitAsync(cancellationToken); }
         catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",Guid.NewGuid(),error); }
     }
@@ -201,7 +211,7 @@ public static class DatabaseRoleGrants
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
-        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions));
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions) || ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions));
         command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
