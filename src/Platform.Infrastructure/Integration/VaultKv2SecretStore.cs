@@ -19,6 +19,8 @@ internal sealed record VaultSecretBinding(Guid OperationId,Guid GenerationId,str
 internal enum VaultCreateResult { Created, Rejected }
 internal enum VaultRetirementObservation { Present, Retired }
 
+internal sealed record VaultReplayWitness(VaultKv2SecretStore Store,Guid PrimaryCluster,Guid IndependentCluster,string PrimaryPin,string IndependentPin);
+
 // Evidence only: a deployment must establish that this Vault's clock and
 // durable state are independent and trusted. It never grants authorization.
 internal sealed class VaultReplayTimeEvidence(Guid receiver,Guid check,DateTimeOffset serverTime,long started)
@@ -121,7 +123,9 @@ internal sealed class VaultKv2SecretStore : IDisposable
         if (!client.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token)) { client.Dispose(); throw Failure("VAULT_CONFIGURATION_INVALID"); }
     }
 
-    internal async Task<string> ReadProviderPinAsync(CancellationToken ct)
+    internal async Task<string> ReadProviderPinAsync(CancellationToken ct) => (await ReadProviderIdentityAsync(ct)).Pin;
+
+    private async Task<(Guid Cluster,string Pin)> ReadProviderIdentityAsync(CancellationToken ct)
     {
         const string reason="VAULT_IDENTITY_UNAVAILABLE";
         async Task<JsonDocument> Get(string path)
@@ -146,7 +150,7 @@ internal sealed class VaultKv2SecretStore : IDisposable
                 data.GetProperty("path").GetString()!=mount+"/") throw Failure(reason);
             var descriptor=JsonSerializer.SerializeToUtf8Bytes(new[] { "crm-vault-provider-v1",client.BaseAddress!.GetLeftPart(UriPartial.Authority),
                 mount,cluster.ToString("D"),engine.ToString("D"),accessor });
-            return Convert.ToHexStringLower(SHA256.HashData(descriptor));
+            return (cluster,Convert.ToHexStringLower(SHA256.HashData(descriptor)));
         }
         catch (Exception error) when (error is InvalidOperationException or FormatException or KeyNotFoundException) { throw Failure(reason); }
     }
@@ -207,6 +211,23 @@ internal sealed class VaultKv2SecretStore : IDisposable
         if (result!=VaultCreateResult.Created) return null;
         if (time is null || Stopwatch.GetElapsedTime(started)>=TimeSpan.FromSeconds(3)) throw Failure("VAULT_REPLAY_UNKNOWN");
         return new VaultReplayTimeEvidence(receiver,check,time.Value,started);
+    }
+
+    // The witness claim is irrevocable even if the primary write, clock check or response is lost.
+    // Store identities are pinned by an external operator; different IDs alone do not prove independent custody.
+    internal async Task<VaultReplayTimeEvidence?> ReserveWitnessedAuthorizationCheckAsync(VaultReplayWitness witness,
+        Guid receiver,Guid check,CancellationToken ct)
+    {
+        if (witness.PrimaryCluster==Guid.Empty || witness.IndependentCluster==Guid.Empty ||
+            witness.PrimaryCluster==witness.IndependentCluster || receiver==Guid.Empty || check==Guid.Empty) return null;
+        async Task<bool> ProfilesMatch() =>
+            await ReadProviderIdentityAsync(ct)==(witness.PrimaryCluster,witness.PrimaryPin) &&
+            await witness.Store.ReadProviderIdentityAsync(ct)==(witness.IndependentCluster,witness.IndependentPin) &&
+            await ReplayPolicyIsSafeAsync(receiver,check,ct) && await witness.Store.ReplayPolicyIsSafeAsync(receiver,check,ct);
+        if (!await ProfilesMatch() || await witness.Store.ReserveAuthorizationCheckAsync(receiver,check,ct)!=VaultCreateResult.Created)
+            return null;
+        var evidence=await ReserveAuthorizationCheckWithTimeAsync(receiver,check,ct);
+        return evidence is not null && await ProfilesMatch() ? evidence : null;
     }
 
     // The token may create a replay reservation but must not remove its

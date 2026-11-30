@@ -8,6 +8,54 @@ namespace Integration;
 public sealed class VaultReplayFenceTests
 {
     [Fact]
+    public async Task Independent_replay_witness_denies_check_after_vault_raft_rollback()
+    {
+        await using var primary=new VaultFixture();
+        await using var independent=new VaultFixture();
+        await Task.WhenAll(primary.StartAsync(raft:true),independent.StartAsync(raft:true));
+        using var local=new VaultKv2SecretStore(primary.Endpoint,"fixture",await primary.CreateReplayWriterAsync(),allowInsecureLoopback:true);
+        var witnessToken=await independent.CreateReplayWriterAsync();
+        using var witness=new VaultKv2SecretStore(independent.Endpoint,"fixture",witnessToken,allowInsecureLoopback:true);
+        var receiver=Guid.NewGuid(); var check=Guid.NewGuid();
+        var snapshot=await primary.RaftSnapshotAsync();
+        try
+        {
+            var pinned=new VaultReplayWitness(witness,primary.ClusterId,independent.ClusterId,await local.ReadProviderPinAsync(default),await witness.ReadProviderPinAsync(default));
+            Task<VaultReplayTimeEvidence?> Reserve(Guid key) => local.ReserveWitnessedAuthorizationCheckAsync(pinned,receiver,key,default);
+            Assert.Null(await local.ReserveWitnessedAuthorizationCheckAsync(pinned with { IndependentCluster=primary.ClusterId },receiver,check,default));
+            Assert.Null(await local.ReserveWitnessedAuthorizationCheckAsync(pinned with { IndependentCluster=Guid.NewGuid() },receiver,check,default));
+            Assert.Null(await local.ReserveWitnessedAuthorizationCheckAsync(pinned with { IndependentPin=pinned.PrimaryPin },receiver,check,default));
+            var concurrent=await Task.WhenAll(Reserve(check),Reserve(check));
+            var accepted=Assert.Single(concurrent,x=>x is not null)!;
+            Assert.True(accepted.TryTake(receiver,check,DateTimeOffset.UtcNow));
+            Assert.False(accepted.TryTake(receiver,check,DateTimeOffset.UtcNow));
+            await primary.RestoreRaftSnapshotAsync(snapshot,receiver,check);
+            Assert.Null(await Reserve(check));
+            // The primary now accepts this exact key in isolation. The witness already consumed it.
+            Assert.Equal(VaultCreateResult.Created,await local.ReserveAuthorizationCheckAsync(receiver,check,default));
+            Assert.NotNull(await Reserve(Guid.NewGuid()));
+            // Drop the response to an actual successful witness CAS. The coordinator has
+            // no receipt and its subsequent paired retry must leave primary untouched.
+            var uncertain=Guid.NewGuid();
+            await using (var proxy=new VaultKv2SecretStoreTests.DropVaultResponseProxy(independent.Endpoint.Port))
+            using (var interrupted=new VaultKv2SecretStore(proxy.Endpoint,"fixture",witnessToken,allowInsecureLoopback:true))
+            {
+                var lost=await Assert.ThrowsAsync<VaultSecretException>(()=>interrupted.ReserveAuthorizationCheckAsync(receiver,uncertain,default));
+                Assert.Equal("VAULT_REPLAY_UNKNOWN",lost.Reason);
+                Assert.True(await proxy.ResponseObserved.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+            Assert.Null(await Reserve(uncertain));
+            Assert.Equal(VaultCreateResult.Created,await local.ReserveAuthorizationCheckAsync(receiver,uncertain,default));
+            await independent.SetSealedAsync(true);
+            var outage=Guid.NewGuid();
+            var unknown=await Assert.ThrowsAsync<VaultSecretException>(()=>Reserve(outage));
+            Assert.NotEqual(Guid.Empty,unknown.CorrelationId);
+            Assert.Equal(VaultCreateResult.Created,await local.ReserveAuthorizationCheckAsync(receiver,outage,default));
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(snapshot); }
+    }
+
+    [Fact]
     public async Task Replay_writer_policy_rejects_root_and_accepts_narrow_create_only_profile()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync();

@@ -14,11 +14,15 @@ internal sealed class VaultFixture : IAsyncDisposable
     private HttpClient? admin;
     private string unsealKey="";
     internal Uri Endpoint { get; private set; }=null!;
+    internal Guid ClusterId { get; private set; }
     internal string Token { get; private set; }="";
-    internal async Task StartAsync()
+    internal async Task StartAsync(bool raft=false)
     {
         const string image="hashicorp/vault@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6";
-        var config=Encoding.UTF8.GetBytes("storage \"inmem\" {}\nlistener \"tcp\" {\n address = \"0.0.0.0:8200\"\n tls_disable = true\n}\ndisable_mlock = true\n");
+        var storage=raft
+            ? "storage \"raft\" { path=\"/vault/file\"\n node_id=\"fixture-node\" }\napi_addr=\"http://127.0.0.1:8200\"\ncluster_addr=\"https://127.0.0.1:8201\""
+            : "storage \"inmem\" {}";
+        var config=Encoding.UTF8.GetBytes(storage+"\nlistener \"tcp\" {\n address = \"0.0.0.0:8200\"\n tls_disable = true\n}\ndisable_mlock = true\n");
         var builder=new ContainerBuilder(image).WithPortBinding(8200,true).WithResourceMapping(config,"/vault/config/test.hcl")
             .WithCommand("server").WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(8200));
         if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner) builder=builder.WithLabel("io.crm-centric.ci-owner",owner);
@@ -39,9 +43,45 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var unlocked=await admin.PostAsJsonAsync("v1/sys/unseal",new { key=unsealKey });
         if (unlocked.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_UNSEAL_FAILED");
         admin.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",Token);
+        if (raft)
+        {
+            using var ready=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (true)
+            {
+                using var health=await admin.GetAsync("v1/sys/health",ready.Token);
+                if (health.StatusCode==HttpStatusCode.OK)
+                {
+                    using var state=JsonDocument.Parse(await health.Content.ReadAsByteArrayAsync(ready.Token));
+                    ClusterId=Guid.Parse(state.RootElement.GetProperty("cluster_id").GetString()!);
+                    break;
+                }
+                await Task.Delay(100,ready.Token);
+            }
+        }
         using var mount=await admin.PostAsJsonAsync("v1/sys/mounts/fixture",new { type="kv",options=new { version="2" } });
         if (mount.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_MOUNT_FAILED");
     }
+    internal async Task<byte[]> RaftSnapshotAsync()
+    {
+        using var response=await admin!.GetAsync("v1/sys/storage/raft/snapshot");
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("VAULT_FIXTURE_SNAPSHOT_FAILED");
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    internal async Task RestoreRaftSnapshotAsync(byte[] snapshot,Guid receiver,Guid missing)
+    {
+        using var payload=new ByteArrayContent(snapshot);
+        using var response=await admin!.PostAsync("v1/sys/storage/raft/snapshot",payload);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("VAULT_FIXTURE_RESTORE_FAILED");
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            using var read=await admin.GetAsync($"v1/fixture/metadata/authorization-replay/{receiver:N}/{missing:N}",timeout.Token);
+            if (read.StatusCode==HttpStatusCode.NotFound) return;
+            await Task.Delay(100,timeout.Token);
+        }
+    }
+
     internal async Task SetSealedAsync(bool sealedState)
     {
         using var response=sealedState

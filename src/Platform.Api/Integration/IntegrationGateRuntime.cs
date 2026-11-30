@@ -16,7 +16,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     private readonly IReadOnlyCollection<string> algorithms;
     private readonly IntegrationIntrospectionClient introspection;
     private readonly IntegrationJwksClient? jwks;
-    private readonly VaultKv2SecretStore vault;
+    private readonly Func<Guid,Guid,CancellationToken,Task<VaultReplayTimeEvidence?>> reserveReplay;
     private readonly Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer;
     private readonly Func<bool> profileFresh;
     private readonly bool restoreSafetyEstablished;
@@ -28,12 +28,16 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     private IntegrationGateRuntime(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,IntegrationJwksClient? jwks=null,bool restoreSafetyEstablished=false,
-        Func<CancellationToken,Task<bool>>? recoveryBarrier=null,Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null,bool requireAuthorizedParty=false)
+        Func<CancellationToken,Task<bool>>? recoveryBarrier=null,Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null,bool requireAuthorizedParty=false,
+        VaultReplayWitness? replayWitness=null,bool fixtureSingleStore=false)
     {
         var options=new NpgsqlConnectionStringBuilder(connectionString) { Pooling=false,IncludeErrorDetail=false,LogParameters=false,Enlist=false,Multiplexing=false };
         this.connectionString=options.ConnectionString; this.role=role; this.applicationRole=applicationRole; this.issuer=issuer; this.audience=audience;
         this.keys=keys; this.algorithms=algorithms; this.introspection=introspection; this.introspectionClientId=introspectionClientId;
-        this.secret=secret.ToArray(); this.vault=vault; this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks; this.restoreSafetyEstablished=restoreSafetyEstablished;
+        this.reserveReplay=replayWitness is not null
+            ? (receiver,check,ct) => vault.ReserveWitnessedAuthorizationCheckAsync(replayWitness,receiver,check,ct)
+            : fixtureSingleStore ? vault.ReserveAuthorizationCheckWithTimeAsync : (_,_,_) => Task.FromResult<VaultReplayTimeEvidence?>(null);
+        this.secret=secret.ToArray(); this.verifyPeer=verifyPeer; this.profileFresh=profileFresh; this.jwks=jwks; this.restoreSafetyEstablished=restoreSafetyEstablished;
         this.recoveryBarrier=recoveryBarrier ?? (_ => Task.FromResult(false));
         this.requireAuthorizedParty=requireAuthorizedParty;
         this.replayPolicy=replayPolicy ?? ((_,_,_) => Task.FromResult(false));
@@ -43,14 +47,14 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
     internal static IntegrationGateRuntime CreateFixture(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IReadOnlyCollection<string> algorithms,IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh,bool restoreSafetyEstablished=true,Func<CancellationToken,Task<bool>>? recoveryBarrier=null,
-        Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null) =>
+        Func<Guid,Guid,CancellationToken,Task<bool>>? replayPolicy=null,VaultReplayWitness? replayWitness=null) =>
         new(connectionString,role,applicationRole,issuer,audience,keys,algorithms,introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,
-            restoreSafetyEstablished:restoreSafetyEstablished,recoveryBarrier:recoveryBarrier ?? (_ => Task.FromResult(true)),replayPolicy:replayPolicy ?? ((_,_,_) => Task.FromResult(true)));
+            restoreSafetyEstablished:restoreSafetyEstablished,recoveryBarrier:recoveryBarrier ?? (_ => Task.FromResult(true)),replayPolicy:replayPolicy ?? ((_,_,_) => Task.FromResult(true)),replayWitness:replayWitness,fixtureSingleStore:true);
 
     internal static IntegrationGateRuntime CreateFixtureWithJwks(string connectionString,string role,string applicationRole,string issuer,string audience,IntegrationJwksClient jwks,
         IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,
         Func<X509Certificate2,IntegrationReceiverCertificateEvidence?> verifyPeer,Func<bool> profileFresh) =>
-        new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,jwks,restoreSafetyEstablished:true,recoveryBarrier:_ => Task.FromResult(true),replayPolicy:(_,_,_) => Task.FromResult(true));
+        new(connectionString,role,applicationRole,issuer,audience,[],[SecurityAlgorithms.RsaSha256],introspection,introspectionClientId,secret,vault,verifyPeer,profileFresh,jwks,restoreSafetyEstablished:true,recoveryBarrier:_ => Task.FromResult(true),replayPolicy:(_,_,_) => Task.FromResult(true),fixtureSingleStore:true);
 
     internal static IntegrationGateRuntime CreateOperator(string connectionString,string role,string applicationRole,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,
         IntegrationIntrospectionClient introspection,string introspectionClientId,byte[] secret,VaultKv2SecretStore vault,X509Certificate2 receiverRoot,Func<bool> profileFresh,Func<CancellationToken,Task<bool>>? recoveryBarrier=null,bool requireAuthorizedParty=false) =>
@@ -85,7 +89,7 @@ internal sealed class IntegrationGateRuntime : IIntegrationGateRuntime,IDisposab
         using var live=await IntegrationIntrospectionEvidence.ObtainAsync(introspection,input,token,binding.ReceiverId,binding.Revision,introspectionClientId,held,correlation,ct);
         if (live is null || !Fresh()) return null;
         if (!await replayPolicy(binding.ReceiverId,input.CheckId,ct)) throw new IntegrationAuthorizationDecisionException(correlation);
-        var replay=await vault.ReserveAuthorizationCheckWithTimeAsync(binding.ReceiverId,input.CheckId,ct);
+        var replay=await reserveReplay(binding.ReceiverId,input.CheckId,ct);
         if (replay is null || !Fresh()) return null;
         if (!await replayPolicy(binding.ReceiverId,input.CheckId,ct)) throw new IntegrationAuthorizationDecisionException(correlation);
         var decision=await IntegrationAuthorizationDecision.CommitAsync(connection,binding,peerEvidence,input,token,replay,live,correlation,ct);
