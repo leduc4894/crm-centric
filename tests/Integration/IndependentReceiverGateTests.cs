@@ -21,6 +21,104 @@ namespace Integration;
 
 public sealed class IndependentReceiverGateTests
 {
+    // The CRM gate is the real HTTP endpoint and runtime; only its recovery
+    // assurance and issuer responses are fixture-provided in this local test.
+    internal static async Task ExerciseRealGateAsync(string gateOrigin,X509Certificate2 serverCertificate,X509Certificate2 receiverCertificate,
+        RSA issuerKey,string issuer,string audience,string clientId,Guid installation,string manifestHash,string token,
+        Func<Task> revoke,Func<Task> stopGate,CancellationToken ct)
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var dll=Path.Combine(root.FullName,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+        Assert.True(File.Exists(dll),"Build the independent receiver before running this test.");
+        var directory=Path.Combine(Path.GetTempPath(),"crm-real-gate-receiver-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+        await using var database=new PostgresFixture(durableCommits:true);
+        await database.InitializeAsync();
+        var secret=RandomNumberGenerator.GetBytes(32); var pfxPassword=Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var owner=new NpgsqlConnection(database.MigrationConnectionString))
+            {
+                await owner.OpenAsync(ct);
+                await PostgresFixture.ExecuteAsync(owner,await File.ReadAllTextAsync(Path.Combine(root.FullName,"examples/demo-module/schema.sql"),ct));
+                await using (var insert=new NpgsqlCommand("INSERT INTO demo.installation(singleton,id) VALUES(true,$1)",owner))
+                { insert.Parameters.AddWithValue(installation); await insert.ExecuteNonQueryAsync(ct); }
+                await using (var member=new NpgsqlCommand("INSERT INTO demo.members(installation_id,external_id) VALUES($1,'fixture-member')",owner))
+                { member.Parameters.AddWithValue(installation); await member.ExecuteNonQueryAsync(ct); }
+                var role=PostgresFixture.Quote(database.ApplicationRole);
+                await PostgresFixture.ExecuteAsync(owner,$"GRANT USAGE ON SCHEMA demo TO {role}; GRANT EXECUTE ON FUNCTION demo.apply_echo(uuid,uuid,text,text,text) TO {role}");
+            }
+            await using (var admin=new NpgsqlConnection(database.AdminConnectionString))
+            {
+                await admin.OpenAsync(ct); var role=PostgresFixture.Quote(database.ApplicationRole);
+                await PostgresFixture.ExecuteAsync(admin,$"ALTER ROLE {role} SET log_parameter_max_length=0; ALTER ROLE {role} SET log_parameter_max_length_on_error=0");
+            }
+            async Task<string> PrivateFile(string name,byte[] bytes)
+            {
+                var path=Path.Combine(directory,name);
+                await using var file=new FileStream(path,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite });
+                await file.WriteAsync(bytes,ct); return path;
+            }
+            var keyPath=await PrivateFile("challenge",secret);
+            var certPath=await PrivateFile("receiver.pfx",receiverCertificate.Export(X509ContentType.Pfx,pfxPassword));
+            var passwordPath=await PrivateFile("password",Encoding.UTF8.GetBytes(pfxPassword));
+            var publicPath=await PrivateFile("issuer.pem",Encoding.UTF8.GetBytes(issuerKey.ExportSubjectPublicKeyInfoPem()));
+            var rootPath=await PrivateFile("gate-root.pem",Encoding.UTF8.GetBytes(serverCertificate.ExportCertificatePem()));
+            var dbOptions=new NpgsqlConnectionStringBuilder(database.ApplicationConnectionString) { Host="127.0.0.1",SslMode=SslMode.Disable,IncludeErrorDetail=false,LogParameters=false };
+            var databasePath=await PrivateFile("database",Encoding.UTF8.GetBytes(dbOptions.ConnectionString));
+            using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+            var start=new ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
+            start.ArgumentList.Add(dll); start.Environment["ASPNETCORE_URLS"]=$"http://127.0.0.1:{port}"; start.Environment["ASPNETCORE_ENVIRONMENT"]="Testing";
+            start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
+            start.Environment["DemoModule__ManifestHash"]=manifestHash; start.Environment["DemoModule__ChallengeKeyFile"]=keyPath;
+            start.Environment["DemoModule__Auth__Issuer"]=issuer; start.Environment["DemoModule__Auth__Audience"]=audience; start.Environment["DemoModule__Auth__ClientId"]=clientId;
+            start.Environment["DemoModule__Auth__KeyId"]="gate-fixture"; start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath;
+            start.Environment["DemoModule__Auth__KeyValidUntil"]=DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeSeconds().ToString();
+            start.Environment["DemoModule__Gate__Url"]=gateOrigin+"/api/v1/integrations/authorization-checks";
+            start.Environment["DemoModule__Gate__ActionEndpoint"]=audience+"/api/v1/actions/echo";
+            start.Environment["DemoModule__Gate__ClientCertificateFile"]=certPath; start.Environment["DemoModule__Gate__ClientCertificatePasswordFile"]=passwordPath;
+            start.Environment["DemoModule__Gate__TestServerRootFile"]=rootPath; start.Environment["DemoModule__Storage__ConnectionFile"]=databasePath;
+            using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
+            try
+            {
+                using var http=new HttpClient { BaseAddress=new Uri($"http://127.0.0.1:{port}/"),Timeout=TimeSpan.FromSeconds(10) };
+                var ready=false;
+                for (var i=0;i<100 && !process.HasExited;i++)
+                {
+                    try { using var health=await http.GetAsync("health",ct); if (health.IsSuccessStatusCode) { ready=true; break; } }
+                    catch (HttpRequestException) { }
+                    await Task.Delay(100,ct);
+                }
+                Assert.True(ready,"Independent receiver did not start; process output withheld.");
+                async Task<HttpStatusCode> Action(string member)
+                {
+                    var run=Guid.NewGuid();
+                    var body=JsonSerializer.SerializeToUtf8Bytes(new { actionId="demo.echo.v1",actionRunId=run.ToString("D"),contactRef=new { entityType="demo.member",externalId=member },input=new { message="hello" } });
+                    using var request=new HttpRequestMessage(HttpMethod.Post,"api/v1/actions/echo") { Content=new ByteArrayContent(body) };
+                    request.Content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    request.Headers.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",token); request.Headers.Add("Idempotency-Key",run.ToString("D"));
+                    using var response=await http.SendAsync(request,ct); return response.StatusCode;
+                }
+                Assert.Equal(HttpStatusCode.OK,await Action("fixture-member"));
+                Assert.Equal(HttpStatusCode.NotFound,await Action("other-tenant-member"));
+                await revoke(); Assert.Equal(HttpStatusCode.Forbidden,await Action("fixture-member"));
+                await stopGate(); Assert.Equal(HttpStatusCode.ServiceUnavailable,await Action("fixture-member"));
+                await using var verify=new NpgsqlConnection(database.AdminConnectionString); await verify.OpenAsync(ct);
+                await using var count=new NpgsqlCommand("SELECT count(*) FROM demo.echo_effects",verify);
+                Assert.Equal(1L,await count.ExecuteScalarAsync(ct));
+            }
+            finally
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree:true);
+                await process.WaitForExitAsync(); var capture=await output+await error;
+                Assert.False(capture.Contains(token,StringComparison.Ordinal) || capture.Contains(pfxPassword,StringComparison.Ordinal) || capture.Contains(Convert.ToBase64String(secret),StringComparison.Ordinal),"Secret material detected; process output withheld.");
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(secret); Directory.Delete(directory,true); }
+    }
+
     [Theory]
     [InlineData(false,false)]
     [InlineData(true,false)]

@@ -2863,7 +2863,7 @@ print(r.stdout.strip())
             .First(a => a.AddressFamily==AddressFamily.InterNetwork && ranges.Any(range => range.Contains(a)));
         using var tlsKey=RSA.Create(2048);
         var request=new CertificateRequest("CN=fixture-worker",tlsKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        var names=new SubjectAlternativeNameBuilder(); names.AddIpAddress(address); request.CertificateExtensions.Add(names.Build());
+        var names=new SubjectAlternativeNameBuilder(); names.AddIpAddress(address); names.AddIpAddress(IPAddress.Loopback); request.CertificateExtensions.Add(names.Build());
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyCertSign,true));
         using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
@@ -3214,6 +3214,7 @@ print(r.stdout.strip())
                                     {
                                         Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(gateDb,transaction,mapped,peer,gateInput with { ActionId="demo.other.v1" },verified,replay,liveGate,Guid.NewGuid(),default));
                                         Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(gateDb,transaction,mapped with { GenerationId=Guid.NewGuid() },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
+                                        Assert.Null(await IntegrationAuthorizationReservation.ReserveForActiveInstallationAsync(gateDb,transaction,mapped with { TenantId=other },peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default));
                                         await transaction.RollbackAsync();
                                     }
                                     var gateResult=await IntegrationAuthorizationDecision.CommitAsync(gateDb,mapped,peer,gateInput,verified,replay,liveGate,Guid.NewGuid(),default);
@@ -3276,7 +3277,7 @@ print(r.stdout.strip())
                                             Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,fencedInput.CheckId,default));
                                         }
                                         var gateBuilder=WebApplication.CreateBuilder(); gateBuilder.Logging.ClearProviders(); gateBuilder.Services.AddSingleton<IIntegrationGateRuntime>(runtime);
-                                        gateBuilder.WebHost.ConfigureKestrel(host => host.Listen(address,0,listen => listen.UseHttps(https => {
+                                        gateBuilder.WebHost.ConfigureKestrel(host => host.Listen(IPAddress.Loopback,0,listen => listen.UseHttps(https => {
                                             https.ServerCertificate=certificate; https.ClientCertificateMode=ClientCertificateMode.AllowCertificate; https.ClientCertificateValidation=(_,_,_) => true;
                                         })));
                                         await using (var gateServer=gateBuilder.Build())
@@ -3305,6 +3306,11 @@ print(r.stdout.strip())
                                             using var rogueCheck=await rogueClient.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(httpBody,Encoding.UTF8,"application/json"));
                                             Assert.Equal(HttpStatusCode.OK,rogueCheck.StatusCode); using var rogueDecision=JsonDocument.Parse(await rogueCheck.Content.ReadAsStringAsync());
                                             Assert.Equal("deny",rogueDecision.RootElement.GetProperty("decision").GetString());
+                                            await IndependentReceiverGateTests.ExerciseRealGateAsync(gateServer.Urls.Single(),certificate,receiverCert,jwtRsa,gateIssuer,origin,gateClient,
+                                                installation,Convert.ToHexStringLower(SHA256.HashData(body)),rawToken,
+                                                () => { gateIntrospection=JsonSerializer.SerializeToUtf8Bytes(new { active=false }); return Task.CompletedTask; },
+                                                () => gateServer.StopAsync(),default);
+                                            gateIntrospection=JsonSerializer.SerializeToUtf8Bytes(new { active=true,iss=gateIssuer,aud=origin,client_id=gateClient,exp=verified.ExpiresAt.ToUnixTimeSeconds(),scope=gateScope });
                                         }
                                         await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(gateRole)} SET log_parameter_max_length='32'");
                                         await Assert.ThrowsAsync<IntegrationAuthorizationDecisionException>(() => runtime.CheckAsync(receiverCert,runtimeInput with { CheckId=Guid.NewGuid() },Guid.NewGuid(),default));
