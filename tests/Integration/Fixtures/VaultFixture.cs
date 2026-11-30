@@ -110,6 +110,18 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
         return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
     }
+    internal async Task<string> CreateChallengeReaderAsync(Guid operation,Guid generation)
+    {
+        var name="challenge-reader-"+operation.ToString("N");
+        var rules=$"path \"fixture/data/{operation:N}/{generation:N}/challenge\" {{ capabilities = [\"read\"] }}\npath \"sys/capabilities-self\" {{ capabilities = [\"update\"] }}";
+        using var policy=await admin!.PutAsJsonAsync("v1/sys/policies/acl/"+name,new { policy=rules });
+        if (policy.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_POLICY_FAILED");
+        using var create=await admin.PostAsJsonAsync("v1/auth/token/create",new { policies=new[] { name },no_default_policy=true });
+        if (create.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await create.Content.ReadAsByteArrayAsync());
+        return json.RootElement.GetProperty("auth").GetProperty("client_token").GetString()!;
+    }
+
     internal async Task<string> CreateRetirementWorkerAsync(bool canUndelete=false)
     {
         const string rules="path \"fixture/data/*\" { capabilities = [\"read\"] }\npath \"fixture/metadata/*\" { capabilities = [\"read\"] }\npath \"fixture/delete/*\" { capabilities = [\"update\"] }\npath \"sys/capabilities-self\" { capabilities = [\"update\"] }";

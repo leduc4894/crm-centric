@@ -10,7 +10,7 @@ namespace Platform.Infrastructure.Integration;
 
 // One operator-issued capability for one authenticated peer. The worker never
 // receives the capability or the executor database credential.
-internal sealed class ActivationChallengeDelegation : IDisposable
+internal sealed partial class ActivationChallengeDelegation : IDisposable
 {
     private readonly Guid id;
     private readonly byte[] capability;
@@ -22,7 +22,7 @@ internal sealed class ActivationChallengeDelegation : IDisposable
     public override string ToString() => nameof(ActivationChallengeDelegation);
 
     internal static async Task<ActivationChallengeDelegation?> EnrollAsync(NpgsqlConnection owner,Guid tenant,Guid installation,Guid work,
-        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct)
+        long lease,Guid generation,string executorRole,string appRole,byte[] peerSha256,CancellationToken ct,bool verifyResponse=false)
     {
         if (peerSha256.Length!=32) return null;
         await using var tx=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
@@ -56,14 +56,14 @@ internal sealed class ActivationChallengeDelegation : IDisposable
         {
             await using var save=new NpgsqlCommand("""
                 INSERT INTO platform.activation_challenge_delegations(id,tenant_id,installation_id,work_id,lease,generation,actor_issuer,actor_subject,
-                  login_oid,login_name,peer,capability_hash,evidence_hash,expires_at)
-                SELECT $1,$2,$3,$4,$5,$6,$7,$8,r.oid,r.rolname,$9,$10,p.evidence,clock_timestamp()+interval '60 seconds'
+                  login_oid,login_name,peer,capability_hash,evidence_hash,expires_at,verify_response)
+                SELECT $1,$2,$3,$4,$5,$6,$7,$8,r.oid,r.rolname,$9,$10,p.evidence,clock_timestamp()+interval '60 seconds',$14
                   FROM platform.lock_challenge_delegation_proof($2,$3,$4,$5,$7,$8,$6) p JOIN pg_roles r ON r.rolname=$11
                   WHERE EXISTS(SELECT FROM platform.installation_credential_deliveries d WHERE d.tenant_id=$2 AND d.installation_id=$3
                     AND d.work_id=$4 AND d.generation_id=$6 AND d.operation_id=$12 AND d.receiver_origin=$13)
                 """,owner,tx);
             foreach (var value in new object[] {id,tenant,installation,work,lease,generation,issuer,subject,peerSha256,
-                SHA256.HashData(capability),executorRole,intent.OperationId,InstallationManifestProjection.Origin(target)})
+                SHA256.HashData(capability),executorRole,intent.OperationId,InstallationManifestProjection.Origin(target),verifyResponse})
                 save.Parameters.Add(new NpgsqlParameter { Value=value });
             if (await save.ExecuteNonQueryAsync(ct)!=1) return null;
             try { await tx.CommitAsync(ct); }

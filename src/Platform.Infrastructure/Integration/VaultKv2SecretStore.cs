@@ -363,16 +363,24 @@ internal sealed class VaultKv2SecretStore : IDisposable
     internal async Task<bool> RecoveryBarrierMatchesAsync(Guid epoch,long version,CancellationToken ct)
     {
         if (epoch==Guid.Empty || version<1) return false;
-        const string suffix="authorization-recovery/current";
+        return await ReadOnlyVersionPolicyAsync("authorization-recovery/current","VAULT_RECOVERY_UNAVAILABLE",ct) &&
+            await ReadRecoveryRecordMatchesAsync(epoch,version,"open",ct);
+    }
+
+    internal Task<bool> ChallengeReaderPolicyAsync(VaultSecretBinding binding,CancellationToken ct) =>
+        ReadOnlyVersionPolicyAsync(PathFor(binding),"VAULT_READ_UNAVAILABLE",ct);
+
+    private async Task<bool> ReadOnlyVersionPolicyAsync(string suffix,string reason,CancellationToken ct)
+    {
         var paths=new[] { $"{mount}/data/{suffix}",$"{mount}/metadata/{suffix}",$"{mount}/delete/{suffix}",$"{mount}/undelete/{suffix}",$"{mount}/destroy/{suffix}" };
         var body=JsonSerializer.SerializeToUtf8Bytes(new { paths });
         try
         {
             using var request=new HttpRequestMessage(HttpMethod.Post,"v1/sys/capabilities-self");
             request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
-            using var response=await SendAsync(request,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            using var response=await SendAsync(request,reason,ct);
             if (response.StatusCode!=HttpStatusCode.OK) return false;
-            var bytes=await ReadBoundedAsync(response,"VAULT_RECOVERY_UNAVAILABLE",ct);
+            var bytes=await ReadBoundedAsync(response,reason,ct);
             try
             {
                 using var document=JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=8 });
@@ -386,7 +394,7 @@ internal sealed class VaultKv2SecretStore : IDisposable
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }
             finally { CryptographicOperations.ZeroMemory(bytes); }
-            return await ReadRecoveryRecordMatchesAsync(epoch,version,"open",ct);
+            return true;
         }
         finally { CryptographicOperations.ZeroMemory(body); }
     }

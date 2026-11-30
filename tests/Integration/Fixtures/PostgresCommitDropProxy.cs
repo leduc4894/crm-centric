@@ -12,12 +12,13 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
     private readonly CancellationTokenSource cancellation=new();
     private readonly Task forwarding;
     private int armed,dropped,delayMilliseconds;
-    private readonly TaskCompletionSource challengeResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource releaseChallenge=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int pauseChallenge;
-    internal Task ChallengeResultReached => challengeResult.Task;
+    private readonly TaskCompletionSource pausedResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource releaseResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int pauseChallenge,pauseCommit;
+    internal Task ResultPaused => pausedResult.Task;
+    internal void PauseNextCommit() => Volatile.Write(ref pauseCommit,1);
     internal void PauseChallengeResult() => Volatile.Write(ref pauseChallenge,1);
-    internal void ReleaseChallengeResult() => releaseChallenge.TrySetResult();
+    internal void ReleaseResult() => releaseResult.TrySetResult();
 
     internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     internal bool DroppedCommit => Volatile.Read(ref dropped)==1;
@@ -59,12 +60,17 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
                     challengeRows=body.Length>=9 && BinaryPrimitives.ReadInt16BigEndian(body)==5 && body.AsSpan(2).StartsWith("module\0"u8);
                 if (challengeRows && header[0]=='C' && body.AsSpan().SequenceEqual("SELECT 1\0"u8))
                 {
-                    challengeResult.TrySetResult();
-                    await releaseChallenge.Task.WaitAsync(ct);
+                    pausedResult.TrySetResult();
+                    await releaseResult.Task.WaitAsync(ct);
                     challengeRows=false;
                 }
                 if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8))
                 {
+                    if (Interlocked.Exchange(ref pauseCommit,0)!=0)
+                    {
+                        pausedResult.TrySetResult();
+                        await releaseResult.Task.WaitAsync(ct);
+                    }
                     var delay=Interlocked.Exchange(ref delayMilliseconds,0);
                     if (delay>0) await Task.Delay(delay,ct);
                 }

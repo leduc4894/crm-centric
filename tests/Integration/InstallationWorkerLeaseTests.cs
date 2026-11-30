@@ -4083,7 +4083,7 @@ print(r.stdout.strip())
                                                 await Exec(owner,"UPDATE platform.memberships SET status='active',version=version+1 WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
                                                 Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",(await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Request(peerTls.Client,executor))).Reason);
                                                 // Mint fresh consent after the fixture operator restores the actor.
-                                                using var fresh=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default);
+                                                using var fresh=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true);
                                                 Assert.NotNull(fresh);
                                                 await using var competitor=await executor.CloneWithAsync(executor.ConnectionString);
                                                 await competitor.OpenAsync();
@@ -4098,11 +4098,62 @@ print(r.stdout.strip())
                                                 Assert.Null(await Race(executor));
                                                 using (var capability=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default))
                                                 using (var answer=await http.ChallengeAsync(connector,capability,delegated,default))
-                                                await using (var tx=await operatorSession.BeginTransactionAsync())
                                                 {
-                                                    Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(operatorSession,tx,tenant,installation,work,activationToken,
-                                                        "issuer","subject",generation,delegated,answer.Bytes,recovered.Bytes,default));
-                                                    await tx.CommitAsync();
+                                                    using var reader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
+                                                    Task<bool> Verify(X509Certificate2 cert,IssuedInstallationChallenge presented,ReadOnlyMemory<byte> response) =>
+                                                        peerTls.ExchangeAsync(cert,peerTls.ServerFingerprint,async (tls,ct)=>
+                                                        {
+                                                            await fresh.VerifyResponseAsync(executor,tls,[peerTls.Root],reader,presented,response,ct);
+                                                            return true;
+                                                        });
+                                                    async Task Denied(X509Certificate2 cert,IssuedInstallationChallenge presented,ReadOnlyMemory<byte> response)
+                                                    {
+                                                        var refusal=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Verify(cert,presented,response));
+                                                        Assert.Equal("INSTALL_CHALLENGE_RESPONSE_DENIED",refusal.Reason);
+                                                        Assert.NotEqual(Guid.Empty,refusal.CorrelationId);
+                                                    }
+                                                    await Denied(peerTls.Other,delegated,answer.Bytes);
+                                                    await Denied(peerTls.Client,delegated with { ChallengeId=Guid.NewGuid() },answer.Bytes);
+                                                    await Denied(peerTls.Client,delegated with { InstallationId=Guid.NewGuid() },answer.Bytes);
+                                                    var invalid=JsonNode.Parse(answer.Bytes.Span)!.AsObject();
+                                                    invalid["signature"]=Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+                                                    await Denied(peerTls.Client,delegated,JsonSerializer.SerializeToUtf8Bytes(invalid));
+                                                    var tooBroad=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>CheckWith(provider,executor,tls,ct)));
+                                                    Assert.Equal("INSTALL_CHALLENGE_RESPONSE_DENIED",tooBroad.Reason);
+                                                    async Task<bool> CheckWith(VaultKv2SecretStore selected,NpgsqlConnection session,System.Net.Security.SslStream tls,CancellationToken ct)
+                                                    {
+                                                        await fresh.VerifyResponseAsync(session,tls,[peerTls.Root],selected,delegated,answer.Bytes,ct);
+                                                        return true;
+                                                    }
+                                                    var dial=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                                    await using (var proxy=await PostgresCommitDropProxy.StartAsync(dial.Host!,dial.Port))
+                                                    {
+                                                        dial.Host="127.0.0.1"; dial.Port=proxy.Port;
+                                                        await using var paused=await executor.CloneWithAsync(dial.ConnectionString); await paused.OpenAsync();
+                                                        proxy.PauseNextCommit();
+                                                        var pending=peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>CheckWith(reader,paused,tls,ct));
+                                                        try
+                                                        {
+                                                            await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
+                                                            Assert.Equal(false,await Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=false WHERE issued=$1 RETURNING verify_response",delegated.ChallengeId));
+                                                        }
+                                                        finally { proxy.ReleaseResult(); }
+                                                        var fenced=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>pending);
+                                                        Assert.Equal("INSTALL_CHALLENGE_RESPONSE_DENIED",fenced.Reason);
+                                                    }
+                                                    await Denied(peerTls.Client,delegated,answer.Bytes);
+                                                    await Exec(owner,"UPDATE platform.activation_challenge_delegations SET verify_response=true WHERE issued=$1",delegated.ChallengeId);
+                                                    Assert.True(await Verify(peerTls.Client,delegated,answer.Bytes));
+                                                    Assert.Equal(false,await Exec(executor,"SELECT has_function_privilege(current_user,'platform.consume_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea)','EXECUTE')"));
+                                                    Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND id=$2",tenant,delegated.ChallengeId));
+                                                    await using (var tx=await operatorSession.BeginTransactionAsync())
+                                                    {
+                                                        Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(operatorSession,tx,tenant,installation,work,activationToken,
+                                                            "issuer","subject",generation,delegated,answer.Bytes,recovered.Bytes,default));
+                                                        await tx.CommitAsync();
+                                                    }
+                                                    await Denied(peerTls.Client,delegated,answer.Bytes);
                                                 }
                                                 async Task<ActivationChallengeDelegation> Enroll() => Assert.IsType<ActivationChallengeDelegation>(
                                                     await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default));
@@ -4144,10 +4195,10 @@ print(r.stdout.strip())
                                                     var pending=peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>expiring.IssueAsync(delayed,tls,[peerTls.Root],ct));
                                                     try
                                                     {
-                                                        await proxy.ChallengeResultReached.WaitAsync(TimeSpan.FromSeconds(3));
+                                                        await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
                                                         await Exec(owner,"SELECT pg_sleep(greatest(0,extract(epoch FROM expires_at-clock_timestamp())+0.1)) FROM platform.activation_challenge_delegations WHERE id=$1",expiresId);
                                                     }
-                                                    finally { proxy.ReleaseChallengeResult(); }
+                                                    finally { proxy.ReleaseResult(); }
                                                     var expired=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>pending);
                                                     Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",expired.Reason);
                                                     Assert.Equal(expiresId,expired.CorrelationId);
