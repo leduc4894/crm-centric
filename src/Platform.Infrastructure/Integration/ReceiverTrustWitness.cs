@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Integration;
 
 internal sealed record ReceiverTrustWitnessResult(bool Success, string Reason, Guid CorrelationId);
 
-// Unregistered. A point-in-time comparison of one policy stream cannot reopen the gate.
+// Invoked by the explicit witnessed operator command. A point-in-time comparison cannot reopen the gate.
 // The coordinator alone holds both credentials. A CRM owner can still write outside it.
 internal static class ReceiverTrustWitness
 {

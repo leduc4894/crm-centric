@@ -12,6 +12,15 @@ using System.Security.Cryptography;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.FirstOrDefault() == "--receiver-trust-witness")
+    return await ReceiverTrustWitnessCommand.RunAsync(args,Guid.ParseExact(correlationId,"N"),CancellationToken.None);
+if (args.FirstOrDefault() is "--receiver-trust" or "--installation-policy" &&
+    Environment.GetEnvironmentVariable("ConnectionStrings__ReceiverTrustWitness") is not null)
+{
+    ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_witness_failed",correlationId,
+        reasonToken:"RECEIVER_TRUST_WITNESS_REQUIRED");
+    return 1;
+}
 if (args.FirstOrDefault() == "--membership-cancel-revoke")
 {
     try

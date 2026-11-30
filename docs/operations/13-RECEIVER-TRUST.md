@@ -69,4 +69,4 @@ The operator can run `crm-migrate --issuer-binding <absolute-protected-json-path
 
 The [stage WAL runbook](16-STAGE-WAL.md) covers encrypted physical backups and archive checks. Reconcile acknowledged security history, independent replay reservations, external credentials and the recovery barrier before authorizing any restored state.
 
-The [security history experiment](18-SECURITY-HISTORY.md) exercises external claims and confirmations for the receiver-trust revision sequence only. It has no production registration and cannot establish recovery safety for the gate.
+For an operator profile with an independent witness, use the witnessed publish and verify commands in the [security history runbook](18-SECURITY-HISTORY.md). They cover receiver-trust revisions and permanent client ownership. Global recovery admission remains closed.
