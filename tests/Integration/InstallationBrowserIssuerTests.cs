@@ -221,18 +221,22 @@ public sealed class InstallationBrowserIssuerTests
             Assert.Equal("crm-api",exchanged.GetClaim("azp").Value);
             Assert.Equal("Bearer",exchanged.GetClaim("typ").Value);
             var signed=envelope.RootElement.GetProperty("access_token").GetString()!;
-            async Task<bool> Active(string candidate)
+            async Task<(HttpStatusCode Status,bool? Active)> Introspect(string candidate)
             {
                 using var response=await issuer.PostAsync(oidc+"token/introspect",new FormUrlEncodedContent(new Dictionary<string,string>{
                     ["client_id"]=authority,["client_secret"]=authoritySecret,["token"]=candidate}),ct);
-                if (!response.IsSuccessStatusCode) return false;
+                if (response.StatusCode!=HttpStatusCode.OK) return (response.StatusCode,null);
                 using var status=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-                return status.RootElement.GetProperty("active").GetBoolean();
+                return (response.StatusCode,status.RootElement.GetProperty("active").GetBoolean());
             }
+            async Task<bool> Active(string candidate) => (await Introspect(candidate)).Active is true;
             async Task Logout()
             {
                 using var result=await admin.PostAsync($"admin/realms/{Realm}/users/{source.Subject}/logout",null,ct);
                 Assert.True(result.IsSuccessStatusCode);
+                var afterLogout=await Introspect(signed);
+                Assert.Equal(HttpStatusCode.OK,afterLogout.Status);
+                Assert.Equal(false,afterLogout.Active);
             }
             await MembershipAuthorityListenerFixture.CheckAsync(Issuer,
                 async ()=>new JsonWebKeySet(await issuer.GetStringAsync(oidc+"certs",ct)).Keys
