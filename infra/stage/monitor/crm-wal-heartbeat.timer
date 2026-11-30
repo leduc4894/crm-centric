@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish CRM backup observations every five minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=crm-wal-heartbeat.service
+
+[Install]
+WantedBy=timers.target
