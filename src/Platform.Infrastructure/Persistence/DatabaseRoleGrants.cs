@@ -58,6 +58,9 @@ public static class DatabaseRoleGrants
     internal static Task ApplyIssuerAuthorityReaderAsync(NpgsqlConnection connection,string role,string applicationRole,CancellationToken ct) =>
         ApplyInstallationRuntimeCoreAsync(connection,role,applicationRole,null,ct,IssuerAuthorityReaderFunctions);
 
+    internal static Task ValidateIssuerAuthorityReaderAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string applicationRole,CancellationToken ct) =>
+        ValidateInstallationWorkerCoreAsync(connection,transaction,role,applicationRole,true,true,IssuerAuthorityReaderFunctions,ct);
+
     private static readonly string[] IssuerFunctions =
     [
         "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",

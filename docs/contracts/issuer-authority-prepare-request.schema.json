@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Internal issuer authority preparation request",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": { "const": "00000000-0000-0000-0000-000000000000" }
+    }
+  },
+  "properties": {
+    "tenantId": { "$ref": "#/$defs/id" },
+    "installationId": { "$ref": "#/$defs/id" },
+    "workId": { "$ref": "#/$defs/id" },
+    "leaseToken": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+    "operation": { "const": "prepare" },
+    "correlationId": { "$ref": "#/$defs/id" }
+  },
+  "required": ["tenantId", "installationId", "workId", "leaseToken", "operation", "correlationId"]
+}
