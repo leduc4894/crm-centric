@@ -43,7 +43,7 @@ internal static class MembershipAuthorityListenerFixture
         await using var app = builder.Build();
         MembershipAuthorityChallenge? pending=null;
         var writerProfile=publication.Writer;
-        var revoke=new MembershipRevokeRequest(publication.Tenant,publication.Target,1);
+        var revoke=new MembershipRevokeRequest(publication.Tenant,publication.Target,1,Guid.NewGuid());
         TaskCompletionSource? awaitingBody=null;
         app.Run(async context=>{
             var leaf=await context.Connection.GetClientCertificateAsync(ct);
@@ -72,9 +72,20 @@ internal static class MembershipAuthorityListenerFixture
             }
             else if (context.Request.Path=="/fixture/revoke")
             {
-                if (!operation.AsSpan().SequenceEqual(revoke.Digest()) || Volatile.Read(ref pending) is not { } claim) return;
+                Guid id;
+                try
+                {
+                    using var json=System.Text.Json.JsonDocument.Parse(body.ToArray(),
+                        new System.Text.Json.JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=2 });
+                    if (json.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object ||
+                        !json.RootElement.TryGetProperty("RequestId",out var valueId) || valueId.ValueKind!=System.Text.Json.JsonValueKind.String ||
+                        !valueId.TryGetGuid(out id) || id==Guid.Empty) return;
+                }
+                catch (System.Text.Json.JsonException) { return; }
+                var requested=revoke with {RequestId=id};
+                if (!operation.AsSpan().SequenceEqual(requested.Digest()) || Volatile.Read(ref pending) is not { } claim) return;
                 var result=await MembershipRevokePublication.PublishAsync(publication.Registrar,Volatile.Read(ref writerProfile),
-                    publication.Witness,publication.Stream,revoke,identity,thumbprint,claim,context.Request.Headers["X-Challenge"].ToString(),ct);
+                    publication.Witness,publication.Stream,requested,identity,thumbprint,claim,context.Request.Headers["X-Challenge"].ToString(),ct);
                 context.Response.Headers["X-Correlation-Id"]=result.Correlation.ToString("N");
                 if (result.Status!=MembershipPublicationStatus.Confirmed)
                 {
@@ -97,7 +108,7 @@ internal static class MembershipAuthorityListenerFixture
             return new(handler){BaseAddress=new Uri(app.Urls.Single())};
         }
         string? challenge=null;
-        string? operationCorrelation=null;
+        var correlations=new Dictionary<string,string>(StringComparer.Ordinal);
         async Task<HttpStatusCode> Send(HttpClient client,string token,string path="/authenticate",string body="tenant-a/revoke/v1")
         {
             using var request=new HttpRequestMessage(HttpMethod.Post,path){Content=new StringContent(body)};
@@ -108,8 +119,7 @@ internal static class MembershipAuthorityListenerFixture
             if (path=="/fixture/revoke" && result.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.NoContent)
             {
                 var correlation=result.Headers.GetValues("X-Correlation-Id").Single();
-                if (operationCorrelation is null) operationCorrelation=correlation;
-                else Assert.Equal(operationCorrelation,correlation);
+                if (!correlations.TryAdd(body,correlation)) Assert.Equal(correlations[body],correlation);
                 if (result.StatusCode==HttpStatusCode.ServiceUnavailable)
                     Assert.Equal("MEMBERSHIP_REVOKE_OUTCOME_UNVERIFIED",result.Headers.GetValues("X-Reason").Single());
             }
@@ -129,7 +139,28 @@ internal static class MembershipAuthorityListenerFixture
         Assert.Equal(new[]{HttpStatusCode.NoContent,HttpStatusCode.Forbidden},competing.Order().ToArray());
         Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
+        var previous=revoke with { RequestId=Guid.NewGuid() };
+        var oldBody=System.Text.Encoding.UTF8.GetString(previous.Content());
+        Volatile.Write(ref writerProfile,publication.Local.ApplicationConnectionString);
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",oldBody));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable,await Send(trusted,user,"/fixture/revoke",oldBody));
+        await using (var witnessAdmin=new Npgsql.NpgsqlConnection(publication.External.MigrationConnectionString))
+        {
+            await witnessAdmin.OpenAsync(ct);
+            await using var pendingClaim=new Npgsql.NpgsqlCommand("SELECT claim FROM membership_witness.revoke_claims",witnessAdmin);
+            var claim=(Guid)(await pendingClaim.ExecuteScalarAsync(ct))!;
+            Assert.Equal(Platform.Infrastructure.Persistence.MembershipCancellationStatus.Cancelled,
+                await Platform.Infrastructure.Persistence.MembershipRevokeCancellation.CancelAsync(publication.LocalRecovery,
+                    publication.WitnessRecovery,publication.Stream,publication.Tenant,claim,ct));
+        }
+        Volatile.Write(ref writerProfile,publication.Writer);
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",oldBody));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable,await Send(trusted,user,"/fixture/revoke",oldBody));
         var revokeBody=System.Text.Encoding.UTF8.GetString(revoke.Content());
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",revokeBody));
+        // A captured old lease cannot authorize this otherwise identical request with a fresh identity.
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",oldBody));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user,"/fixture/revoke",revokeBody));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",revokeBody));
         var options=new Npgsql.NpgsqlConnectionStringBuilder(publication.Writer){SslMode=Npgsql.SslMode.Disable,Pooling=false};
         await using (var drop=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port))
@@ -146,6 +177,13 @@ internal static class MembershipAuthorityListenerFixture
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",revokeBody));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/fixture/revoke",revokeBody));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
+        Assert.NotEqual(correlations[oldBody],correlations[revokeBody]);
+        await using (var read=new Npgsql.NpgsqlConnection(publication.Local.MigrationConnectionString))
+        {
+            await read.OpenAsync(ct);
+            await using var audits=new Npgsql.NpgsqlCommand("SELECT count(*) FROM audit.entries WHERE action='membership.updated'",read);
+            Assert.Equal(1L,await audits.ExecuteScalarAsync(ct));
+        }
         var payload="tenant-a/revoke/v1"u8.ToArray();
         var finishBody=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reading=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

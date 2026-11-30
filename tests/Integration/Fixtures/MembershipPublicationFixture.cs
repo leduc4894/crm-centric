@@ -6,9 +6,9 @@ using Xunit;
 
 namespace Integration.Fixtures;
 
-internal sealed class MembershipPublicationFixture : IAsyncDisposable
+internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) : IAsyncDisposable
 {
-    internal readonly PostgresFixture Local=new(durableCommits:true);
+    internal readonly PostgresFixture Local=new(stableHostPort:stableLocalPort,durableCommits:true);
     internal readonly PostgresFixture External=new(durableCommits:true);
     internal Guid Tenant { get; }=Guid.NewGuid();
     internal Guid Target { get; }=Guid.NewGuid();

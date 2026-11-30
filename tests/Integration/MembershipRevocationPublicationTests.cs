@@ -13,7 +13,7 @@ public sealed class MembershipRevocationPublicationTests
         const string issuer="https://test.invalid";
         await using var fixture=new MembershipPublicationFixture();
         await fixture.InitializeAsync(issuer,"admin");
-        var request=new MembershipRevokeRequest(fixture.Tenant,fixture.Target,1);
+        var request=new MembershipRevokeRequest(fixture.Tenant,fixture.Target,1,Guid.NewGuid());
         var user=new MembershipAuthorityUser(issuer,"admin","session",DateTimeOffset.UtcNow.AddSeconds(60),"fixture");
         var peer=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         async Task<bool> Publish(MembershipRevokeRequest requested,string? registrar=null,MembershipAuthorityUser? principal=null,string? writer=null,string? witness=null)
@@ -74,7 +74,7 @@ public sealed class MembershipRevocationPublicationTests
         await using var privileged=new NpgsqlConnection(fixture.Local.MigrationConnectionString); await privileged.OpenAsync();
         await using var localCount=new NpgsqlCommand("SELECT count(*) FROM membership_cutover.revoke_receipts WHERE after_digest IS NOT NULL",privileged);
         Assert.Equal(1L,await localCount.ExecuteScalarAsync());
-        var second=new MembershipRevokeRequest(fixture.Tenant,fixture.Second,1);
+        var second=new MembershipRevokeRequest(fixture.Tenant,fixture.Second,1,Guid.NewGuid());
         Assert.False(await Publish(second));
         await PostgresFixture.ExecuteAsync(external,"DROP TRIGGER fixture_refuse ON membership_witness.revoke_confirmations");
         Assert.True(await Publish(request));

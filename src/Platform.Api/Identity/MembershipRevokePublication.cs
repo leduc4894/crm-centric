@@ -5,9 +5,9 @@ using NpgsqlTypes;
 
 namespace Platform.Api.Identity;
 
-internal sealed record MembershipRevokeRequest(Guid Tenant, Guid Target, long Version)
+internal sealed record MembershipRevokeRequest(Guid Tenant, Guid Target, long Version, Guid RequestId)
 {
-    internal byte[] Content() => JsonSerializer.SerializeToUtf8Bytes(new { action="membership.revoke.other.v1", Tenant, Target, Version });
+    internal byte[] Content() => JsonSerializer.SerializeToUtf8Bytes(new { action="membership.revoke.other.v2", Tenant, Target, Version, RequestId });
     internal byte[] Digest() => SHA256.HashData(Content());
 }
 
@@ -33,12 +33,12 @@ internal static class MembershipRevokePublication
         MembershipAuthorityUser user,byte[] peer,MembershipAuthorityChallenge lease,string challenge,CancellationToken ct)
     {
         var op=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
-            action="membership.revoke.other.v1",stream,request.Tenant,request.Target,request.Version,user.Issuer,user.Subject
+            action="membership.revoke.other.v2",stream,request.Tenant,request.Target,request.Version,request.RequestId,user.Issuer,user.Subject
         }));
         var correlation=new Guid(op.AsSpan(0,16),bigEndian:true);
         var denied=new MembershipPublicationResult(MembershipPublicationStatus.AccessDenied,correlation);
         var unverified=new MembershipPublicationResult(MembershipPublicationStatus.Unverified,correlation);
-        if (stream==Guid.Empty || request.Tenant==Guid.Empty || request.Target==Guid.Empty || request.Version<1 ||
+        if (stream==Guid.Empty || request.Tenant==Guid.Empty || request.Target==Guid.Empty || request.RequestId==Guid.Empty || request.Version<1 ||
             !lease.Consume(challenge,user,peer,request.Digest())) return denied;
 
         async Task<State?> ReadLocal()

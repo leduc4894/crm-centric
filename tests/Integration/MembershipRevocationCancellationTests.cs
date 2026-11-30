@@ -7,6 +7,50 @@ namespace Integration;
 
 public sealed class MembershipRevocationCancellationTests
 {
+    [Fact]
+    public async Task Cancellation_refuses_same_database_after_postmaster_restart()
+    {
+        await using var f=new MembershipPublicationFixture(stableLocalPort:true);
+        await f.InitializeAsync("https://fixture.invalid","admin");
+        var localProfile=new NpgsqlConnectionStringBuilder(f.Local.AdminConnectionString){Pooling=false}.ConnectionString;
+        async Task<object?> Scalar(string profile,string sql)
+        {
+            await using var connection=new NpgsqlConnection(profile); await connection.OpenAsync();
+            await using var command=new NpgsqlCommand(sql,connection); return await command.ExecuteScalarAsync();
+        }
+        const string sameStorage="""
+            SELECT jsonb_build_array(current_database(),db.oid,system_identifier,id,left(pg_walfile_name(pg_current_wal_lsn()),8))::text
+            FROM pg_database db, pg_control_system(), membership_cutover.primary_identity WHERE db.datname=current_database()
+            """;
+        const string originSql="SELECT encode(membership_cutover.primary_origin(),'hex')";
+        var container=f.Local.Container.Id;
+        var storage=await Scalar(localProfile,sameStorage);
+        var started=await Scalar(localProfile,"SELECT pg_postmaster_start_time()");
+        var origin=(string)(await Scalar(localProfile,originSql))!;
+        var digest=(string)(await Scalar(localProfile,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
+        var op=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
+        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex')";
+        var claim=(Guid)(await Scalar(f.Witness,$"SELECT membership_witness.claim_revoke({fields})"))!;
+        var expiry=(string)(await Scalar(localProfile,"SELECT (now()+interval '59 seconds')::text"))!;
+        var args=$"'{f.Tenant}','{f.Target}',1,'https://fixture.invalid','admin',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),'{expiry}'";
+        await Scalar(f.Registrar,$"SELECT membership_cutover.install_revoke({args},decode('{origin}','hex'))");
+        await f.Local.Container.StopAsync();
+        await f.Local.Container.StartAsync();
+        Assert.Equal(container,f.Local.Container.Id);
+        Assert.Equal(storage,await Scalar(localProfile,sameStorage));
+        Assert.NotEqual(started,await Scalar(localProfile,"SELECT pg_postmaster_start_time()"));
+        Assert.NotEqual(origin,await Scalar(localProfile,originSql));
+        Assert.Equal(true,await Scalar(localProfile,$"SELECT expires>clock_timestamp() FROM membership_cutover.revoke_permits WHERE claim='{claim}'"));
+        Assert.Equal(MembershipCancellationStatus.Unverified,await MembershipRevokeCancellation.CancelAsync(
+            f.LocalRecovery,f.WitnessRecovery,f.Stream,f.Tenant,claim,default));
+        var writer=new NpgsqlConnectionStringBuilder(f.Writer){Pooling=false}.ConnectionString;
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>Scalar(writer,$"SELECT membership_cutover.apply_revoke({args})"));
+        Assert.Equal("MEMBERSHIP_REVOKE_PERMIT_INVALID",denied.MessageText);
+        Assert.Equal("pending",await Scalar(f.WitnessRecovery,$"SELECT terminal FROM membership_witness.cancellation_claim('{f.Stream}','{f.Tenant}','{claim}')"));
+        Assert.Equal(0L,await Scalar(localProfile,"SELECT count(*) FROM membership_cutover.cancelled_revokes"));
+        Assert.Equal("active",await Scalar(localProfile,$"SELECT status FROM platform.memberships WHERE id='{f.Target}'"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
