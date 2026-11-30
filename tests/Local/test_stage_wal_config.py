@@ -67,3 +67,31 @@ class WalConfigTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
                 self.assertRegex(result.stderr, r'^WAL_CONFIG_REJECTED correlation=[0-9a-f-]{36}\n$')
             self.assertNotEqual(results[0].stderr, results[1].stderr)
+
+    def test_every_operation_ignores_environment_and_supplemental_repository_config(self):
+        # Run the actual image wrapper with a stand-in for the executable only.
+        # Its exit status distinguishes the intended repository from both overrides.
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            probe=root/'pgbackrest'
+            probe.write_text("""#!/bin/sh
+set -eu
+test -z "${PGBACKREST_REPO1_PATH:-}"
+test -z "${PGBACKREST_CONFIG_INCLUDE_PATH:-}"
+case " $* " in *" --config=/etc/pgbackrest/pgbackrest.conf "*) ;; *) exit 1;; esac
+case " $* " in *" --config-include-path=/proc/self/fd "*) ;; *) exit 1;; esac
+case " $* " in *" --stanza=crm "*) ;; *) exit 1;; esac
+case " $* " in *" info "*) echo '[{"name":"crm"}]';; esac
+""")
+            probe.chmod(0o755)
+            wrapper=root/'wal-operation'
+            wrapper.write_text(SCRIPT.with_name('wal_operation.sh').read_text().replace('/usr/bin/pgbackrest ',str(probe)+' '))
+            wrapper.chmod(0o755)
+            env=dict(os.environ,PGBACKREST_REPO1_PATH='/wrong-repository',
+                     PGBACKREST_CONFIG_INCLUDE_PATH='/wrong-includes')
+            for args in (['stanza-create'],['check'],['backup'],['archive-push','pg_wal/000000010000000000000001'],['info']):
+                with self.subTest(args=args):
+                    result=subprocess.run([str(wrapper),*args],env=env,capture_output=True,text=True)
+                    self.assertEqual(result.returncode,0)
+                    self.assertEqual(result.stdout,'[{"name":"crm"}]\n' if args==['info'] else '')

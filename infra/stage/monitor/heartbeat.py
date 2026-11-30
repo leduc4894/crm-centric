@@ -68,20 +68,26 @@ def repository_sample(container, live_system_id):
     try:
         expected = private_json(PROFILE)
         path = '/etc/pgbackrest/pgbackrest.conf'
-        digest = db(container, 'sha256sum', path).split()[0]
-        if (set(expected) != {'configSha256','systemId'} or not re.fullmatch('[a-f0-9]{64}',digest) or digest != expected['configSha256']
+        operation = '/usr/local/bin/pgbackrest-wal-operation'
+        hashes = db(container,'sha256sum',path,operation).splitlines()
+        digest, writer = (line.split()[0] for line in hashes)
+        if (set(expected) != {'configSha256','operationSha256','systemId'}
+                or not all(re.fullmatch('[a-f0-9]{64}',h) for h in (digest,writer))
+                or digest != expected['configSha256'] or writer != expected['operationSha256']
                 or type(expected['systemId']) is not int or expected['systemId'] != live_system_id):
             raise ValueError
-        # /proc/self/fd has only numeric entries, so pgBackRest finds no supplementary *.conf.
-        command = ('env','-i','PATH=/usr/bin:/bin','/usr/bin/pgbackrest',
-                   '--config='+path,'--config-include-path=/proc/self/fd',
-                   '--stanza=crm','--repo=1','--output=json','info')
-        raw = db(container, *command)
+        settings = """SELECT current_setting('archive_mode') = 'on'
+                      AND current_setting('archive_library') = ''
+                      AND current_setting('archive_command') =
+                          '/usr/local/bin/pgbackrest-wal-operation archive-push "%p"'"""
+        if db(container,'psql','-XAt','-v','ON_ERROR_STOP=1','-d','postgres','-c',settings) != 't':
+            raise ValueError
+        raw = db(container,operation,'info')
     except OPS_ERRORS:
         return '', False, 0
     try:
         backup = verified_backup(raw,expected['systemId'])
-        identity = f"crm-demo-wal-v2|{digest}|{live_system_id}"
+        identity = f"crm-demo-wal-v2|{digest}|{writer}|{live_system_id}"
         return hashlib.sha256(identity.encode()).hexdigest(), True, backup
     except OPS_ERRORS:
         return '', False, 0

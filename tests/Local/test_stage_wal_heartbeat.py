@@ -88,3 +88,18 @@ class HeartbeatTests(unittest.TestCase):
         with patch.object(self.module,'private_json',return_value={'boot':boot,'at':start-1000}):
             self.assertEqual(self.module.completion_during_run('check','running',0,
                              {'ExecMainStartTimestamp':'@'+str(start-300)}),('unknown',0))
+
+    def test_observer_requires_installed_writer_and_actual_archive_command(self):
+        pin={'configSha256':'a'*64,'operationSha256':'b'*64,'systemId':551}
+        checksums=pin['configSha256']+'  /etc/pgbackrest/pgbackrest.conf\n'+pin['operationSha256']+'  /usr/local/bin/pgbackrest-wal-operation'
+        with patch.object(self.module,'private_json',return_value=pin):
+            for responses in ([checksums.replace('b'*64,'c'*64)], [checksums,'f']):
+                with patch.object(self.module,'db',side_effect=responses) as run:
+                    self.assertEqual(self.module.repository_sample('id',551),('',False,0))
+                    self.assertEqual(run.call_count,len(responses))
+            with patch.object(self.module,'db',side_effect=[checksums,'t','fake info']) as run, \
+                 patch.object(self.module,'verified_backup',return_value=40):
+                profile, reachable, last=self.module.repository_sample('id',551)
+                self.assertTrue(profile and reachable)
+                self.assertEqual(last,40)
+                self.assertEqual(run.call_args.args,('id','/usr/local/bin/pgbackrest-wal-operation','info'))
