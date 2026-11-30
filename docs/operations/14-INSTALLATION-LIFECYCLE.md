@@ -69,6 +69,8 @@ The 24-hour overlap in the [webhook protocol](../contracts/WEBHOOK-PROTOCOL.md) 
 
 For a suspected compromise, fence the installation using its existing disable operation. Retain the correlation ID and reconcile outstanding effects. A pending response means that external revocation is still outstanding.
 
+The local preflight consumer requires its caller to supply the intended tenant, installation, work item, lease token, actor issuer and subject, and generation from the pending operation. A mismatch returns false before consuming the challenge. A matching context permits the existing transactional challenge and health checks. Independent issuer, receiver and recovery evidence is still required before implementing the transition to active.
+
 Before CRM commits `active` in production, verify credential delivery to the intended recipient and exercise a protected action on the independently deployed receiver. Confirm from the receiver's durable effect records that it creates no new effect in each of three cases: the gate denies the request, the gate is unavailable, and the credential belongs to the wrong generation. The guarded activation commit must require current evidence for that installation and generation.
 
 Keep production activation closed while this evidence is outstanding. Isolated fixtures can exercise two fresh generations through their consumers, including rejection at the exact cutoff, immediate denial after compromise, concurrent rotation and disable, and recovery after a lost acknowledgement.

@@ -4177,6 +4177,20 @@ print(r.stdout.strip())
                                     }
                                     using var evidence=await InstallationActivationPreflight.RunAsync(admin,tenant,installation,work,activationToken,"issuer","subject",provider,connector,http,default);
                                     Assert.NotNull(evidence);
+                                    var target = new InstallationActivationContext(tenant, installation, work, activationToken, "issuer", "subject", generation);
+                                    if (scenario=="activation-preflight")
+                                    {
+                                        await using var mismatch = await admin.BeginTransactionAsync();
+                                        foreach (var wrong in new[]
+                                        {
+                                            target with { Tenant = other }, target with { Installation = Guid.NewGuid() },
+                                            target with { Work = Guid.NewGuid() }, target with { LeaseToken = activationToken + 1 },
+                                            target with { Issuer = "other" }, target with { Subject = "other" },
+                                            target with { Generation = Guid.NewGuid() }
+                                        })
+                                            Assert.False(await evidence.VerifyAndConsumeAsync(admin, mismatch, wrong, default));
+                                        await mismatch.CommitAsync();
+                                    }
                                     if (scenario!="activation-preflight")
                                     {
                                         if (scenario=="activation-preflight-policy") await Exec(owner,"SELECT platform.replace_installation_egress_policy_with_networks($1,$2,$3,$4)",new[] { origin },new[] { address+"/32" },Guid.NewGuid(),1L);
@@ -4184,23 +4198,23 @@ print(r.stdout.strip())
                                         if (scenario=="activation-preflight-retired") Assert.True(await InstallationCredentialRetirement.RetireAsync(owner,tenant,installation,operation,"issuer","subject",provider,default));
                                         if (scenario=="activation-preflight-health-expired") await Exec(owner,"UPDATE platform.installation_activation_permits SET issued_at=t.n-interval '10 seconds',expires_at=t.n-interval '5 seconds',consumed_at=t.n-interval '9 seconds' FROM (SELECT clock_timestamp() AS n) t WHERE tenant_id=$1 AND kind='health'",tenant);
                                         await using var rejected=await admin.BeginTransactionAsync();
-                                        Assert.False(await evidence.VerifyAndConsumeAsync(admin,rejected,default)); await rejected.RollbackAsync();
+                                        Assert.False(await evidence.VerifyAndConsumeAsync(admin,rejected,target,default)); await rejected.RollbackAsync();
                                         Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
                                         return;
                                     }
                                     await using (var transaction=await admin.BeginTransactionAsync())
                                     {
-                                        Assert.True(await evidence.VerifyAndConsumeAsync(admin,transaction,default));
+                                        Assert.True(await evidence.VerifyAndConsumeAsync(admin,transaction,target,default));
                                         await transaction.RollbackAsync();
                                     }
                                     await using (var transaction=await admin.BeginTransactionAsync())
                                     {
-                                        Assert.True(await evidence.VerifyAndConsumeAsync(admin,transaction,default));
+                                        Assert.True(await evidence.VerifyAndConsumeAsync(admin,transaction,target,default));
                                         await transaction.CommitAsync();
                                     }
                                     await using (var transaction=await admin.BeginTransactionAsync())
                                     {
-                                        Assert.False(await evidence.VerifyAndConsumeAsync(admin,transaction,default));
+                                        Assert.False(await evidence.VerifyAndConsumeAsync(admin,transaction,target,default));
                                         await transaction.RollbackAsync();
                                     }
                                     Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));

@@ -5,6 +5,12 @@ using Npgsql;
 
 namespace Platform.Infrastructure.Integration;
 
+internal sealed record InstallationActivationContext(Guid Tenant, Guid Installation, Guid Work, long LeaseToken,
+    string Issuer, string Subject, Guid Generation)
+{
+    public override string ToString() => nameof(InstallationActivationContext);
+}
+
 // Evidence only: a caller must verify independent receiver/issuer authorization
 // and commit the guarded activation effect in the SAME transaction as consume.
 // This class is unregistered and cannot activate anything by itself.
@@ -12,18 +18,19 @@ internal sealed class InstallationActivationEvidence : IDisposable
 {
     private VaultSecret? secret;
     private InstallationActivationResponse? response;
-    private readonly Guid tenant,installation,work,generation,healthPermit;
-    private readonly long token;
-    private readonly string issuer,subject;
+    private readonly InstallationActivationContext context;
+    private readonly Guid healthPermit;
     private readonly IssuedInstallationChallenge challenge;
 
     internal InstallationActivationEvidence(Guid tenant,Guid installation,Guid work,long token,string issuer,string subject,Guid generation,Guid healthPermit,
         IssuedInstallationChallenge challenge,VaultSecret secret,InstallationActivationResponse response)
-    { this.tenant=tenant; this.installation=installation; this.work=work; this.token=token; this.issuer=issuer; this.subject=subject; this.generation=generation; this.healthPermit=healthPermit; this.challenge=challenge; this.secret=secret; this.response=response; }
+    { context=new(tenant,installation,work,token,issuer,subject,generation); this.healthPermit=healthPermit; this.challenge=challenge; this.secret=secret; this.response=response; }
 
-    internal async Task<bool> VerifyAndConsumeAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,CancellationToken ct)
+    internal async Task<bool> VerifyAndConsumeAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,InstallationActivationContext expected,CancellationToken ct)
     {
         if (transaction.Connection!=connection || transaction.IsolationLevel!=IsolationLevel.ReadCommitted) throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
+        if (expected != context) return false;
+        var (tenant,installation,work,token,issuer,subject,generation)=context;
         var heldSecret=secret ?? throw new ObjectDisposedException(nameof(InstallationActivationEvidence));
         var heldResponse=response ?? throw new ObjectDisposedException(nameof(InstallationActivationEvidence));
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
