@@ -24,6 +24,8 @@ public sealed class ReceiverPostObserver : IHostingStartup, IStartupFilter
             throw new InvalidOperationException("Missing observation file");
         app.Use(async (context,proceed)=>
         {
+            if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path=="/health")
+                await File.AppendAllTextAsync(path,"health"+Environment.NewLine,context.RequestAborted);
             if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path=="/.well-known/crm-installation-challenge")
             {
                 context.Request.EnableBuffering(4096,4096);

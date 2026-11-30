@@ -4285,9 +4285,22 @@ print(r.stdout.strip())
                                                 Assert.Equal(0,Posts(refusedChallenge.ChallengeId));
                                                 // A fresh operator enrollment is required after permanent response revocation.
                                                 using var replacement=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
-                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true);
+                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true,checkHealth:true);
                                                 Assert.NotNull(replacement);
                                                 var newChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.IssueAsync(executor,tls,[peerTls.Root],ct));
+                                                Task<bool> Health(ActivationChallengeDelegation grant,X509Certificate2 caller,IssuedInstallationChallenge presented) =>
+                                                    peerTls.ExchangeAsync(caller,peerTls.ServerFingerprint,async (tls,ct)=>
+                                                    {
+                                                        await grant.CheckHealthAsync(executor,tls,[peerTls.Root],http,presented,ct);
+                                                        return true;
+                                                    });
+                                                int HealthRequests() => File.ReadAllLines(postCounts).Count(line=>line=="health");
+                                                var beforeHealth=HealthRequests();
+                                                Assert.True(beforeHealth>0); // receiver readiness
+                                                var earlyHealth=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Client,newChallenge));
+                                                Assert.Equal("INSTALL_HEALTH_DENIED",earlyHealth.Reason);
+                                                var missingHealthScope=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(sendLost,peerTls.Client,lostChallenge));
+                                                Assert.Equal("INSTALL_HEALTH_DENIED",missingHealthScope.Reason);
                                                 Task<InstallationActivationResponse> Send(IssuedInstallationChallenge value) =>
                                                     peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.SendChallengeAsync(executor,tls,[peerTls.Root],http,value,ct));
                                                 var otherPeer=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Other,peerTls.ServerFingerprint,
@@ -4318,6 +4331,16 @@ print(r.stdout.strip())
                                                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Send(newChallenge));
                                                 Assert.Equal(1,Posts(newChallenge.ChallengeId));
                                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.challenge_egress_permit AND p.tenant_id=g.tenant_id WHERE g.issued=$1 AND p.consumed_at IS NOT NULL",newChallenge.ChallengeId));
+                                                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Other,newChallenge));
+                                                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Client,lostChallenge));
+                                                var retarget=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,
+                                                    "UPDATE platform.activation_challenge_delegations SET health_target_hash=sha256('different path'::bytea) WHERE issued=$1",newChallenge.ChallengeId));
+                                                Assert.Equal("delegated_health_regrant",retarget.ConstraintName);
+                                                Assert.Equal(beforeHealth,HealthRequests());
+                                                Assert.True(await Health(replacement,peerTls.Client,newChallenge));
+                                                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Client,newChallenge));
+                                                Assert.Equal(beforeHealth+1,HealthRequests());
+                                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.health_egress_permit AND p.tenant_id=g.tenant_id WHERE g.issued=$1 AND p.kind='health' AND p.consumed_at IS NOT NULL",newChallenge.ChallengeId));
                                                 using var scopedReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
                                                 Task<bool> Observe(NpgsqlConnection session) => peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,async (tls,ct)=>
                                                 {

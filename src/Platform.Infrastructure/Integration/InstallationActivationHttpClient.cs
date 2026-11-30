@@ -39,6 +39,9 @@ internal sealed class InstallationActivationHttpClient : IDisposable
         return InstallationHealthVerifier.IsHealthy(200,"application/json",result.Bytes);
     }
 
+    internal Task<InstallationActivationResponse> SendBoundHealthAsync(Uri target,Guid correlation,Func<CancellationToken,Task<Stream>> connect,CancellationToken ct)
+        => SendAsync(target,correlation,connect,HttpMethod.Get,null,ct);
+
     internal async Task<InstallationActivationResponse> SendBoundChallengeAsync(Uri target,Guid correlation,IssuedInstallationChallenge challenge,
         Func<CancellationToken,Task<Stream>> connect,CancellationToken ct)
     {

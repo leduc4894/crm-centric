@@ -61,7 +61,8 @@ public static class DatabaseRoleGrants
     private static readonly string[] ChallengeAuthorityFunctions=[
         "platform.issue_delegated_installation_challenge(uuid,bytea,bytea,uuid,bytea)",
         "platform.inspect_delegated_challenge_response(uuid,bytea,bytea,uuid,bytea)",
-        "platform.claim_delegated_challenge_egress(uuid,bytea,bytea,uuid,bytea,text,bytea)"
+        "platform.claim_delegated_challenge_egress(uuid,bytea,bytea,uuid,bytea,text,bytea)",
+        "platform.claim_delegated_health_egress(uuid,bytea,bytea,uuid,bytea,text,bytea)"
     ];
     internal static Task ApplyChallengeAuthorityAsync(NpgsqlConnection connection,string role,string appRole,CancellationToken ct) =>
         ApplyInstallationRuntimeCoreAsync(connection,role,appRole,null,ct,ChallengeAuthorityFunctions);

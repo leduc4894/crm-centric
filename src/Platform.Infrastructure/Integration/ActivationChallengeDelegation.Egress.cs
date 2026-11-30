@@ -11,10 +11,23 @@ namespace Platform.Infrastructure.Integration;
 
 internal sealed partial class ActivationChallengeDelegation
 {
-    internal async Task<InstallationActivationResponse> SendChallengeAsync(NpgsqlConnection executor,SslStream server,
+    internal Task<InstallationActivationResponse> SendChallengeAsync(NpgsqlConnection executor,SslStream server,
         IReadOnlyCollection<X509Certificate2> roots,InstallationActivationHttpClient http,IssuedInstallationChallenge challenge,CancellationToken ct)
+        => SendAsync(executor,server,roots,http,challenge,challengeTarget,false,ct);
+
+    internal async Task CheckHealthAsync(NpgsqlConnection executor,SslStream server,IReadOnlyCollection<X509Certificate2> roots,
+        InstallationActivationHttpClient http,IssuedInstallationChallenge challenge,CancellationToken ct)
     {
-        BootstrapProcessingException Denied() => new("INSTALL_CHALLENGE_DELEGATION_DENIED",id,new InvalidOperationException());
+        if (healthTarget is null) throw new BootstrapProcessingException("INSTALL_HEALTH_DENIED",id,new InvalidOperationException());
+        using var answer=await SendAsync(executor,server,roots,http,challenge,healthTarget,true,ct);
+        if (!InstallationHealthVerifier.IsHealthy(200,"application/json",answer.Bytes))
+            throw new BootstrapProcessingException("INSTALL_HEALTH_UNAVAILABLE",id,new InvalidDataException());
+    }
+
+    private async Task<InstallationActivationResponse> SendAsync(NpgsqlConnection executor,SslStream server,IReadOnlyCollection<X509Certificate2> roots,
+        InstallationActivationHttpClient http,IssuedInstallationChallenge challenge,Uri target,bool health,CancellationToken ct)
+    {
+        BootstrapProcessingException Denied() => new(health ? "INSTALL_HEALTH_DENIED" : "INSTALL_CHALLENGE_DELEGATION_DENIED",id,new InvalidOperationException());
         var peer=IssuerAuthorityLeaseReader.VerifyPeer(id,server,roots);
         if (!InstallationChallengeVerifier.Decode32(challenge.Nonce,out var nonce)) throw Denied();
         var permitNonce=RandomNumberGenerator.GetBytes(32);
@@ -27,8 +40,8 @@ internal sealed partial class ActivationChallengeDelegation
             await DatabaseRoleGrants.ValidateChallengeAuthorityAsync(executor,tx,role,appRole,true,ct);
             await using (var logging=new NpgsqlCommand("SELECT current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'",executor,tx))
                 if (await logging.ExecuteScalarAsync(ct) is not true) throw Denied();
-            await using var claim=new NpgsqlCommand("SELECT * FROM platform.claim_delegated_challenge_egress($1,$2,$3,$4,$5,$6,$7)",executor,tx);
-            foreach (var value in new object[]{id,capability,Convert.FromHexString(peer.CertificateSha256),challenge.ChallengeId,SHA256.HashData(nonce),challengeTarget.OriginalString,permitNonce})
+            await using var claim=new NpgsqlCommand(health ? "SELECT * FROM platform.claim_delegated_health_egress($1,$2,$3,$4,$5,$6,$7)" : "SELECT * FROM platform.claim_delegated_challenge_egress($1,$2,$3,$4,$5,$6,$7)",executor,tx);
+            foreach (var value in new object[]{id,capability,Convert.FromHexString(peer.CertificateSha256),challenge.ChallengeId,SHA256.HashData(nonce),target.OriginalString,permitNonce})
                 claim.Parameters.Add(new NpgsqlParameter {Value=value});
             await using (var row=await claim.ExecuteReaderAsync(ct))
             {
@@ -42,7 +55,7 @@ internal sealed partial class ActivationChallengeDelegation
             catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",id,error); }
         }
         catch (Exception error) when (error is NpgsqlException or InvalidOperationException or TimeoutException)
-        { throw new BootstrapProcessingException("INSTALL_CHALLENGE_UNAVAILABLE",id,error); }
+        { throw new BootstrapProcessingException(health ? "INSTALL_HEALTH_UNAVAILABLE" : "INSTALL_CHALLENGE_UNAVAILABLE",id,error); }
         finally { CryptographicOperations.ZeroMemory(permitNonce); CryptographicOperations.ZeroMemory(nonce); }
 
         var budget=TimeSpan.FromMicroseconds(remaining)-Stopwatch.GetElapsedTime(started);
@@ -53,16 +66,16 @@ internal sealed partial class ActivationChallengeDelegation
         async Task<Stream> Open(CancellationToken token)
         {
             if (Interlocked.Exchange(ref attempted,1)!=0) throw Denied();
-            var policy=new FetchPolicy(challengeTarget,operatorPrivateNetworks:networks.Select(IPNetwork.Parse));
-            policy.Validate(challengeTarget);
-            var addresses=IPAddress.TryParse(challengeTarget.Host,out var literal) ? [literal] : await Dns.GetHostAddressesAsync(challengeTarget.IdnHost,token);
+            var policy=new FetchPolicy(target,operatorPrivateNetworks:networks.Select(IPNetwork.Parse));
+            policy.Validate(target);
+            var addresses=IPAddress.TryParse(target.Host,out var literal) ? [literal] : await Dns.GetHostAddressesAsync(target.IdnHost,token);
             if (addresses.Length==0 || addresses.Any(address=>!policy.Allows(address))) throw Denied();
             IssuerAuthorityLeaseReader.VerifyPeer(id,server,roots);
             if (Stopwatch.GetElapsedTime(started)>=TimeSpan.FromMicroseconds(remaining)) throw Denied();
-            return await InstallationActivationCapabilityClient.OpenSocketAsync(addresses[0],challengeTarget.Port,token);
+            return await InstallationActivationCapabilityClient.OpenSocketAsync(addresses[0],target.Port,token);
         }
-        try { return await http.SendBoundChallengeAsync(challengeTarget,id,challenge,Open,deadline.Token); }
+        try { return health ? await http.SendBoundHealthAsync(target,id,Open,deadline.Token) : await http.SendBoundChallengeAsync(target,id,challenge,Open,deadline.Token); }
         catch (OperationCanceledException error) when (!ct.IsCancellationRequested)
-        { throw new BootstrapProcessingException("INSTALL_CHALLENGE_UNAVAILABLE",id,error); }
+        { throw new BootstrapProcessingException(health ? "INSTALL_HEALTH_UNAVAILABLE" : "INSTALL_CHALLENGE_UNAVAILABLE",id,error); }
     }
 }
