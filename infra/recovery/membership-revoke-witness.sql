@@ -4,6 +4,7 @@ CREATE TABLE membership_witness.revoke_claims (
     revision bigint NOT NULL CHECK(revision>0), operation bytea NOT NULL CHECK(octet_length(operation)=32),
     claim uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(), prior_digest bytea NOT NULL CHECK(octet_length(prior_digest)=32),
     origin bytea NOT NULL CHECK(octet_length(origin)=32),
+    receipt_metadata bytea NOT NULL CHECK(octet_length(receipt_metadata)=32),
     PRIMARY KEY(tenant,revision), UNIQUE(tenant,operation)
 );
 CREATE TABLE membership_witness.revoke_confirmations (
@@ -50,7 +51,7 @@ RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog A
             coalesce(bool_and(revision=ordinal AND final_digest IS NOT NULL AND final_digest<>prior_digest
               AND prior_digest=CASE WHEN ordinal=1 THEN (SELECT digest FROM baseline) ELSE previous END),true) valid,
             sha256(convert_to(coalesce(string_agg(encode(sha256(uuid_send(claim)||operation||prior_digest||origin||final_digest
-               || CASE WHEN cancelled THEN decode('01','hex') ELSE decode('00','hex') END),'hex'),'' ORDER BY claim),''),'UTF8')) history_hash
+               || CASE WHEN cancelled THEN decode('01','hex') ELSE decode('00','hex') || receipt_metadata END),'hex'),'' ORDER BY claim),''),'UTF8')) history_hash
         FROM ordered
     )
     SELECT n FROM summary,baseline WHERE valid AND history_hash=history
@@ -75,7 +76,7 @@ END $$;
 REVOKE ALL ON FUNCTION membership_witness.history_revision(uuid,uuid,bytea,bytea,uuid,boolean),
     membership_witness.verify_history(uuid,uuid,bytea,bytea) FROM PUBLIC;
 
-CREATE FUNCTION membership_witness.claim_revoke(stream uuid,t uuid,op bytea,prior bytea,original_primary bytea,local_history bytea) RETURNS uuid
+CREATE FUNCTION membership_witness.claim_revoke(stream uuid,t uuid,op bytea,prior bytea,original_primary bytea,local_history bytea,target_id uuid,expected bigint,iss text,subject_id text) RETURNS uuid
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE head bytea; last_revision bigint; assigned uuid;
 BEGIN
@@ -92,8 +93,9 @@ BEGIN
         last_revision:=0;
     END IF;
     IF head IS DISTINCT FROM prior OR EXISTS(SELECT FROM membership_witness.revoke_claims WHERE tenant=t AND operation=op) THEN RETURN NULL; END IF;
-    INSERT INTO membership_witness.revoke_claims(tenant,revision,operation,prior_digest,origin)
-        VALUES(t,last_revision+1,op,prior,original_primary) RETURNING claim INTO assigned;
+    INSERT INTO membership_witness.revoke_claims(tenant,revision,operation,prior_digest,origin,receipt_metadata)
+        VALUES(t,last_revision+1,op,prior,original_primary,
+            sha256(convert_to(jsonb_build_array(target_id,expected,iss,subject_id)::text,'UTF8'))) RETURNING claim INTO assigned;
     RETURN assigned;
 END $$;
 
@@ -159,7 +161,7 @@ BEGIN
     INSERT INTO membership_witness.revoke_confirmations(claim,after_digest,cancelled) VALUES(assigned,result,true) ON CONFLICT DO NOTHING;
 END $$;
 REVOKE ALL ON FUNCTION membership_witness.cancellation_claim(uuid,uuid,uuid),membership_witness.cancel_revoke(uuid,uuid,uuid,bytea,bytea,bytea,bytea) FROM PUBLIC;
-REVOKE ALL ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea),
+REVOKE ALL ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea,uuid,bigint,text,text),
     membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea,bytea),
     membership_witness.revoke_observed(uuid,uuid,bytea,uuid,bytea,bytea) FROM PUBLIC;
 COMMIT;

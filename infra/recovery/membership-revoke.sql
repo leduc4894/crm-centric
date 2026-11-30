@@ -42,7 +42,8 @@ LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
     SELECT CASE WHEN count(*)=count(after_digest) THEN
         sha256(convert_to(coalesce(string_agg(encode(sha256(uuid_send(claim)||operation||prior_digest||origin||after_digest||kind),'hex'),
           '' ORDER BY claim),''),'UTF8')) END
-    FROM (SELECT claim,operation,prior_digest,origin,after_digest,decode('00','hex') kind
+    FROM (SELECT claim,operation,prior_digest,origin,after_digest,decode('00','hex') ||
+              sha256(convert_to(jsonb_build_array(target,prior_version,actor_issuer,actor_subject)::text,'UTF8')) kind
           FROM membership_cutover.revoke_receipts WHERE tenant=t
           UNION ALL SELECT claim,operation,prior_digest,origin,after_digest,decode('01','hex')
           FROM membership_cutover.cancelled_revokes WHERE tenant=t) ledger;
@@ -62,6 +63,13 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION membership_cutover.history_digest(uuid),membership_cutover.recovery_snapshot(uuid) FROM PUBLIC;
 
+CREATE FUNCTION membership_cutover.has_unmatched_work(t uuid,allowed_claim uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT EXISTS(SELECT FROM membership_cutover.revoke_permits WHERE tenant=t AND claim IS DISTINCT FROM allowed_claim)
+        OR EXISTS(SELECT FROM membership_cutover.revoke_in_progress WHERE tenant=t);
+$$;
+REVOKE ALL ON FUNCTION membership_cutover.has_unmatched_work(uuid,uuid) FROM PUBLIC;
+
 CREATE FUNCTION membership_cutover.install_revoke(t uuid, target_id uuid, expected bigint, iss text, subject_id text,
     op bytea, claim_id uuid, before_hash bytea, valid_until timestamptz, original_primary bytea) RETURNS void
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -69,6 +77,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
     IF current_setting('transaction_isolation')<>'read committed' OR EXISTS(SELECT FROM membership_cutover.cancelled_revokes
             WHERE claim=claim_id OR (tenant,operation)=(t,op)) THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_FENCED'; END IF;
+    IF membership_cutover.has_unmatched_work(t,NULL) THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_UNVERIFIED'; END IF;
     IF membership_cutover.primary_origin() IS DISTINCT FROM original_primary OR valid_until<=clock_timestamp() OR valid_until>clock_timestamp()+interval '60 seconds'
        OR current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on'
        THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_PERMIT_INVALID'; END IF;
@@ -103,6 +112,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
     IF EXISTS(SELECT FROM membership_cutover.cancelled_revokes WHERE claim=claim_id OR (tenant,operation)=(t,op)) THEN
         RAISE EXCEPTION 'MEMBERSHIP_REVOKE_FENCED'; END IF;
+    IF membership_cutover.has_unmatched_work(t,claim_id) THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_UNVERIFIED'; END IF;
     PERFORM set_config('crm.tenant_id',t::text,true);
     IF valid_until <= clock_timestamp() OR valid_until > clock_timestamp()+interval '60 seconds'
        OR membership_cutover.publication_digest(t) IS DISTINCT FROM before_hash OR octet_length(before_hash)<>32
@@ -125,9 +135,12 @@ END $$;
 
 CREATE FUNCTION membership_cutover.revoke_state(t uuid, target_id uuid, expected bigint, iss text, subject_id text, op bytea)
 RETURNS TABLE(digest bytea, eligible boolean, claim uuid, prior_digest bytea, after_digest bytea, origin bytea, history bytea)
-LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
-    SELECT membership_cutover.publication_digest(t),
-        EXISTS(SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.id=target_id AND m.role<>'owner'
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_UNVERIFIED'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
+    RETURN QUERY SELECT membership_cutover.publication_digest(t),
+        NOT membership_cutover.has_unmatched_work(t,NULL) AND EXISTS(SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.id=target_id AND m.role<>'owner'
                AND m.status='active' AND m.version=expected AND (m.issuer,m.subject)<>(iss,subject_id)),
         r.claim,r.prior_digest,r.after_digest,membership_cutover.primary_origin(),membership_cutover.history_digest(t)
     FROM platform.tenants tenant
@@ -135,8 +148,8 @@ LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog SET row_s
         AND (r.target,r.prior_version,r.actor_issuer,r.actor_subject)=(target_id,expected,iss,subject_id)
     WHERE tenant.id=t AND tenant.status='active' AND EXISTS(SELECT FROM platform.memberships m
         WHERE (m.tenant_id,m.issuer,m.subject)=(t,iss,subject_id) AND m.status='active' AND m.role IN ('admin','owner'))
-        AND EXISTS(SELECT FROM platform.staff_bindings s WHERE (s.issuer,s.subject)=(iss,subject_id) AND s.status='active')
-$$;
+        AND EXISTS(SELECT FROM platform.staff_bindings s WHERE (s.issuer,s.subject)=(iss,subject_id) AND s.status='active');
+END $$;
 CREATE FUNCTION membership_cutover.revoke_observed(t uuid, op bytea, assigned uuid, result bytea)
 RETURNS boolean LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE position pg_lsn;

@@ -29,7 +29,7 @@ public sealed class MembershipRevocationCancellationTests
         var origin=(string)(await Scalar(localProfile,originSql))!;
         var digest=(string)(await Scalar(localProfile,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
         var op=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
-        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea)";
+        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea),'{f.Target}',1,'https://fixture.invalid','admin'";
         var claim=(Guid)(await Scalar(f.Witness,$"SELECT membership_witness.claim_revoke({fields})"))!;
         var expiry=(string)(await Scalar(localProfile,"SELECT (now()+interval '59 seconds')::text"))!;
         var args=$"'{f.Tenant}','{f.Target}',1,'https://fixture.invalid','admin',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),'{expiry}'";
@@ -68,7 +68,7 @@ public sealed class MembershipRevocationCancellationTests
         }
         var digest=(string)(await Read(crm,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
         var origin=(string)(await Read(crm,"SELECT encode(membership_cutover.primary_origin(),'hex')"))!;
-        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea)";
+        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea),'{f.Target}',1,'https://fixture.invalid','admin'";
         var claim=(Guid)(await Read(remote,$"SELECT membership_witness.claim_revoke({fields})"))!;
         var expiry=(string)(await Read(crm,"SELECT (now()+interval '50 seconds')::text"))!;
         var args=$"'{f.Tenant}','{f.Target}',1,'https://fixture.invalid','admin',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),'{expiry}'";

@@ -75,8 +75,8 @@ internal static class MembershipRevokePublication
             if (state is null) return denied;
             if (state.Claim is null)
             {
-                if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4,$5,$6)",
-                    stream,request.Tenant,op,state.Digest,state.Origin,state.History) is not Guid fresh ||
+                if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                    stream,request.Tenant,op,state.Digest,state.Origin,state.History,request.Target,request.Version,user.Issuer,user.Subject) is not Guid fresh ||
                     !await Observed(fresh,state.Digest,null)) return unverified;
                 await Call(registrar,true,"SELECT membership_cutover.install_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                     request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op,fresh,state.Digest,lease.ValidUntil,state.Origin);

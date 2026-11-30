@@ -41,7 +41,7 @@ internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) :
         var witnessRole=PostgresFixture.Quote(External.ApplicationRole);
         await PostgresFixture.ExecuteAsync(installer,$"""
             GRANT USAGE ON SCHEMA membership_witness TO {witnessRole};
-            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea),
+            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea,uuid,bigint,text,text),
               membership_witness.verify_history(uuid,uuid,bytea,bytea),
               membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea,bytea),
               membership_witness.revoke_observed(uuid,uuid,bytea,uuid,bytea,bytea) TO {witnessRole}
