@@ -1,0 +1,19 @@
+{
+  "DemoModule": {
+    "Auth": {
+      "Issuer": "https://issuer.invalid/realms/replace-from-approved-profile",
+      "Audience": "REPLACE_FROM_APPROVED_BINDING",
+      "ClientId": "REPLACE_FROM_APPROVED_BINDING",
+      "JwksUrl": "https://issuer.invalid/realms/replace-from-approved-profile/protocol/openid-connect/certs"
+    },
+    "Gate": {
+      "Url": "https://gate.invalid/api/v1/integrations/authorization-checks",
+      "ActionEndpoint": "https://moduledemo.ducinvest.com/api/v1/actions/echo",
+      "ClientCertificateFile": "/run/receiver/gate.p12",
+      "ClientCertificatePasswordFile": "/run/receiver/gate-password"
+    },
+    "Storage": {
+      "ConnectionFile": "/run/receiver/database"
+    }
+  }
+}

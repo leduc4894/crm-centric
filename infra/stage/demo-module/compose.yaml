@@ -1,0 +1,63 @@
+name: crm-independent-demo-module
+x-readonly: &readonly
+  type: bind
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  module-db:
+    image: postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits: {core: 0}
+    environment:
+      DEMO_INSTALLATION_ID: ${DEMO_INSTALLATION_ID:?approved installation UUID required}
+    entrypoint: ["/bin/sh", "/opt/deployment/start-db.sh"]
+    tmpfs: ["/tmp:uid=999,gid=999,mode=0700"]
+    networks: [storage]
+    volumes:
+      - data:/var/lib/postgresql
+      - {<<: *readonly, source: ., target: /opt/deployment}
+      - {<<: *readonly, source: ../../../examples/demo-module/schema.sql, target: /opt/schema.sql}
+      - {<<: *readonly, source: "${DEMO_PROFILE_DIR:?absolute operator profile required}/db", target: /run/db-tls}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/tmp/db", "-U", "postgres", "-d", "demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    stop_grace_period: 1m
+
+  receiver:
+    image: ${DEMO_MODULE_IMAGE:?verified receiver image required}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits: {core: 0}
+    tmpfs: ["/tmp:uid=10001,gid=10001,mode=0700"]
+    ports: ["127.0.0.1:${DEMO_HTTPS_PORT:-9443}:8443"]
+    networks: [storage, outbound]
+    depends_on:
+      module-db: {condition: service_healthy}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: https://+:8443
+      Kestrel__Certificates__Default__Path: /run/receiver/tls.crt
+      Kestrel__Certificates__Default__KeyPath: /run/receiver/tls.key
+      AllowedHosts: moduledemo.ducinvest.com
+      DemoModule__ModuleId: com.example.demo
+      DemoModule__InstallationId: ${DEMO_INSTALLATION_ID:?approved installation UUID required}
+      DemoModule__ManifestHash: ${DEMO_MANIFEST_SHA256:?approved signed manifest SHA256 required}
+      DemoModule__ChallengeKeyFile: /run/generation/challenge.key
+    volumes:
+      - {<<: *readonly, source: "${DEMO_PROFILE_DIR}/receiver", target: /run/receiver}
+      - {<<: *readonly, source: "${DEMO_PROFILE_DIR}/receiver/appsettings.json", target: /app/appsettings.Production.json}
+      - {<<: *readonly, source: "${DEMO_PROFILE_DIR}/generation", target: /run/generation}
+
+volumes:
+  data: {}
+networks:
+  storage: {internal: true}
+  outbound: {}
