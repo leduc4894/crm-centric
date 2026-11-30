@@ -22,11 +22,16 @@ internal static class InstallationIssuerProvisioner
             expected.AdminOrigin,expected.Realm,expected.GateAudience,correlation,ct,expected.Audience);
         if (intent is null || intent.OperationId!=expected.OperationId || intent.GenerationId!=expected.GenerationId ||
             intent.Fingerprint!=expected.Fingerprint || intent.ChallengeOperationId!=expected.ChallengeOperationId) return Guard();
-        if (intent.State=="client_disabled") return new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation);
         var binding=new VaultSecretBinding(intent.OperationId,intent.GenerationId,"issuer-client",intent.Fingerprint);
         byte[]? generated=null;
         try
         {
+            if (intent.State=="client_disabled")
+            {
+                using var existing=await vault.ReadExactAsync(binding,1,ct);
+                return await keycloak.ReconcileDisabledAsync(adminToken,intent.Realm,installation,intent.GenerationId,intent.OperationId,intent.Audience,intent.GateAudience,intent.Scopes,existing.Bytes,correlation,ct)
+                    ? new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation) : Remediate();
+            }
             if (intent.State=="prepared")
             {
                 if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"prepared","secret_writing",ct)) return Guard();

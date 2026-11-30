@@ -304,6 +304,20 @@ public static class DatabaseRoleGrants
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
                    ('create_installation_credential_intent','begin_installation_credential_write','finish_installation_credential_write')))
             ) AND (
+              (to_regclass('platform.installation_issuer_provision_intents') IS NULL AND
+               to_regprocedure('platform.get_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,text)') IS NULL AND
+               to_regprocedure('platform.create_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text,text,text,text[],uuid)') IS NULL AND
+               to_regprocedure('platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text)') IS NULL) OR
+              (EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_issuer_provision_intents') AND c.relrowsecurity AND c.relforcerowsecurity)
+               AND (SELECT count(*)=3 AND bool_and(p.oid IN (
+                    to_regprocedure('platform.get_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,text)'),
+                    to_regprocedure('platform.create_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text,text,text,text[],uuid)'),
+                    to_regprocedure('platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text)'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                  AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                 FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
+                   ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent')))
+            ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)') IS NULL) OR
               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)')
                 AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
@@ -449,7 +463,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries','installation_disable_intents','installation_uninstall_requests','installation_issuer_bindings','integration_authorization_checks','integration_authorization_clock','integration_receiver_trust_head','integration_receiver_trust_history','integration_receiver_client_owners')
+                    WHERE n.nspname='platform' AND c.relname IN ('installation_trust_head','installation_trust_history','installation_manifest_snapshots','installation_egress_consents','installation_egress_policy_head','installation_egress_policy_history','installation_bootstrap_permits','installation_schema_permits','installation_schema_snapshots','installation_approvals','installation_challenges','installation_consent_requests','installation_approval_requests','installation_credential_intents','installation_activation_permits','installation_credential_deliveries','installation_disable_intents','installation_uninstall_requests','installation_issuer_bindings','installation_issuer_provision_intents','integration_authorization_checks','integration_authorization_clock','integration_receiver_trust_head','integration_receiver_trust_history','integration_receiver_client_owners')
                     AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
                   )

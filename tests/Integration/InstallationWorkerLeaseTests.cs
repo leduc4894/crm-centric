@@ -3100,6 +3100,8 @@ print(r.stdout.strip())
                                     await realIssuer.SetFixtureClientFullScopeAsync(issuerIntent.OperationId,true,default);
                                     Assert.False(await issuerClient.ReconcileDisabledAsync(realIssuer.AdminToken,issuerIntent.Realm,installation,generation,issuerIntent.OperationId,
                                         issuerIntent.Audience,issuerIntent.GateAudience,issuerIntent.Scopes,issuerSecret.Bytes,issuerIntent.CorrelationId,default));
+                                    var changedProfile=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
+                                    Assert.Equal(IssuerProvisionResult.RemediationRequired,changedProfile.Result);
                                     await realIssuer.SetFixtureClientFullScopeAsync(issuerIntent.OperationId,false,default);
                                     await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET state='client_creating' WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId);
                                     var unavailable=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken+"x",default);
@@ -3877,6 +3879,23 @@ print(r.stdout.strip())
         await Exec(owner,$"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
         Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Theory]
+    [InlineData("table")]
+    [InlineData("function")]
+    [InlineData("public")]
+    [InlineData("rls")]
+    [InlineData("missing")]
+    public async Task Application_readiness_refuses_issuer_intent_privilege_drift(string scenario)
+    {
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        var target=scenario=="public" ? "PUBLIC" : PostgresFixture.Quote(db.ApplicationRole);
+        if (scenario=="missing") await Exec(owner,"DROP TABLE platform.installation_issuer_provision_intents");
+        else if (scenario=="rls") await Exec(owner,"ALTER TABLE platform.installation_issuer_provision_intents NO FORCE ROW LEVEL SECURITY");
+        else if (scenario=="table") await Exec(owner,$"GRANT SELECT ON platform.installation_issuer_provision_intents TO {target}");
+        else await Exec(owner,$"GRANT EXECUTE ON FUNCTION platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text) TO {target}");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
 
     [Fact]
