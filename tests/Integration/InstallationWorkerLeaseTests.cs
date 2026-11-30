@@ -2851,6 +2851,7 @@ print(r.stdout.strip())
         using var signingKey=Key.Create(SignatureAlgorithm.Ed25519);
         var key=signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey);
         byte[] body=[],signature=[]; byte[]? challengeResponse=null,challengeRequest=null,challengeKey=null,gateIntrospection=null,gateJwks=null;
+        KeycloakGateFixture? liveIssuer=null;
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
         Assert.NotNull(root);
@@ -2874,6 +2875,19 @@ print(r.stdout.strip())
         server.Run(async http =>
         {
             var path=http.Request.Path.Value!; requests.Enqueue(path);
+            if (path=="/introspect" && http.Request.Method=="POST" && liveIssuer is not null)
+            {
+                using var buffer=new MemoryStream(); await http.Request.Body.CopyToAsync(buffer);
+                var proxyPayload=buffer.ToArray();
+                try
+                {
+                    using var upstream=await liveIssuer.IntrospectAsync(proxyPayload,http.Request.Headers.Authorization.ToString(),http.RequestAborted);
+                    http.Response.StatusCode=(int)upstream.StatusCode; http.Response.ContentType=upstream.Content.Headers.ContentType?.ToString() ?? "application/json";
+                    await upstream.Content.CopyToAsync(http.Response.Body,http.RequestAborted);
+                }
+                finally { CryptographicOperations.ZeroMemory(proxyPayload); }
+                return;
+            }
             if (path=="/introspect" && http.Request.Method=="POST" && gateIntrospection is not null)
             { http.Response.ContentType="application/json"; await http.Response.Body.WriteAsync(gateIntrospection); return; }
             if (path=="/jwks" && http.Request.Method=="GET" && gateJwks is not null)
@@ -3306,7 +3320,7 @@ print(r.stdout.strip())
                                             using var rogueCheck=await rogueClient.PostAsync("/api/v1/integrations/authorization-checks",new StringContent(httpBody,Encoding.UTF8,"application/json"));
                                             Assert.Equal(HttpStatusCode.OK,rogueCheck.StatusCode); using var rogueDecision=JsonDocument.Parse(await rogueCheck.Content.ReadAsStringAsync());
                                             Assert.Equal("deny",rogueDecision.RootElement.GetProperty("decision").GetString());
-                                            await IndependentReceiverGateTests.ExerciseRealGateAsync(gateServer.Urls.Single(),certificate,receiverCert,jwtRsa,gateIssuer,origin,gateClient,
+                                            await IndependentReceiverGateTests.ExerciseRealGateAsync(gateServer.Urls.Single(),certificate,receiverCert,jwtRsa,"gate-fixture",gateIssuer,origin,gateClient,
                                                 installation,Convert.ToHexStringLower(SHA256.HashData(body)),rawToken,
                                                 () => { gateIntrospection=JsonSerializer.SerializeToUtf8Bytes(new { active=false }); return Task.CompletedTask; },
                                                 () => gateServer.StopAsync(),default);
@@ -3340,7 +3354,35 @@ print(r.stdout.strip())
                                         var nextToken=new JsonWebTokenHandler().CreateToken(tokenPayload,new SigningCredentials(new RsaSecurityKey(nextRsa) { KeyId="gate-fixture" },SecurityAlgorithms.RsaSha256));
                                         Assert.NotNull(await rotatingRuntime.CheckAsync(receiverCert,gateInput with { CheckId=Guid.NewGuid(),Token=nextToken },Guid.NewGuid(),default));
                                     }
-                                    Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,1,Guid.NewGuid(),default));
+                                    await using (var keycloak=new KeycloakGateFixture())
+                                    {
+                                        await keycloak.StartAsync(origin,default);
+                                        var actualKey=new RsaSecurityKey(keycloak.PublicKey) { KeyId=keycloak.KeyId };
+                                        var keycloakToken=await IntegrationActionTokenValidator.ValidateAsync(keycloak.Token,KeycloakGateFixture.Issuer,origin,[actualKey],[SecurityAlgorithms.RsaSha256]);
+                                        Assert.NotNull(keycloakToken); Assert.Contains(gateScope,keycloakToken.Scopes);
+                                        var keycloakSnapshot=JsonSerializer.SerializeToUtf8Bytes(new {
+                                            receivers=new[] { new { id=receiver,certificateSha256=peer.CertificateSha256,status="active" } },
+                                            bindings=new[] { new { issuer=KeycloakGateFixture.Issuer,clientId=KeycloakGateFixture.ClientId,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { gateScope },status="active" } }
+                                        });
+                                        Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,keycloakSnapshot,1,Guid.NewGuid(),default));
+                                        var introspectionSecret=Encoding.UTF8.GetBytes(keycloak.GateSecret);
+                                        try
+                                        {
+                                            liveIssuer=keycloak;
+                                            using var realRuntime=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,KeycloakGateFixture.Issuer,origin,[actualKey],[SecurityAlgorithms.RsaSha256],
+                                                liveClient,KeycloakGateFixture.GateClientId,introspectionSecret,provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true);
+                                            var actualBuilder=WebApplication.CreateBuilder(); actualBuilder.Logging.ClearProviders(); actualBuilder.Services.AddSingleton<IIntegrationGateRuntime>(realRuntime);
+                                            actualBuilder.WebHost.ConfigureKestrel(host => host.Listen(IPAddress.Loopback,0,listen => listen.UseHttps(https => {
+                                                https.ServerCertificate=certificate; https.ClientCertificateMode=ClientCertificateMode.AllowCertificate; https.ClientCertificateValidation=(_,_,_) => true;
+                                            })));
+                                            await using var actualServer=actualBuilder.Build(); actualServer.MapIntegrationAuthorizationGate(); await actualServer.StartAsync();
+                                            await IndependentReceiverGateTests.ExerciseRealGateAsync(actualServer.Urls.Single(),certificate,receiverCert,keycloak.PublicKey,keycloak.KeyId,
+                                                KeycloakGateFixture.Issuer,origin,KeycloakGateFixture.ClientId,installation,Convert.ToHexStringLower(SHA256.HashData(body)),keycloak.Token,
+                                                () => keycloak.RevokeAsync(default),() => actualServer.StopAsync(),default);
+                                        }
+                                        finally { liveIssuer=null; CryptographicOperations.ZeroMemory(introspectionSecret); }
+                                    }
+                                    Assert.Equal(3L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,receiverSnapshot,2,Guid.NewGuid(),default));
                                     Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,gateIssuer,gateClient,origin,"https://issuer.example","fixture",issuerClientUuid,Guid.NewGuid(),default));
                                     await Exec(owner,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
                                 }

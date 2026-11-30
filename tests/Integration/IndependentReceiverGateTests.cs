@@ -21,10 +21,32 @@ namespace Integration;
 
 public sealed class IndependentReceiverGateTests
 {
+    [Fact]
+    public async Task Real_issuer_provides_scoped_token_and_current_revocation()
+    {
+        await using var issuer=new KeycloakGateFixture(); await issuer.StartAsync("https://receiver.example",default);
+        var token=await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(issuer.Token,KeycloakGateFixture.Issuer,"https://receiver.example",
+            [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]);
+        Assert.NotNull(token); Assert.Contains("demo.actions.invoke",token.Scopes);
+        var credentials=Convert.ToBase64String(Encoding.UTF8.GetBytes(KeycloakGateFixture.GateClientId+":"+issuer.GateSecret));
+        var body=Encoding.UTF8.GetBytes("token="+Uri.EscapeDataString(issuer.Token));
+        try
+        {
+            using var active=await issuer.IntrospectAsync(body,"Basic "+credentials,default);
+            Assert.Equal(HttpStatusCode.OK,active.StatusCode);
+            Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(await active.Content.ReadAsByteArrayAsync(),token));
+            await issuer.RevokeAsync(default);
+            using var revoked=await issuer.IntrospectAsync(body,"Basic "+credentials,default);
+            using var json=JsonDocument.Parse(await revoked.Content.ReadAsByteArrayAsync());
+            Assert.False(json.RootElement.GetProperty("active").GetBoolean());
+        }
+        finally { CryptographicOperations.ZeroMemory(body); }
+    }
+
     // The CRM gate is the real HTTP endpoint and runtime; only its recovery
     // assurance and issuer responses are fixture-provided in this local test.
     internal static async Task ExerciseRealGateAsync(string gateOrigin,X509Certificate2 serverCertificate,X509Certificate2 receiverCertificate,
-        RSA issuerKey,string issuer,string audience,string clientId,Guid installation,string manifestHash,string token,
+        RSA issuerKey,string keyId,string issuer,string audience,string clientId,Guid installation,string manifestHash,string token,
         Func<Task> revoke,Func<Task> stopGate,CancellationToken ct)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
@@ -74,7 +96,7 @@ public sealed class IndependentReceiverGateTests
             start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
             start.Environment["DemoModule__ManifestHash"]=manifestHash; start.Environment["DemoModule__ChallengeKeyFile"]=keyPath;
             start.Environment["DemoModule__Auth__Issuer"]=issuer; start.Environment["DemoModule__Auth__Audience"]=audience; start.Environment["DemoModule__Auth__ClientId"]=clientId;
-            start.Environment["DemoModule__Auth__KeyId"]="gate-fixture"; start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath;
+            start.Environment["DemoModule__Auth__KeyId"]=keyId; start.Environment["DemoModule__Auth__PublicKeyFile"]=publicPath;
             start.Environment["DemoModule__Auth__KeyValidUntil"]=DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeSeconds().ToString();
             start.Environment["DemoModule__Gate__Url"]=gateOrigin+"/api/v1/integrations/authorization-checks";
             start.Environment["DemoModule__Gate__ActionEndpoint"]=audience+"/api/v1/actions/echo";

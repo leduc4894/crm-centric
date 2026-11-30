@@ -1,0 +1,101 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+
+namespace Integration.Fixtures;
+
+// Local issuer only. Secrets and token bytes never enter test diagnostics.
+internal sealed class KeycloakGateFixture : IAsyncDisposable
+{
+    internal const string Issuer="https://issuer.example/realms/fixture";
+    internal const string ClientId="fixture-action-client";
+    internal const string GateClientId="fixture-crm-gate";
+    private IContainer? container;
+    private HttpClient? client;
+    private readonly string adminPassword=Guid.NewGuid().ToString("N"),clientSecret=Guid.NewGuid().ToString("N");
+    internal string GateSecret { get; }=Guid.NewGuid().ToString("N");
+    internal string Token { get; private set; }="";
+    internal string KeyId { get; private set; }="";
+    internal RSA PublicKey { get; }=RSA.Create();
+
+    internal async Task StartAsync(string audience,CancellationToken ct)
+    {
+        var image=ContainerImages.Pins["KEYCLOAK_IMAGE"];
+        var builder=new ContainerBuilder(image).WithPortBinding(8080,true)
+            .WithEnvironment("KC_BOOTSTRAP_ADMIN_USERNAME","fixture-admin")
+            .WithEnvironment("KC_BOOTSTRAP_ADMIN_PASSWORD",adminPassword)
+            .WithEnvironment("JAVA_OPTS_KC_HEAP","-Xms64m -Xmx512m")
+            .WithCommand("start-dev","--http-enabled=true","--hostname=https://issuer.example")
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(8080));
+        if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner) builder=builder.WithLabel("io.crm-centric.ci-owner",owner);
+        container=builder.Build(); await container.StartAsync(ct);
+        client=new HttpClient(new SocketsHttpHandler { UseProxy=false,AllowAutoRedirect=false }) { BaseAddress=new Uri($"http://127.0.0.1:{container.GetMappedPublicPort(8080)}/") };
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(100));
+        while (true)
+        {
+            try { using var result=await client.GetAsync("realms/master/.well-known/openid-configuration",timeout.Token); if (result.IsSuccessStatusCode) break; }
+            catch (HttpRequestException) when (!timeout.IsCancellationRequested) { }
+            await Task.Delay(250,timeout.Token);
+        }
+        using var login=await client.PostAsync("realms/master/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="password",["client_id"]="admin-cli",["username"]="fixture-admin",["password"]=adminPassword }),ct);
+        if (!login.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_ADMIN_UNAVAILABLE");
+        using var loginJson=JsonDocument.Parse(await login.Content.ReadAsByteArrayAsync(ct));
+        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",loginJson.RootElement.GetProperty("access_token").GetString());
+        using (var realm=await client.PostAsJsonAsync("admin/realms",new { realm="fixture",enabled=true,sslRequired="none" },ct))
+            if (realm.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REALM_FAILED");
+        using (var gate=await client.PostAsJsonAsync("admin/realms/fixture/clients",new { clientId=GateClientId,secret=GateSecret,enabled=true,protocol="openid-connect",publicClient=false,serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false },ct))
+            if (gate.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_GATE_FAILED");
+        using var create=await client.PostAsJsonAsync("admin/realms/fixture/clients",new {
+            clientId=ClientId,secret=clientSecret,enabled=true,protocol="openid-connect",publicClient=false,serviceAccountsEnabled=true,standardFlowEnabled=false,directAccessGrantsEnabled=false,
+            protocolMappers=new object[] {
+                new { name="client-identity",protocol="openid-connect",protocolMapper="oidc-hardcoded-claim-mapper",consentRequired=false,config=new Dictionary<string,string> { ["claim.name"]="client_id",["claim.value"]=ClientId,["jsonType.label"]="String",["access.token.claim"]="true",["id.token.claim"]="false",["userinfo.token.claim"]="false",["introspection.token.claim"]="true" } },
+                new { name="receiver-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=audience,["access.token.claim"]="true",["id.token.claim"]="false" } },
+                new { name="gate-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=GateClientId,["access.token.claim"]="true",["id.token.claim"]="false" } }
+            }
+        },ct);
+        if (create.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_CLIENT_FAILED");
+        var uuid=create.Headers.Location?.Segments.Last() ?? throw new InvalidOperationException("KEYCLOAK_FIXTURE_CLIENT_FAILED");
+        using (var scope=await client.PostAsJsonAsync("admin/realms/fixture/client-scopes",new { name="demo.actions.invoke",protocol="openid-connect",attributes=new Dictionary<string,string> { ["include.in.token.scope"]="true" } },ct))
+            if (scope.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_SCOPE_FAILED");
+        using var scopeList=JsonDocument.Parse(await client.GetByteArrayAsync("admin/realms/fixture/client-scopes",ct));
+        var scopeId=scopeList.RootElement.EnumerateArray().Single(item => item.GetProperty("name").GetString()=="demo.actions.invoke").GetProperty("id").GetString();
+        using (var bind=await client.PutAsync($"admin/realms/fixture/clients/{uuid}/default-client-scopes/{scopeId}",null,ct))
+            if (!bind.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_SCOPE_FAILED");
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token") { Content=new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=ClientId,["client_secret"]=clientSecret }) };
+        using var response=await client.SendAsync(request,ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_TOKEN_FAILED");
+        using var token=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct)); Token=token.RootElement.GetProperty("access_token").GetString()!;
+        var jwt=new JsonWebTokenHandler().ReadJsonWebToken(Token); KeyId=jwt.Kid;
+        using var jwks=JsonDocument.Parse(await client.GetByteArrayAsync("realms/fixture/protocol/openid-connect/certs",ct));
+        var key=jwks.RootElement.GetProperty("keys").EnumerateArray().Single(item => item.GetProperty("kid").GetString()==KeyId);
+        PublicKey.ImportParameters(new RSAParameters { Modulus=Base64UrlEncoder.DecodeBytes(key.GetProperty("n").GetString()!),Exponent=Base64UrlEncoder.DecodeBytes(key.GetProperty("e").GetString()!) });
+    }
+
+    internal async Task<HttpResponseMessage> IntrospectAsync(byte[] body,string? authorization,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token/introspect");
+        request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/x-www-form-urlencoded");
+        if (authorization is not null) request.Headers.TryAddWithoutValidation("Authorization",authorization);
+        return await client!.SendAsync(request,ct);
+    }
+
+    internal async Task RevokeAsync(CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/revoke");
+        request.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(ClientId+":"+clientSecret)));
+        request.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=Token,["token_type_hint"]="access_token" });
+        using var response=await client!.SendAsync(request,ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REVOKE_FAILED");
+    }
+
+    public async ValueTask DisposeAsync() { client?.Dispose(); PublicKey.Dispose(); if (container is not null) await container.DisposeAsync(); }
+}
