@@ -9,6 +9,8 @@ namespace Platform.Api.Integration;
 
 internal sealed record VerifiedIntegrationActionToken(string Issuer,string ClientId,string Audience,DateTimeOffset ExpiresAt,DateTimeOffset? NotBefore,ImmutableArray<string> Scopes,ImmutableArray<byte> TokenHash)
 {
+    internal ImmutableArray<string> SignedAudiences { get; init; }
+    internal DateTimeOffset? IssuedAt { get; init; }
     internal bool RequiresAuthorizedParty { get; init; }
     public override string ToString() => nameof(VerifiedIntegrationActionToken);
 }
@@ -66,13 +68,19 @@ internal static class IntegrationActionTokenValidator
                 var parts=text.Split(' ');
                 if (parts.Any(part => part.Length==0 || part.Any(c => c<'!' || c>'~' || c is '"' or '\\'))) return null;
                 scopes=[.. parts.Distinct(StringComparer.Ordinal)];
+                if (requireAuthorizedParty && parts.Length!=scopes.Length) return null;
             }
             var notBefore=nbf.ValueKind==JsonValueKind.Number ? DateTimeOffset.FromUnixTimeSeconds(nbf.GetInt64()) : (DateTimeOffset?)null;
             var tokenBytes=Encoding.UTF8.GetBytes(token); byte[]? digest=null;
             try
             {
                 digest=SHA256.HashData(tokenBytes);
-                return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes,ImmutableArray.CreateRange(digest)) { RequiresAuthorizedParty=requireAuthorizedParty };
+                return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes,ImmutableArray.CreateRange(digest)) {
+                    RequiresAuthorizedParty=requireAuthorizedParty,
+                    SignedAudiences=aud.ValueKind==JsonValueKind.String ? [aud.GetString()!] : [.. aud.EnumerateArray().Select(item=>item.GetString()!)],
+                    IssuedAt=p.TryGetProperty("iat",out var issued) && issued.ValueKind==JsonValueKind.Number && issued.TryGetInt64(out var seconds)
+                        ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null
+                };
             }
             finally { CryptographicOperations.ZeroMemory(tokenBytes); if (digest is not null) CryptographicOperations.ZeroMemory(digest); }
         }

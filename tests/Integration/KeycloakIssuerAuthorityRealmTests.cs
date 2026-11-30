@@ -197,13 +197,77 @@ public sealed class KeycloakIssuerAuthorityRealmTests
             var generation = Guid.NewGuid();
             var operation = Guid.NewGuid();
             var native = await pinned.CreateDisabledAsync(token, realm, installation, generation, operation,
-                expectedAudience, "module-gate", [], nativeSecret, correlation, default);
+                expectedAudience, "module-gate", [actionScope], nativeSecret, correlation, default);
             Assert.NotNull(native);
             Assert.True(await pinned.ReconcileDisabledAsync(token, realm, installation, generation, operation,
-                expectedAudience, "module-gate", [], nativeSecret, correlation, default));
+                expectedAudience, "module-gate", [actionScope], nativeSecret, correlation, default));
+            var gateSecret=System.Text.Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"));
+            try
+            {
+                const string gate="module-gate";
+                using var gateAccount=await bootstrap.PostAsJsonAsync(realmPath+"/clients",new {
+                    clientId=gate,secret=System.Text.Encoding.UTF8.GetString(gateSecret),publicClient=false,enabled=true,
+                    serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false,fullScopeAllowed=false
+                });
+                Assert.Equal(HttpStatusCode.Created,gateAccount.StatusCode);
+                var encoded=System.Buffers.Text.Base64Url.EncodeToString(nativeSecret);
+                using var disabledGrant=await Token(native.ClientId,encoded);
+                Assert.NotEqual(HttpStatusCode.OK,disabledGrant.StatusCode);
+                using var testOnlyEnable=await bootstrap.PutAsJsonAsync(realmPath+"/clients/"+operation.ToString("D"),new {enabled=true});
+                Assert.Equal(HttpStatusCode.NoContent,testOnlyEnable.StatusCode);
+                using var nativeGrant=await Token(native.ClientId,encoded);
+                Assert.Equal(HttpStatusCode.OK,nativeGrant.StatusCode);
+                using var parsed=JsonDocument.Parse(await nativeGrant.Content.ReadAsByteArrayAsync());
+                var presented=parsed.RootElement.GetProperty("access_token").GetString()!;
+                await KeycloakObservationHttps.RunAsync(issuer.Endpoint,realm,async (keys,live)=>
+                {
+                    Task Observe(string candidate,Guid expectedGeneration,string[] expectedScopes) =>
+                        Platform.Api.Integration.PreparedIssuerTokenObservation.ObserveAsync(installation,expectedGeneration,
+                            "https://issuer.example/realms/"+realm,expectedAudience,gate,expectedScopes,candidate,keys,live,gateSecret,correlation,default);
+                    await Observe(presented,generation,[actionScope]);
+                    foreach (var invalid in new Func<Task>[] { ()=>Observe(accessToken,generation,[actionScope]),
+                        ()=>Observe(presented,Guid.NewGuid(),[actionScope]),()=>Observe(presented,generation,[]) })
+                    {
+                        var rejection=await Assert.ThrowsAsync<BootstrapProcessingException>(invalid);
+                        Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",rejection.Reason);
+                        Assert.Equal(correlation,rejection.CorrelationId);
+                    }
+                    // A valid issuer-signed token for this exact client with one extra audience must fail.
+                    var mappers=realmPath+"/clients/"+operation.ToString("D")+"/protocol-mappers/models";
+                    using var addAudience=await bootstrap.PostAsJsonAsync(mappers,new {name="extra-observation-audience",protocol="openid-connect",
+                        protocolMapper="oidc-audience-mapper",config=new Dictionary<string,string> {
+                            ["included.custom.audience"]="https://extra.example",["access.token.claim"]="true",["introspection.token.claim"]="true" }});
+                    Assert.Equal(HttpStatusCode.Created,addAudience.StatusCode);
+                    using var extraGrant=await Token(native.ClientId,encoded);
+                    Assert.Equal(HttpStatusCode.OK,extraGrant.StatusCode);
+                    using var extra=JsonDocument.Parse(await extraGrant.Content.ReadAsByteArrayAsync());
+                    var expanded=extra.RootElement.GetProperty("access_token").GetString()!;
+                    var expandedJwt=reader.ReadJsonWebToken(expanded);
+                    Assert.Equal(native.ClientId,expandedJwt.GetClaim("azp").Value);
+                    Assert.Contains("https://extra.example",expandedJwt.Audiences);
+                    var tooBroad=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(expanded,generation,[actionScope]));
+                    Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",tooBroad.Reason);
+                    using var removeAudience=await bootstrap.DeleteAsync(mappers+"/"+addAudience.Headers.Location!.Segments.Last());
+                    Assert.Equal(HttpStatusCode.NoContent,removeAudience.StatusCode);
+                    using var revoke=await oidc.PostAsync($"realms/{realm}/protocol/openid-connect/revoke",new FormUrlEncodedContent(
+                        new Dictionary<string,string>{{"token",presented},{"client_id",native.ClientId},{"client_secret",encoded},{"token_type_hint","access_token"}}));
+                    Assert.Equal(HttpStatusCode.OK,revoke.StatusCode);
+                    using var inactive=await oidc.PostAsync($"realms/{realm}/protocol/openid-connect/token/introspect",new FormUrlEncodedContent(
+                        new Dictionary<string,string>{{"token",presented},{"client_id",gate},{"client_secret",System.Text.Encoding.UTF8.GetString(gateSecret)}}));
+                    Assert.Equal(HttpStatusCode.OK,inactive.StatusCode);
+                    using var sampled=JsonDocument.Parse(await inactive.Content.ReadAsByteArrayAsync());
+                    Assert.False(sampled.RootElement.GetProperty("active").GetBoolean());
+                    using var trusted=await keys.FetchAsync(correlation,default);
+                    Assert.NotNull(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(presented,
+                        "https://issuer.example/realms/"+realm,expectedAudience,trusted.Keys,["RS256"],true));
+                    var revoked=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(presented,generation,[actionScope]));
+                    Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",revoked.Reason);
+                });
+            }
+            finally { CryptographicOperations.ZeroMemory(gateSecret); }
             var wrongRealm = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
                 pinned.CreateDisabledAsync(token, "fixture", installation, generation, Guid.NewGuid(),
-                    expectedAudience, "module-gate", [], nativeSecret, correlation, default));
+                    expectedAudience, "module-gate", [actionScope], nativeSecret, correlation, default));
             Assert.Equal("INSTALL_ISSUER_CONFIGURATION_INVALID", wrongRealm.Reason);
         }
         finally { CryptographicOperations.ZeroMemory(nativeSecret); }
@@ -219,6 +283,10 @@ public sealed class KeycloakIssuerAuthorityRealmTests
         Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(
             await checkedToken.Content.ReadAsByteArrayAsync(), verified));
         var mismatched = System.Text.Json.Nodes.JsonNode.Parse(introspection.RootElement.GetRawText())!;
+        mismatched["aud"]=new System.Text.Json.Nodes.JsonArray(expectedAudience,"extra");
+        Assert.False(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(
+            System.Text.Encoding.UTF8.GetBytes(mismatched.ToJsonString()),verified));
+        mismatched=System.Text.Json.Nodes.JsonNode.Parse(introspection.RootElement.GetRawText())!;
         mismatched["azp"] = "fixture-other-client";
         Assert.False(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(
             System.Text.Encoding.UTF8.GetBytes(mismatched.ToJsonString()), verified));

@@ -20,11 +20,19 @@ internal static class IntegrationIntrospectionVerifier
                 (token.RequiresAuthorizedParty && (!root.TryGetProperty("azp",out var party) || party.ValueKind!=JsonValueKind.String || !party.ValueEquals(token.ClientId))) ||
                 !root.TryGetProperty("aud",out var audience) || !IntegrationActionTokenValidator.ValidAudience(audience,token.Audience) ||
                 !root.TryGetProperty("exp",out var expiry) || expiry.ValueKind!=JsonValueKind.Number || !expiry.TryGetInt64(out var exp) || exp!=token.ExpiresAt.ToUnixTimeSeconds()) return false;
+            if (token.RequiresAuthorizedParty)
+            {
+                if (token.SignedAudiences.IsDefaultOrEmpty) return false;
+                var sampled=audience.ValueKind==JsonValueKind.String ? [audience.GetString()!] :
+                    audience.EnumerateArray().Select(item=>item.GetString()!).ToArray();
+                if (!token.SignedAudiences.ToHashSet(StringComparer.Ordinal).SetEquals(sampled)) return false;
+            }
             if (!root.TryGetProperty("scope",out var scope)) return token.Scopes.IsEmpty;
             if (scope.ValueKind!=JsonValueKind.String || scope.GetString() is not { Length:>0 } text) return false;
             var parts=text.Split(' ');
             if (parts.Any(part => part.Length==0 || part.Any(c => c<'!' || c>'~' || c is '"' or '\\'))) return false;
-            return parts.ToHashSet(StringComparer.Ordinal).SetEquals(token.Scopes);
+            var distinct=parts.ToHashSet(StringComparer.Ordinal);
+            return (!token.RequiresAuthorizedParty || distinct.Count==parts.Length) && distinct.SetEquals(token.Scopes);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException) { return false; }
     }
