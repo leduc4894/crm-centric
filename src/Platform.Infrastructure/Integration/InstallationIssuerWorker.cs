@@ -8,8 +8,9 @@ namespace Platform.Infrastructure.Integration;
 internal static class InstallationIssuerWorker
 {
     internal static async Task<bool> ProcessTenantAsync(NpgsqlDataSource source,string role,string applicationRole,Guid tenant,string adminOrigin,string realm,string gateAudience,
-        VaultKv2SecretStore vault,KeycloakClientProvision keycloak,string adminToken,Func<bool> profileFresh,CancellationToken ct)
+        VaultKv2SecretStore vault,KeycloakClientProvision keycloak,string adminToken,Func<bool> profileFresh,CancellationToken ct,TimeSpan? heartbeatInterval=null)
     {
+        if (heartbeatInterval is { } interval && interval<=TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(heartbeatInterval));
         if (profileFresh is null || !profileFresh()) throw new BootstrapProcessingException("INSTALL_ISSUER_CONFIGURATION_INVALID",Guid.NewGuid(),new InvalidOperationException());
         await using var connection=await source.OpenConnectionAsync(ct);
         await DatabaseRoleGrants.ValidateInstallationIssuerRuntimeSelfAsync(connection,role,applicationRole,ct);
@@ -46,7 +47,7 @@ internal static class InstallationIssuerWorker
             {
                 while (true)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(15),heartbeatCancellation.Token);
+                    await Task.Delay(heartbeatInterval ?? TimeSpan.FromSeconds(15),heartbeatCancellation.Token);
                     await using var ping=await source.OpenConnectionAsync(heartbeatCancellation.Token);
                     await DatabaseRoleGrants.ValidateInstallationIssuerRuntimeSelfAsync(ping,role,applicationRole,heartbeatCancellation.Token);
                     await using var command=new NpgsqlCommand("SELECT platform.heartbeat_installation_activation_work(@tenant,@work,@token)",ping);
