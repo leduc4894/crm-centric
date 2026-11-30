@@ -16,11 +16,9 @@ class HeartbeatTests(unittest.TestCase):
         spec.loader.exec_module(self.module)
 
     def test_source_uses_completed_full_and_reports_repo_offline(self):
-        result = self.module.full_backup(json.dumps([{'name':'crm', 'status':{'code':0}, 'backup':[
-            {'type':'full','timestamp':{'stop':30},'error':False},
-            {'type':'diff','timestamp':{'stop':50},'error':False}]}]))
-        self.assertEqual(result, 30)
-        with patch.object(self.module, 'db', side_effect=['20|3','Avail\n15400000000',TimeoutError()]):
+        with patch.object(self.module,'db',side_effect=['20|3|551','Avail\n15400000000']), \
+             patch.object(self.module,'repository_sample',return_value=(False,False,0)), \
+             patch.object(self.module,'job_sample',return_value=('unknown',0)):
             snapshot = self.module.collect('id', lambda:60)
         self.assertEqual((snapshot['repository'],snapshot['backup']), (False, 0))
         self.assertEqual((snapshot['wal'],snapshot['backlog']), (20,3))
@@ -40,11 +38,53 @@ class HeartbeatTests(unittest.TestCase):
         order = []
         def read(_container, command, *args):
             order.append(command)
-            return {'psql':'60|0','df':'Avail\n15400000000','pgbackrest':'[{"name":"crm","status":{"code":0},"backup":[]}]'}[command]
+            return {'psql':'60|0|551','df':'Avail\n15400000000','pgbackrest':'[{"name":"crm","status":{"code":0},"backup":[]}]'}[command]
         def clock():
             order.append('clock')
             return 60.9
-        with patch.object(self.module, 'db', side_effect=read):
+        with patch.object(self.module, 'db', side_effect=read), patch.object(self.module,'job_sample',return_value=('unknown',0)):
             sample=self.module.collect('id',clock)
         self.assertEqual(sample['at'],60)
         self.assertEqual(order[-1],'clock')
+
+    def test_wrong_repository_and_failed_jobs_cannot_pass(self):
+        stanza={'name':'crm','status':{'code':0},'cipher':'aes-256-cbc',
+                'db':[{'id':1,'repo-key':1,'system-id':551}],
+                'repo':[{'key':1,'cipher':'aes-256-cbc','status':{'code':0}}],
+                'backup':[{'type':'full','error':False,'timestamp':{'stop':40},'database':{'id':1,'repo-key':1}}]}
+        self.assertEqual(self.module.verified_backup(json.dumps([stanza]),551),40)
+        with self.assertRaises(ValueError):
+            self.module.verified_backup(json.dumps([stanza]),999)
+        timer={'ActiveState':'active','UnitFileState':'enabled','LoadState':'loaded','Unit':'crm-wal@check.service'}
+        service={'LoadState':'loaded','Result':'exit-code','ActiveState':'failed'}
+        self.assertEqual(self.module.job_result('check',timer,service),('failed',0))
+        self.assertEqual(self.module.job_result('check',dict(timer,UnitFileState='disabled'),service),('disabled',0))
+
+    def test_pinned_config_precedes_repo_read_and_unknown_exits_fail_closed(self):
+        expected={'configSha256':'a'*64,'systemId':123}
+        with patch.object(self.module,'private_json',return_value=expected), patch.object(
+                self.module,'db',return_value='b'*64+'  /etc/pgbackrest/pgbackrest.conf') as run:
+            self.assertEqual(self.module.repository_sample('id',123),('',False,0))
+            self.assertEqual(run.call_count,1)
+        timer={'ActiveState':'active','UnitFileState':'enabled','LoadState':'loaded','Unit':'crm-wal@backup.service'}
+        service={'LoadState':'loaded','Result':'success','ActiveState':'inactive','ExecMainExitTimestamp':'@100',
+                 'ExecMainCode':'1','ExecMainStatus':'0','InvocationID':'a'*32}
+        self.assertEqual(self.module.job_result('backup',timer,service),('ok',100))
+        self.assertEqual(self.module.job_result('backup',timer,dict(service,ExecMainExitTimestamp='')),('unknown',0))
+        self.assertEqual(self.module.job_result('backup',timer,dict(service,ExecMainStatus='1')),('unknown',0))
+
+    def test_running_job_requires_prior_observed_success_this_boot_and_time_limit(self):
+        from time import time
+        start=int(time())-2
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        current={'ExecMainStartTimestamp':'@'+str(start)}
+        for marker, expected in [
+            ({'boot':boot,'at':start-1},('running',start-1)),
+            ({'boot':'previous-boot','at':start-1},('unknown',0)),
+            ({'boot':boot,'at':start+1},('unknown',0)),
+        ]:
+            with patch.object(self.module,'private_json',return_value=marker):
+                self.assertEqual(self.module.completion_during_run('check','running',0,current),expected)
+        with patch.object(self.module,'private_json',return_value={'boot':boot,'at':start-1000}):
+            self.assertEqual(self.module.completion_during_run('check','running',0,
+                             {'ExecMainStartTimestamp':'@'+str(start-300)}),('unknown',0))

@@ -5,6 +5,8 @@ After=docker.service network-online.target
 
 [Service]
 Type=oneshot
+StateDirectory=crm-wal-heartbeat
+StateDirectoryMode=0700
 EnvironmentFile=/etc/crm-wal-monitor/endpoint.env
 ExecStart=/usr/bin/python3 /usr/local/libexec/crm-wal-heartbeat.py ${HEARTBEAT_ENDPOINT} /etc/crm-wal-monitor/signing-key.pem
 TimeoutStartSec=4min

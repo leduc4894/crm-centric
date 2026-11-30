@@ -1,5 +1,5 @@
 // Deployed only outside the demo VPS. This Worker has no CRM or backup mutation authority.
-const key = 'crm-demo/heartbeat-v1';
+const key = 'crm-demo/heartbeat-v2';
 const encoder = new TextEncoder();
 const limit = 4096;
 const headers = {'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
@@ -20,16 +20,19 @@ async function verified(raw, publicKey) {
   const verifier = await crypto.subtle.importKey('raw', bytes(publicKey), 'Ed25519', false, ['verify']);
   if (!await crypto.subtle.verify('Ed25519', verifier, bytes(signature), encoder.encode(data))) throw Error();
   const s = JSON.parse(data);
-  if (Object.keys(s).sort().join(',') !== 'at,backlog,backup,free,repository,source,version,wal' ||
-      s.version !== 1 || s.source !== 'crm-demo' || typeof s.repository !== 'boolean') throw Error();
-  for (const field of ['at','backlog','backup','free','wal']) {
+  if (Object.keys(s).sort().join(',') !== 'at,backlog,backup,backupAt,backupState,checkAt,checkState,free,profile,repository,source,version,wal' ||
+      s.version !== 2 || s.source !== 'crm-demo' || typeof s.repository !== 'boolean' || typeof s.profile !== 'string' || (s.profile !== '' && !/^[a-f0-9]{64}$/.test(s.profile))) throw Error();
+  for (const field of ['at','backlog','backup','free','wal','checkAt','backupAt']) {
     if (!Number.isSafeInteger(s[field]) || s[field] < 0) throw Error();
   }
-  if (s.backup > s.at || s.wal > s.at) throw Error();
+  if ([s.backup,s.wal,s.checkAt,s.backupAt].some(stamp => stamp>s.at)) throw Error();
+  for (const state of [s.checkState,s.backupState]) {
+    if (!['ok','running','unknown','disabled','failed'].includes(state)) throw Error();
+  }
   return s;
 }
 
-export function evaluate(s, now) {
+export function evaluate(s, now, expectedProfile) {
   if (s.at > now + 30 || now - s.at > 900) return ['HEARTBEAT_STALE'];
   const reasons = [];
   if (!s.backup || now - s.backup > 30 * 3600) reasons.push('BACKUP_STALE');
@@ -37,6 +40,15 @@ export function evaluate(s, now) {
   if (s.backlog >= 32) reasons.push('WAL_BACKLOG');
   if (s.free < 10 * 1024 ** 3) reasons.push('DISK_LOW');
   if (!s.repository) reasons.push('BACKUP_REPOSITORY_UNAVAILABLE');
+  if (!/^[a-f0-9]{64}$/.test(expectedProfile) || s.profile !== expectedProfile) reasons.push('REPOSITORY_PROFILE_UNVERIFIED');
+  for (const [label,state,stamp,maxAge] of [
+    ['CHECK',s.checkState,s.checkAt,900], ['BACKUP',s.backupState,s.backupAt,30*3600],
+  ]) {
+    if (state === 'disabled') reasons.push(label+'_TIMER_DISABLED');
+    else if (state === 'failed') reasons.push(label+'_JOB_FAILED');
+    else if (state !== 'ok' && state !== 'running') reasons.push(label+'_JOB_UNPROVEN');
+    else if (!stamp || now-stamp>maxAge) reasons.push(label+'_JOB_STALE');
+  }
   return reasons;
 }
 
@@ -69,7 +81,7 @@ export async function inspect(env, now) {
     return ['R2_UNAVAILABLE'];
   }
   try {
-    return evaluate(await verified(raw, env.PUBLIC_KEY), now);
+    return evaluate(await verified(raw, env.PUBLIC_KEY), now, env.EXPECTED_PROFILE_ID);
   } catch {
     return ['HEARTBEAT_INVALID'];
   }
