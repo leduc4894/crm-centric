@@ -41,6 +41,10 @@ public sealed class InstallationBrowserIssuerTests
             users.Add(JsonSerializer.SerializeToNode(new {username=name,firstName="Fixture",lastName="Test",email=name+"@example.invalid",
                 emailVerified=true,enabled=true,credentials=new[]{new {type="password",value=password,temporary=false}}}));
         realm["users"]=users;
+        var introspectionSecret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        realm["clients"]!.AsArray().Add(JsonSerializer.SerializeToNode(new {
+            clientId="crm-api",protocol="openid-connect",publicClient=false,secret=introspectionSecret,
+            standardFlowEnabled=false,directAccessGrantsEnabled=false,serviceAccountsEnabled=false }));
         using var created=await admin.PostAsJsonAsync("admin/realms",realm,ct);
         Assert.Equal(HttpStatusCode.Created,created.StatusCode);
 
@@ -78,12 +82,29 @@ public sealed class InstallationBrowserIssuerTests
         using var remove=new HttpRequestMessage(HttpMethod.Delete,path+"/users/"+userId+"/role-mappings/realm") {Content=JsonContent.Create(mapping)};
         using var removed=await admin.SendAsync(remove,ct);
         Assert.True(removed.IsSuccessStatusCode);
-        Assert.False((await IssueAsync(keycloak.Endpoint,"permitted",password,true,ct)).InstallScope);
+        Assert.False((await IssueAsync(keycloak.Endpoint,"permitted",password,true,ct,async tokens =>
+        {
+            async Task<bool> ActiveAsync(string field)
+            {
+                using var request=new FormUrlEncodedContent(new Dictionary<string,string>{
+                    {"client_id","crm-api"},{"client_secret",introspectionSecret},{"token",tokens.GetProperty(field).GetString()!}});
+                using var introspection=new HttpClient {BaseAddress=keycloak.Endpoint};
+                using var response=await introspection.PostAsync("realms/"+Realm+"/protocol/openid-connect/token/introspect",request,ct);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                using var info=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                return info.RootElement.GetProperty("active").GetBoolean();
+            }
+            Assert.True(await ActiveAsync("access_token"));
+            Assert.False(await ActiveAsync("id_token"));
+            using var logout=await admin.PostAsync(path+"/users/"+userId+"/logout",null,ct);
+            Assert.True(logout.IsSuccessStatusCode);
+            Assert.False(await ActiveAsync("access_token"));
+        })).InstallScope);
     }
 
     private sealed record Issuance(bool InstallScope);
 
-    private static async Task<Issuance> IssueAsync(Uri local,string username,string password,bool requestScope,CancellationToken ct)
+    private static async Task<Issuance> IssueAsync(Uri local,string username,string password,bool requestScope,CancellationToken ct,Func<JsonElement,Task>? inspect=null)
     {
         using var client=new HttpClient(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false,UseCookies=false}) {BaseAddress=local};
         var endpoint="realms/"+Realm+"/protocol/openid-connect/";
@@ -139,6 +160,7 @@ public sealed class InstallationBrowserIssuerTests
         Assert.True(!i.TryGetProperty("typ",out var purpose) || !purpose.ValueEquals("Bearer"));
         Assert.True(i.GetProperty("nonce").ValueEquals(nonce) && i.GetProperty("sub").GetString()==a.GetProperty("sub").GetString());
         Assert.True(a.GetProperty("azp").ValueEquals(Client));
+        if (inspect is not null) await inspect(tokens.RootElement);
         return new(a.GetProperty("scope").GetString()!.Split(' ').Contains(Scope,StringComparer.Ordinal));
     }
 }
