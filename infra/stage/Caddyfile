@@ -35,6 +35,36 @@ crmdemo.ducinvest.com {
             header_up -Forwarded
         }
     }
+    @installations {
+        path /api/v1/integrations/installations
+        method GET POST
+    }
+    handle @installations {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
+    @installation {
+        path_regexp installation ^/api/v1/integrations/installations/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$
+        method GET PATCH DELETE
+    }
+    handle @installation {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
+    @installationApproval {
+        path_regexp installationApproval ^/api/v1/integrations/installations/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(approvals|egress-consents)$
+        method POST
+    }
+    handle @installationApproval {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
     handle /api/* {
         respond 404
     }
