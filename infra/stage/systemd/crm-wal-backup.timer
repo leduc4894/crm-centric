@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up CRM PostgreSQL to R2
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+Unit=crm-wal@backup.service
+
+[Install]
+WantedBy=timers.target

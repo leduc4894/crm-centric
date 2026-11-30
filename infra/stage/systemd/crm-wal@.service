@@ -1,0 +1,9 @@
+[Unit]
+Description=CRM PostgreSQL WAL operation %i
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec -u postgres crm-demo-crm-db-1 /usr/local/bin/pgbackrest-wal-operation %i
+TimeoutStartSec=65min

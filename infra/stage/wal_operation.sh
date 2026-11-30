@@ -1,0 +1,26 @@
+#!/bin/sh
+# Run as the database OS user; pgBackRest and its config have fixed locations.
+set -eu
+correlation=$(cat /proc/sys/kernel/random/uuid)
+if [ "$#" -gt 1 ] && { [ "$1" != archive-push ] || [ "$#" -ne 2 ]; }; then
+    echo "WAL_OPERATION_ARGUMENT_INVALID correlation=$correlation" >&2
+    exit 2
+fi
+case "${1:-}" in
+    archive-push)
+        case "${2:-}" in
+            pg_wal/*) ;;
+            *) echo "WAL_ARCHIVE_ARGUMENT_INVALID correlation=$correlation" >&2; exit 2 ;;
+        esac
+        set -- archive-push "$2"
+        limit=90 ;;
+    check|stanza-create) limit=180 ;;
+    backup) set -- backup --type=full; limit=3600 ;;
+    *) echo "WAL_OPERATION_INVALID correlation=$correlation" >&2; exit 2 ;;
+esac
+operation=$1
+if timeout -k 5 "$limit" /usr/bin/pgbackrest --stanza=crm "$@" >/dev/null 2>&1; then
+    exit 0
+fi
+echo "WAL_OPERATION_FAILED operation=$operation correlation=$correlation" >&2
+exit 1

@@ -1,0 +1,31 @@
+# Optional last overlay. Prebuild from the exact current stage database image.
+services:
+  crm-db:
+    image: ${STAGE_WAL_IMAGE:?set the locally built backup image tag}
+    pull_policy: never
+    build:
+      context: ./infra/stage
+      dockerfile: PostgresBackup.Dockerfile
+      args:
+        BASE_IMAGE: ${STAGE_WAL_BASE_IMAGE:?set the existing database image}
+    volumes:
+      - type: bind
+        source: ${STAGE_WAL_CONFIG:?set protected pgBackRest config path}
+        target: /etc/pgbackrest/pgbackrest.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/secrets/crm_db_tls_cert
+      - -c
+      - ssl_key_file=/run/secrets/crm_db_tls_key
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=/usr/local/bin/pgbackrest-wal-operation archive-push "%p"
+      - -c
+      - archive_timeout=60
