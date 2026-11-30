@@ -29,6 +29,112 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         var receiver=Guid.NewGuid();
         return JsonSerializer.SerializeToUtf8Bytes(new { receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status } },bindings=new[] { new { issuer="https://issuer.example/",clientId="module-client",audience="receiver",receiverId=receiver,tenantId=Guid.NewGuid(),installationId=Guid.NewGuid(),generationId=Guid.NewGuid(),scopes=new[] { "demo.read" },status="active" } } });
     }
+    [Fact(DisplayName="trust-witness-independent-commit-and-restore")]
+    public async Task Independent_trust_witness_denies_uncertain_claim_and_stale_restore()
+    {
+        await using var external=new PostgresFixture(durableCommits:true);
+        await external.InitializeAsync();
+        await using var installer=new NpgsqlConnection(external.MigrationConnectionString); await installer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-witness.sql")));
+        var role=PostgresFixture.Quote(external.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA trust_witness TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA trust_witness TO {role}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA trust_witness TO {role}");
+        await using var witness=new NpgsqlConnection(external.ApplicationConnectionString); await witness.OpenAsync();
+        await using var idQuery=new NpgsqlCommand("SELECT id FROM trust_witness.stream",witness);
+        var stream=(Guid)(await idQuery.ExecuteScalarAsync())!;
+        // Assert the setting at COMMIT, after SECURITY DEFINER function settings unwind.
+        async Task RequireDurable(NpgsqlConnection ddl, NpgsqlConnection writer, string schema, string table)
+        {
+            await PostgresFixture.ExecuteAsync(ddl,$"""
+                CREATE FUNCTION {schema}.fixture_check_flush() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'fixture commit not durable'; END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE CONSTRAINT TRIGGER fixture_check_flush AFTER INSERT ON {schema}.{table}
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.fixture_check_flush();
+                """);
+            await PostgresFixture.ExecuteAsync(writer,"SET synchronous_commit=off");
+        }
+        await RequireDurable(installer,witness,"trust_witness","claims");
+        await RequireDurable(owner,owner,"platform","integration_receiver_trust_history");
+        var initial=JsonNode.Parse(Snapshot())!.AsObject();
+        var second=JsonNode.Parse(Snapshot())!.AsObject();
+        second["receivers"]![0]!["certificateSha256"]=new string('b',64);
+        second["bindings"]![0]!["clientId"]="second-client";
+        initial["receivers"]!.AsArray().Add(second["receivers"]![0]!.DeepClone());
+        initial["bindings"]!.AsArray().Add(second["bindings"]![0]!.DeepClone());
+        var initialBytes=JsonSerializer.SerializeToUtf8Bytes(initial);
+        Assert.True((await ReceiverTrustWitness.PublishAsync(owner,witness,stream,0,Guid.NewGuid(),initialBytes,default)).Success);
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+
+        // Preserve an actual pre-revocation logical dump without copying witness state.
+        const string file="/tmp/receiver-trust-checkpoint.dump";
+        var saved=await db.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",file,db.DatabaseName]);
+        Assert.Equal(0,saved.ExitCode);
+        var revoked=initial.DeepClone(); revoked["receivers"]![0]!["status"]="revoked";
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(revoked);
+        var operation=Guid.NewGuid();
+        async Task Drop(string connectionString,bool externalDrop,int ordinal)
+        {
+            var options=new NpgsqlConnectionStringBuilder(connectionString) { SslMode=SslMode.Disable,Pooling=false };
+            await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+            options.Host="127.0.0.1"; options.Port=proxy.Port;
+            await using var connection=new NpgsqlConnection(options.ConnectionString); await connection.OpenAsync();
+            proxy.DropCommitAcknowledgement(ordinal);
+            var error=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>ReceiverTrustWitness.PublishAsync(
+                externalDrop ? owner : connection, externalDrop ? connection : witness,stream,1,operation,bytes,default));
+            Assert.Equal(operation,error.CorrelationId); Assert.True(proxy.DroppedCommit);
+        }
+        await Drop(external.ApplicationConnectionString,true,1);
+        Assert.Equal(1,(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!.Revision);
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        Assert.False((await ReceiverTrustWitness.PublishAsync(owner,witness,stream,1,Guid.NewGuid(),bytes,default)).Success);
+        await Drop(db.MigrationConnectionString,false,1);
+        Assert.Equal(2,(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!.Revision);
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        await Drop(external.ApplicationConnectionString,true,2);
+        Assert.True((await ReceiverTrustWitness.PublishAsync(owner,witness,stream,1,operation,bytes,default)).Success);
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        var head=(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!;
+        Assert.False(head.Snapshot.Receivers[0].Active); Assert.True(head.Snapshot.Receivers[1].Active);
+        Assert.NotEqual(head.Snapshot.Bindings[0].TenantId,head.Snapshot.Bindings[1].TenantId);
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(witness,"DELETE FROM trust_witness.claims"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+
+        const string clone="receiver_trust_restore";
+        Assert.Equal(0,(await db.Container.ExecAsync(["createdb","-U","postgres",clone])).ExitCode);
+        Assert.Equal(0,(await db.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",clone,file])).ExitCode);
+        await using var restored=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.MigrationConnectionString){Database=clone}.ConnectionString);
+        await restored.OpenAsync();
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(restored,witness,stream,default)).Success);
+        var rejected=await ReceiverTrustWitness.PublishAsync(restored,witness,stream,1,operation,bytes,default);
+        Assert.False(rejected.Success); Assert.Equal("RECEIVER_TRUST_WITNESS_HISTORY_DIVERGED",rejected.Reason);
+        Assert.Equal(operation,rejected.CorrelationId);
+        Assert.Equal(1,(await IntegrationReceiverTrustStore.ReadCandidateAsync(restored,default))!.Revision);
+
+        // A privileged out-of-band CRM commit is observable while present, but if that
+        // commit alone is rolled back, this external stream has no record of its existence.
+        var beforeDirect=await db.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",file,db.DatabaseName]);
+        Assert.Equal(0,beforeDirect.ExitCode);
+        Assert.Equal(3L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,initialBytes,2,Guid.NewGuid(),default));
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        const string untrackedClone="receiver_trust_untracked_restore";
+        Assert.Equal(0,(await db.Container.ExecAsync(["createdb","-U","postgres",untrackedClone])).ExitCode);
+        Assert.Equal(0,(await db.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",untrackedClone,file])).ExitCode);
+        await using var prior=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.MigrationConnectionString){Database=untrackedClone}.ConnectionString);
+        await prior.OpenAsync();
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,Guid.NewGuid(),default)).Success);
+
+        await external.Container.StopAsync();
+        var outageOp=Guid.NewGuid();
+        var unavailable=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>ReceiverTrustWitness.PublishAsync(
+            prior,witness,stream,2,outageOp,initialBytes,default));
+        Assert.Equal(outageOp,unavailable.CorrelationId);
+        Assert.Equal(2,(await IntegrationReceiverTrustStore.ReadCandidateAsync(prior,default))!.Revision);
+
+    }
+
     [Theory]
     [InlineData("tenantId")]
     [InlineData("installationId")]
