@@ -19,6 +19,11 @@ internal static class InstallationIssuerIntentStore
         IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false,IssuerAuthorityPeer? authority=null)
     {
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        if (authority is not null)
+        {
+            var bound=await authority.ReadLockedAsync(connection,transaction,ct);
+            if (bound is null || bound.ActorIssuer!=issuer || bound.ActorSubject!=subject) return false;
+        }
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var challenge=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
