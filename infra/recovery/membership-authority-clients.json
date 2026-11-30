@@ -21,7 +21,12 @@
           "id.token.claim": "false"
         }
       }
-    ]
+    ],
+    "fullScopeAllowed": false,
+    "defaultClientScopes": [
+      "basic"
+    ],
+    "optionalClientScopes": []
   },
   {
     "clientId": "membership-authority",
@@ -29,6 +34,9 @@
     "publicClient": false,
     "standardFlowEnabled": false,
     "directAccessGrantsEnabled": false,
-    "serviceAccountsEnabled": false
+    "serviceAccountsEnabled": false,
+    "fullScopeAllowed": false,
+    "defaultClientScopes": [],
+    "optionalClientScopes": []
   }
 ]

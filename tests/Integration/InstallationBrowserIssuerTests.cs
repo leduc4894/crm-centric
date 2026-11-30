@@ -133,25 +133,67 @@ public sealed class InstallationBrowserIssuerTests
             client["secret"]=client["clientId"]!.GetValue<string>()=="crm-api" ? secret : Guid.NewGuid().ToString("N");
             realm["clients"]!.AsArray().Add(client);
         }
+        const string peer = "fixture-peer";
+        var peerSecret = Guid.NewGuid().ToString("N");
+        var peerProfile = profiles.Single(c=>c!["clientId"]!.GetValue<string>()=="crm-api")!.DeepClone();
+        peerProfile["clientId"]=peer;
+        peerProfile["secret"]=peerSecret;
+        peerProfile["serviceAccountsEnabled"]=true;
+        realm["clients"]!.AsArray().Add(peerProfile);
         using var created = await admin.PostAsJsonAsync("admin/realms",realm,ct);
         Assert.Equal(HttpStatusCode.Created,created.StatusCode);
         using var issuer = new HttpClient { BaseAddress=keycloak.Endpoint };
         var oidc = "realms/"+Realm+"/protocol/openid-connect/";
         var keys = new JsonWebKeySet(await issuer.GetStringAsync(oidc+"certs",ct)).GetSigningKeys();
+        foreach (var name in new[]{"crm-api",authority})
+        {
+            using var list=JsonDocument.Parse(await admin.GetByteArrayAsync($"admin/realms/{Realm}/clients?clientId={name}",ct));
+            var effective=Assert.Single(list.RootElement.EnumerateArray());
+            Assert.False(effective.GetProperty("fullScopeAllowed").GetBoolean());
+            var path=$"admin/realms/{Realm}/clients/{effective.GetProperty("id").GetString()}";
+            using var mappings=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/scope-mappings",ct));
+            Assert.False(mappings.RootElement.TryGetProperty("realmMappings",out var realmMappings) && realmMappings.GetArrayLength()>0);
+            Assert.False(mappings.RootElement.TryGetProperty("clientMappings",out var clientMappings) && clientMappings.EnumerateObject().Any());
+            foreach (var kind in new[]{"default","optional"})
+            {
+                using var scopes=JsonDocument.Parse(await admin.GetByteArrayAsync($"{path}/{kind}-client-scopes",ct));
+                var expected=kind=="default" && name=="crm-api" ? new[]{"basic"} : Array.Empty<string>();
+                Assert.Equal(expected,scopes.RootElement.EnumerateArray().Select(scope=>scope.GetProperty("name").GetString()).ToArray());
+            }
+        }
         await IssueAsync(keycloak.Endpoint,"fixture",password,false,ct,async tokens =>
         {
-            async Task<HttpResponseMessage> Exchange(string token,string audience,string credential) =>
+            async Task<HttpResponseMessage> Exchange(string token,string audience,string credential,string requester="crm-api") =>
                 await issuer.PostAsync(oidc+"token",new FormUrlEncodedContent(new Dictionary<string,string> {
                     ["grant_type"]="urn:ietf:params:oauth:grant-type:token-exchange",
                     ["subject_token_type"]="urn:ietf:params:oauth:token-type:access_token",["subject_token"]=token,
                     ["requested_token_type"]="urn:ietf:params:oauth:token-type:access_token",["audience"]=audience,
-                    ["client_id"]="crm-api",["client_secret"]=credential
+                    ["client_id"]=requester,["client_secret"]=credential
                 }),ct);
             var original=tokens.GetProperty("access_token").GetString()!;
+            using var wrongRequester=await Exchange(original,authority,peerSecret,peer);
+            Assert.InRange((int)wrongRequester.StatusCode,400,499);
+            using var machine=await issuer.PostAsync(oidc+"token",new FormUrlEncodedContent(new Dictionary<string,string>{
+                ["client_id"]=peer,["client_secret"]=peerSecret,["grant_type"]="client_credentials"}),ct);
+            Assert.Equal(HttpStatusCode.OK,machine.StatusCode);
+            using var machineGrant=JsonDocument.Parse(await machine.Content.ReadAsByteArrayAsync(ct));
+            var machineToken=machineGrant.RootElement.GetProperty("access_token").GetString()!;
+            var machineValidation=await new JsonWebTokenHandler().ValidateTokenAsync(machineToken,new TokenValidationParameters {
+                ValidateIssuer=true,ValidIssuer=Issuer,ValidateAudience=true,ValidAudience=authority,
+                ValidateIssuerSigningKey=true,IssuerSigningKeys=keys,ValidAlgorithms=[SecurityAlgorithms.RsaSha256],
+                RequireSignedTokens=true,RequireExpirationTime=true,ValidateLifetime=true,ClockSkew=TimeSpan.Zero});
+            Assert.True(machineValidation.IsValid);
+            var machineJwt=(JsonWebToken)machineValidation.SecurityToken;
+            Assert.Equal(peer,machineJwt.GetClaim("azp").Value);
+            Assert.Equal("Bearer",machineJwt.GetClaim("typ").Value);
+            Assert.Contains(authority,machineJwt.Audiences);
+            Assert.DoesNotContain("crm-api",machineJwt.Audiences);
+            using var missingSourceAudience=await Exchange(machineToken,authority,secret);
+            Assert.InRange((int)missingSourceAudience.StatusCode,400,499);
             using var deniedSecret=await Exchange(original,authority,Guid.NewGuid().ToString("N"));
             Assert.False(deniedSecret.IsSuccessStatusCode);
-            using var deniedAudience=await Exchange(original,"unassigned-target",secret);
-            Assert.False(deniedAudience.IsSuccessStatusCode);
+            using var deniedAudience=await Exchange(original,peer,secret);
+            Assert.InRange((int)deniedAudience.StatusCode,400,499);
             using var deniedIdentity=await Exchange(tokens.GetProperty("id_token").GetString()!,authority,secret);
             Assert.False(deniedIdentity.IsSuccessStatusCode);
             using var result=await Exchange(original,authority,secret);
@@ -167,6 +209,10 @@ public sealed class InstallationBrowserIssuerTests
             var exchanged=(JsonWebToken)verified.SecurityToken;
             var source=handler.ReadJsonWebToken(original); // IssueAsync verified this exact source token.
             Assert.Equal(new[]{authority},exchanged.Audiences.ToArray());
+            foreach (var name in new[]{"realm_access","resource_access","roles"})
+                Assert.False(exchanged.TryGetClaim(name,out _));
+            Assert.All(exchanged.GetClaim("scope").Value.Split(' ',StringSplitOptions.RemoveEmptyEntries),
+                scope=>Assert.Equal("openid",scope));
             Assert.Equal(source.Subject,exchanged.Subject);
             Assert.True(exchanged.TryGetClaim("sid",out var session) && session.Value==source.GetClaim("sid").Value);
             Assert.InRange((exchanged.ValidTo-exchanged.IssuedAt).TotalSeconds,1,60);
