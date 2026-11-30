@@ -157,7 +157,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     }
 
     private sealed record ReceiverFixture(WebApplication ManifestServer,Uri Origin,IPAddress Address,X509Certificate2 Certificate,
-        string Repository,string ManifestHash);
+        string Repository,string ManifestHash,string SignedHealthPath);
 
     private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions,string? cancelDuring,ReceiverFixture fixture)
     {
@@ -810,7 +810,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 Assert.Equal(baseline+1,replies);
                 Assert.True(await Complete(completeGrant,raw,secondaryToken));
                 Assert.Equal(baseline+3,replies);
-                await CheckCombinedPreflight(fixture,vaultServer,vault,tls,provider,reader,role,installation,generation,lease,[raw,secondaryToken]);
+                await CheckCombinedPreflight(fixture,vaultServer,vault,tls,provider,reader,role,installation,generation,lease,[raw,secondaryToken],()=>replies);
                 Assert.Equal(baseline+5,replies);
                 mutateSecondary=true;
                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Complete(completeGrant,raw,secondaryToken));
@@ -851,7 +851,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
 
     private async Task CheckCombinedPreflight(ReceiverFixture fixture,VaultFixture vaultServer,VaultKv2SecretStore vault,
         IssuerAuthorityTlsFixture tls,EnrolledIssuerObservation issuer,NpgsqlConnection issuerReader,string issuerRole,
-        Guid installation,Guid generation,long lease,string[] tokens)
+        Guid installation,Guid generation,long lease,string[] tokens,Func<int> introspectionCount)
     {
         var role="preflight_receiver_"+Guid.NewGuid().ToString("N");
         await using var executor=await CreateAuthorityLoginAsync(role);
@@ -900,6 +900,27 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 await fixture.ManifestServer.StopAsync();
                 using var expected=await vault.ReadExactAsync(new(operation,generation,"challenge",fingerprint),1,default);
                 var dll=Path.Combine(fixture.Repository,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+                var observations=Path.Combine(directory,"receiver-observations");
+                await File.WriteAllTextAsync(observations,"");
+                async Task RequireFailure(HttpClient client,string reason,bool expectHealth)
+                {
+                    using var ready=await client.GetAsync("/health");
+                    Assert.Equal(HttpStatusCode.OK,ready.StatusCode);
+                    var prior=File.ReadAllLines(observations).Count(line=>line=="GET "+fixture.SignedHealthPath);
+                    var issuerCalls=introspectionCount();
+                    using var grant=await Enroll(); Assert.NotNull(grant);
+                    const string audits="SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2";
+                    var before=await Exec(owner,audits,tenant,installation);
+                    var failure=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,
+                        (stream,ct)=>grant.RunAsync(stream,tokens,ct)));
+                    Assert.Equal(reason,failure.Reason);
+                    Assert.Equal(issuerCalls,introspectionCount());
+                    Assert.Equal(prior+(expectHealth?1:0),File.ReadAllLines(observations).Count(line=>line=="GET "+fixture.SignedHealthPath));
+                    var challenge=Assert.IsType<Guid>(await Exec(owner,"SELECT g.issued FROM platform.activation_challenge_delegations g JOIN platform.installation_challenges c ON (c.id,c.tenant_id,c.generation)=(g.issued,g.tenant_id,g.generation) WHERE g.id=$1 AND g.tenant_id=$2 AND g.installation_id=$3 AND g.generation=$4 AND c.consumed_at IS NULL",failure.CorrelationId,tenant,installation,generation));
+                    Assert.Single(File.ReadAllLines(observations),line=>line==challenge.ToString("D"));
+                    Assert.Equal(true,await Exec(owner,"SELECT phase='activating' AND active_generation_id IS NULL FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                    Assert.Equal(before,await Exec(owner,audits,tenant,installation));
+                }
                 await IndependentReceiverTests.WithHttpsReceiverAsync(dll,directory,fixture.Origin,fixture.Certificate,installation,
                     fixture.ManifestHash,Path.Combine(directory,"challenge.key"),expected.Bytes,async client=>
                 {
@@ -923,7 +944,21 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                     Assert.Equal(baselineAudit,await Exec(owner,audits,tenant,installation));
                     using var action=await client.PostAsJsonAsync("api/v1/actions/echo",new {});
                     Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
-                });
+                    await File.WriteAllTextAsync(observations+".unhealthy","");
+                    try { await RequireFailure(client,"INSTALL_HEALTH_UNAVAILABLE",true); }
+                    finally { File.Delete(observations+".unhealthy"); }
+                },observations,fixture.SignedHealthPath);
+                var wrongKey=RandomNumberGenerator.GetBytes(32);
+                var wrongFile=Path.Combine(directory,"wrong-receiver-key");
+                try
+                {
+                    using (var output=new FileStream(wrongFile,new FileStreamOptions {Mode=FileMode.CreateNew,Access=FileAccess.Write,
+                        UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite})) await output.WriteAsync(wrongKey);
+                    await IndependentReceiverTests.WithHttpsReceiverAsync(dll,directory,fixture.Origin,fixture.Certificate,installation,
+                        fixture.ManifestHash,wrongFile,wrongKey,client=>RequireFailure(client,"INSTALL_CHALLENGE_RESPONSE_DENIED",false),
+                        observations,fixture.SignedHealthPath);
+                }
+                finally { CryptographicOperations.ZeroMemory(wrongKey); }
             }
             finally { if (!sshd.HasExited) sshd.Kill(entireProcessTree:true); await sshd.WaitForExitAsync(); }
         }
@@ -3898,7 +3933,7 @@ print(r.stdout.strip())
         const string secondOrigin="https://actions.example.net";
         var allowedOrigins=scenario is "multi-origin-preparation" or "bound-module-preparation" ? new[] { origin,secondOrigin } : new[] { origin };
         body=Encoding.UTF8.GetBytes(template.Replace("https://demo.example.net",origin,StringComparison.Ordinal));
-        if (receiverPreflight)
+        if (receiverPreflight || (scenario=="bound-module-preparation" && cancelDuring is null))
         {
             var manifest=JsonNode.Parse(body)!;
             manifest["healthUrl"]=origin+signedHealthPath;
@@ -4032,7 +4067,7 @@ print(r.stdout.strip())
                             if (scenario is "bound-module-preparation" or "bound-module-no-actions")
                             {
                                 await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions",cancelDuring,
-                                    new(server,new Uri(origin),address,certificate,root.FullName,Convert.ToHexStringLower(SHA256.HashData(body))));
+                                    new(server,new Uri(origin),address,certificate,root.FullName,Convert.ToHexStringLower(SHA256.HashData(body)),signedHealthPath));
                                 return;
                             }
                             var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");

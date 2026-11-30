@@ -32,7 +32,15 @@ public sealed class ReceiverPostObserver : IHostingStartup, IStartupFilter
                 {
                     await File.AppendAllTextAsync(path,"GET "+rawTarget+Environment.NewLine,context.RequestAborted);
                     // Route the exact signed fixture alias to the independent module's own health handler.
-                    if (rawTarget==healthPath) context.Request.Path="/health";
+                    if (rawTarget==healthPath)
+                    {
+                        if (File.Exists(path+".unhealthy"))
+                        {
+                            await context.Response.WriteAsJsonAsync(new {status="unhealthy"},context.RequestAborted);
+                            return;
+                        }
+                        context.Request.Path="/health";
+                    }
                 }
             }
             if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path=="/.well-known/crm-installation-challenge")
