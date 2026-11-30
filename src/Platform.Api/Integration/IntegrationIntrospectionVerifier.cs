@@ -17,6 +17,7 @@ internal static class IntegrationIntrospectionVerifier
             if (root.ValueKind!=JsonValueKind.Object || !root.TryGetProperty("active",out var active) || active.ValueKind!=JsonValueKind.True ||
                 !root.TryGetProperty("iss",out var issuer) || issuer.ValueKind!=JsonValueKind.String || !issuer.ValueEquals(token.Issuer) ||
                 !root.TryGetProperty("client_id",out var client) || client.ValueKind!=JsonValueKind.String || !client.ValueEquals(token.ClientId) ||
+                (token.RequiresAuthorizedParty && (!root.TryGetProperty("azp",out var party) || party.ValueKind!=JsonValueKind.String || !party.ValueEquals(token.ClientId))) ||
                 !root.TryGetProperty("aud",out var audience) || !IntegrationActionTokenValidator.ValidAudience(audience,token.Audience) ||
                 !root.TryGetProperty("exp",out var expiry) || expiry.ValueKind!=JsonValueKind.Number || !expiry.TryGetInt64(out var exp) || exp!=token.ExpiresAt.ToUnixTimeSeconds()) return false;
             if (!root.TryGetProperty("scope",out var scope)) return token.Scopes.IsEmpty;

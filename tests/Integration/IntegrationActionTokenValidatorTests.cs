@@ -15,6 +15,20 @@ public sealed class IntegrationActionTokenValidatorTests
         JsonSerializer.Serialize(new Dictionary<string,object?> { ["iss"]=issuer,["aud"]=audience,["typ"]=typ,["client_id"]=client,["exp"]=expiry ?? DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds(),["scope"]=scope });
     private static string Sign(string payload,SecurityKey key,string algorithm=SecurityAlgorithms.RsaSha256) => new JsonWebTokenHandler().CreateToken(payload,new SigningCredentials(key,algorithm));
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("other", false)]
+    [InlineData("client-1", true)]
+    public async Task Module_identity_requires_the_signed_authorized_party(string? party, bool expected)
+    {
+        using var rsa = RSA.Create(2048);
+        var key = new RsaSecurityKey(rsa) { KeyId = "module-key" };
+        var payload = party is null ? Payload() : Payload().Insert(1, $"\"azp\":\"{party}\",");
+        var result = await IntegrationActionTokenValidator.ValidateAsync(Sign(payload,key), Issuer, Audience,
+            [key], [SecurityAlgorithms.RsaSha256], requireAuthorizedParty: true);
+        Assert.Equal(expected, result is not null);
+    }
+
     [Fact]
     public async Task Invalid_signature_does_not_poison_later_validation_with_reloaded_public_key()
     {

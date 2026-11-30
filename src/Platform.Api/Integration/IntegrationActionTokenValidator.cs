@@ -9,6 +9,7 @@ namespace Platform.Api.Integration;
 
 internal sealed record VerifiedIntegrationActionToken(string Issuer,string ClientId,string Audience,DateTimeOffset ExpiresAt,DateTimeOffset? NotBefore,ImmutableArray<string> Scopes,ImmutableArray<byte> TokenHash)
 {
+    internal bool RequiresAuthorizedParty { get; init; }
     public override string ToString() => nameof(VerifiedIntegrationActionToken);
 }
 
@@ -18,7 +19,7 @@ internal sealed record VerifiedIntegrationActionToken(string Issuer,string Clien
 // transaction as replay reservation. Not registered as an authentication path.
 internal static class IntegrationActionTokenValidator
 {
-    internal static async Task<VerifiedIntegrationActionToken?> ValidateAsync(string token,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,IReadOnlyCollection<string> algorithms)
+    internal static async Task<VerifiedIntegrationActionToken?> ValidateAsync(string token,string issuer,string audience,IReadOnlyCollection<SecurityKey> keys,IReadOnlyCollection<string> algorithms,bool requireAuthorizedParty=false)
     {
         if (string.IsNullOrEmpty(token) || token.Length>16384 || token.Count(c => c=='.')!=2 ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(audience) || keys.Count==0 || algorithms.Count==0 ||
@@ -54,6 +55,7 @@ internal static class IntegrationActionTokenValidator
             if (!verified.IsValid || !p.TryGetProperty("iss",out var iss) || iss.ValueKind!=JsonValueKind.String || !iss.ValueEquals(issuer) ||
                 !p.TryGetProperty("typ",out var typ) || typ.ValueKind!=JsonValueKind.String || !typ.ValueEquals("Bearer") ||
                 !p.TryGetProperty("client_id",out var client) || client.ValueKind!=JsonValueKind.String || string.IsNullOrWhiteSpace(client.GetString()) ||
+                (requireAuthorizedParty && (!p.TryGetProperty("azp",out var party) || party.ValueKind!=JsonValueKind.String || !party.ValueEquals(client.GetString()))) ||
                 !p.TryGetProperty("exp",out var exp) || exp.ValueKind!=JsonValueKind.Number || !exp.TryGetInt64(out var expiry) ||
                 (p.TryGetProperty("nbf",out var nbf) && (nbf.ValueKind!=JsonValueKind.Number || !nbf.TryGetInt64(out _))) ||
                 !p.TryGetProperty("aud",out var aud) || !ValidAudience(aud,audience)) return null;
@@ -70,7 +72,7 @@ internal static class IntegrationActionTokenValidator
             try
             {
                 digest=SHA256.HashData(tokenBytes);
-                return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes,ImmutableArray.CreateRange(digest));
+                return new(issuer,client.GetString()!,audience,DateTimeOffset.FromUnixTimeSeconds(expiry),notBefore,scopes,ImmutableArray.CreateRange(digest)) { RequiresAuthorizedParty=requireAuthorizedParty };
             }
             finally { CryptographicOperations.ZeroMemory(tokenBytes); if (digest is not null) CryptographicOperations.ZeroMemory(digest); }
         }

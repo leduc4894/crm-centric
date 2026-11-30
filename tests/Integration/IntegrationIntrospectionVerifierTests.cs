@@ -22,6 +22,18 @@ public sealed class IntegrationIntrospectionVerifierTests
     { ["active"]=true,["iss"]=Issuer,["client_id"]="client-1",["aud"]=Audience,["exp"]=token.ExpiresAt.ToUnixTimeSeconds(),["scope"]="demo.write demo.read" };
     private static byte[] Encode(JsonObject value) => Encoding.UTF8.GetBytes(value.ToJsonString());
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("other", false)]
+    [InlineData("client-1", true)]
+    public async Task Module_introspection_requires_matching_authorized_party(string? party, bool expected)
+    {
+        var token = (await Verified()) with { RequiresAuthorizedParty = true };
+        var response = Response(token);
+        if (party is not null) response["azp"] = party;
+        Assert.Equal(expected, IntegrationIntrospectionVerifier.Matches(Encode(response),token));
+    }
+
     [Fact]
     public async Task Accepts_active_exact_binding_and_scope_set()
     {
