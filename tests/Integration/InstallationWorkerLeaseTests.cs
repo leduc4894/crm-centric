@@ -4013,6 +4013,26 @@ print(r.stdout.strip())
                                                 provider,target,Guid.NewGuid(),default)).Confirmed;
                                         if (receiverPreflight)
                                         {
+                                            await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Tenant B','issuer','tenant-b-owner','correlation')",other);
+                                            await using var appB=new NpgsqlConnection(db.ApplicationConnectionString);
+                                            await appB.OpenAsync();
+                                            await Exec(appB,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+                                            const string visible="SELECT count(*) FROM platform.installations WHERE id=$1";
+                                            Assert.Equal(1L,await Exec(app,visible,installation));
+                                            Assert.Equal(0L,await Exec(appB,visible,installation));
+                                            await using var runtimeWorker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
+                                                Username=workerRole,Password=workerPassword,Pooling=false
+                                            }.ConnectionString);
+                                            await runtimeWorker.OpenAsync();
+                                            const string preflightAccess="SELECT has_function_privilege(current_user,'platform.get_installation_challenge(uuid,uuid,uuid,bigint,text,text,uuid)','EXECUTE')";
+                                            const string confirm="SELECT platform.confirm_installation_credential_delivery($1,$2,$3,$4,'issuer','subject',$5,$6,1,'challenge',$7)";
+                                            foreach (var restricted in new[] { app,appB,runtimeWorker })
+                                            {
+                                                Assert.Equal(false,await Exec(restricted,preflightAccess));
+                                                var deliveryDenied=await Assert.ThrowsAsync<PostgresException>(()=>Exec(restricted,confirm,tenant,installation,work,activationToken,operation,generation,Guid.NewGuid()));
+                                                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deliveryDenied.SqlState);
+                                            }
+                                            Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                                             Assert.True(await Deliver(tenant,recipient));
                                             var delivered=Path.Combine(sshDirectory,"challenge.key");
                                             Assert.True(File.Exists(delivered));
@@ -4025,28 +4045,31 @@ print(r.stdout.strip())
                                             await IndependentReceiverTests.WithHttpsReceiverAsync(dll,sshDirectory,new Uri(origin),certificate,
                                                 installation,hash,delivered,recovered.Bytes,async receiver =>
                                             {
-                                                await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
-                                                var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
-                                                    Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0"
-                                                };
+                                                // DBA setup only. A fresh operator session inherits these safe logging defaults.
+                                                var migrationRole=PostgresFixture.Quote(db.MigrationRole);
+                                                await Exec(admin,$"ALTER ROLE {migrationRole} SET log_parameter_max_length=0; ALTER ROLE {migrationRole} SET log_parameter_max_length_on_error=0");
+                                                var connection=new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { Pooling=false };
+                                                await using var operatorSession=new NpgsqlConnection(connection.ConnectionString);
+                                                await operatorSession.OpenAsync();
+                                                Assert.Equal(true,await Exec(operatorSession,"SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname=current_user"));
                                                 await using var connector=new InstallationActivationCapabilityClient(connection.ConnectionString,Dns.GetHostAddressesAsync);
                                                 using var http=new InstallationActivationHttpClient(certificate);
-                                                using var evidence=await InstallationActivationPreflight.RunAsync(admin,tenant,installation,work,activationToken,
+                                                using var evidence=await InstallationActivationPreflight.RunAsync(operatorSession,tenant,installation,work,activationToken,
                                                     "issuer","subject",provider,connector,http,default);
                                                 var preflightContext=new InstallationActivationContext(tenant,installation,work,activationToken,"issuer","subject",generation);
-                                                await using (var tx=await admin.BeginTransactionAsync())
+                                                await using (var tx=await operatorSession.BeginTransactionAsync())
                                                 {
-                                                    Assert.False(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext with { Tenant=other },default));
-                                                    Assert.True(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                    Assert.False(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext with { Tenant=other },default));
+                                                    Assert.True(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext,default));
                                                     await tx.RollbackAsync();
                                                 }
-                                                await using (var tx=await admin.BeginTransactionAsync())
+                                                await using (var tx=await operatorSession.BeginTransactionAsync())
                                                 {
-                                                    Assert.True(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                    Assert.True(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext,default));
                                                     await tx.CommitAsync();
                                                 }
-                                                await using (var tx=await admin.BeginTransactionAsync())
-                                                    Assert.False(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                await using (var tx=await operatorSession.BeginTransactionAsync())
+                                                    Assert.False(await evidence.VerifyAndConsumeAsync(operatorSession,tx,preflightContext,default));
                                                 Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
                                                 using var action=await receiver.PostAsJsonAsync("api/v1/actions/echo",new { });
                                                 Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
