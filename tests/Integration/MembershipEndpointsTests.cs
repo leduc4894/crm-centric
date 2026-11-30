@@ -130,6 +130,65 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         Assert.Equal(1L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{owner}'"));
     }
 
+    [Fact]
+    public async Task Membership_witness_waits_for_flush_after_async_commit()
+    {
+        await using var external = new PostgresFixture(durableCommits:true);
+        await external.InitializeAsync();
+        await using var writer = new NpgsqlConnection(external.AdminConnectionString);
+        await using var observer = new NpgsqlConnection(external.AdminConnectionString);
+        await using var verifier = new NpgsqlConnection(external.ApplicationConnectionString);
+        await Task.WhenAll(writer.OpenAsync(),observer.OpenAsync(),verifier.OpenAsync());
+        await PostgresFixture.ExecuteAsync(writer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/membership-baseline-witness.sql")));
+        var role = PostgresFixture.Quote(external.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(writer,$"GRANT USAGE ON SCHEMA membership_witness TO {role}; GRANT EXECUTE ON FUNCTION membership_witness.matches(uuid,uuid,bytea) TO {role}");
+        async Task<object?> Read(NpgsqlConnection connection,string sql)
+        {
+            await using var command = new NpgsqlCommand(sql,connection);
+            return await command.ExecuteScalarAsync();
+        }
+        var stream = (Guid)(await Read(observer,"SELECT id FROM membership_witness.identity"))!;
+        var args = $"'{stream}','{tenant}',decode(repeat('03',32),'hex')";
+        var match = $"SELECT membership_witness.matches({args})";
+        var walWriter = (int)(await Read(observer,"SELECT pid FROM pg_stat_activity WHERE backend_type='walwriter'"))!;
+        await PostgresFixture.ExecuteAsync(writer,"CHECKPOINT");
+        await PostgresFixture.ExecuteAsync(writer,"CREATE TABLE public.fixture_wal_flush (marker integer)");
+        // Suspend only the WAL writer in this disposable, otherwise idle witness.
+        Assert.Equal(0,(await external.Container.ExecAsync(["sh","-c","kill -STOP \"$1\"","wal-test",walWriter.ToString()])).ExitCode);
+        try
+        {
+            await using (var transaction = await writer.BeginTransactionAsync())
+            {
+                await PostgresFixture.ExecuteAsync(writer,$"SELECT membership_witness.enroll({args})");
+                Assert.Equal(false,await Read(verifier,match));
+                await PostgresFixture.ExecuteAsync(writer,"SET CONSTRAINTS ALL IMMEDIATE");
+                await PostgresFixture.ExecuteAsync(writer,"SET LOCAL synchronous_commit=off");
+                await transaction.CommitAsync();
+            }
+            var observed = (string)(await Read(observer,$"SELECT pg_current_wal_insert_lsn()::text FROM membership_witness.baselines WHERE tenant='{tenant}'"))!;
+            var durable = $"SELECT pg_current_wal_flush_lsn() >= '{observed}'::pg_lsn";
+            Assert.Equal(false,await Read(observer,durable));
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(false,await Read(verifier,match));
+            Assert.True(elapsed.Elapsed >= TimeSpan.FromSeconds(2));
+            Assert.Equal(false,await Read(observer,durable));
+
+            var verifying = Read(verifier,match);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await using var activity = new NpgsqlCommand($"SELECT wait_event='PgSleep' FROM pg_stat_activity WHERE pid={verifier.ProcessID}",observer);
+            while (!Equals(true,await activity.ExecuteScalarAsync(deadline.Token)))
+                await Task.Delay(10,deadline.Token);
+            // A synchronous commit from another backend flushes past the verifier's sampled LSN.
+            await PostgresFixture.ExecuteAsync(writer,"INSERT INTO public.fixture_wal_flush VALUES (1)");
+            Assert.Equal(true,await Read(observer,durable));
+            Assert.Equal(true,await verifying);
+        }
+        finally
+        {
+            Assert.Equal(0,(await external.Container.ExecAsync(["sh","-c","kill -CONT \"$1\"","wal-test",walWriter.ToString()])).ExitCode);
+        }
+    }
+
     [Theory]
     [InlineData("fsync")]
     [InlineData("full_page_writes")]
