@@ -100,6 +100,15 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REVOKE_FAILED");
     }
 
+    internal async Task RevokeFixtureClientTokenAsync(string id,string secret,string token,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/revoke");
+        request.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(id+":"+secret)));
+        request.Content=new FormUrlEncodedContent(new Dictionary<string,string> { ["token"]=token,["token_type_hint"]="access_token" });
+        using var response=await client!.SendAsync(request,ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REVOKE_FAILED");
+    }
+
     internal async Task<HttpStatusCode> TryClientTokenAsync(string id,string secret,CancellationToken ct)
     {
         using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token") { Content=new FormUrlEncodedContent(new Dictionary<string,string> {

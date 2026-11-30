@@ -45,6 +45,19 @@ public sealed class IndependentReceiverGateTests
             Assert.NotNull(verified); Assert.Equal(result.ClientId,verified.ClientId);
             Assert.Equal(new[] { "demo.actions.invoke" },verified.Scopes.ToArray());
             Assert.InRange((verified.ExpiresAt-DateTimeOffset.UtcNow).TotalSeconds,1,300);
+            Assert.Null(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(token,KeycloakGateFixture.Issuer,"https://different.example",
+                [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]));
+            var credentials=Convert.ToBase64String(Encoding.UTF8.GetBytes(KeycloakGateFixture.GateClientId+":"+issuer.GateSecret));
+            var body=Encoding.UTF8.GetBytes("token="+Uri.EscapeDataString(token));
+            try
+            {
+                using var active=await issuer.IntrospectAsync(body,"Basic "+credentials,default);
+                Assert.True(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(await active.Content.ReadAsByteArrayAsync(),verified));
+                await issuer.RevokeFixtureClientTokenAsync(result.ClientId,encoded,token,default);
+                using var revoked=await issuer.IntrospectAsync(body,"Basic "+credentials,default);
+                Assert.False(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(await revoked.Content.ReadAsByteArrayAsync(),verified));
+            }
+            finally { CryptographicOperations.ZeroMemory(body); }
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
     }
