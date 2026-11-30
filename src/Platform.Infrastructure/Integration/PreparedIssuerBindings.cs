@@ -72,8 +72,10 @@ internal static class PreparedIssuerBindings
         {
             var issuer=client.Origin+"/realms/"+client.Realm;
             var name=KeycloakClientProvision.ClientIdFor(installation,generation,client.Audience);
+            var scopes=InstallationIssuerAudiences.ApprovedScopes(proof,client.Audience);
+            if (scopes is null || !scopes.SequenceEqual(client.Scopes,StringComparer.Ordinal)) return false;
             if (!trust.Snapshot.Bindings.Any(b=>b.Active && b.TenantId==tenant && b.InstallationId==installation && b.GenerationId==generation
-                && b.Issuer==issuer && b.ClientId==name && b.Audience==client.Audience && client.Scopes.ToHashSet(StringComparer.Ordinal).SetEquals(b.Scopes))) return false;
+                && b.Issuer==issuer && b.ClientId==name && b.Audience==client.Audience && scopes.SequenceEqual(b.Scopes.Order(StringComparer.Ordinal),StringComparer.Ordinal))) return false;
             if (!await InstallationIssuerBinding.RegisterLockedAsync(connection,tx,tenant,installation,generation,issuer,name,client.Audience,
                 client.Origin,client.Realm,client.Operation,correlation,trust,ct)) return false;
         }
@@ -84,6 +86,18 @@ internal static class PreparedIssuerBindings
         {
             foreach (var value in new object[] { tenant,installation,generation,operations,trust.Revision,ordered[0].Operation }) check.Parameters.Add(new NpgsqlParameter { Value=value });
             if (await check.ExecuteScalarAsync(ct) is not true) return false;
+        }
+        // Approval is already share-locked. Sample the database clock after all
+        // binding writes and waits, as the final statement before COMMIT.
+        await using (var fresh=new NpgsqlCommand("""
+            SELECT approved_at<=clock_timestamp() AND approved_at>clock_timestamp()-interval '24 hours'
+            FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2 AND approval_revision=$3
+            """,connection,tx))
+        {
+            fresh.Parameters.Add(new NpgsqlParameter { Value=tenant });
+            fresh.Parameters.Add(new NpgsqlParameter { Value=installation });
+            fresh.Parameters.Add(new NpgsqlParameter { Value=revision });
+            if (await fresh.ExecuteScalarAsync(ct) is not true) return false;
         }
         try { await tx.CommitAsync(ct); }
         catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }

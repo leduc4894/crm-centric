@@ -70,20 +70,9 @@ internal static class InstallationIssuerIntentStore
         var audience=actionAudience ?? baseAudience;
         if (!proof.Proof.AllowedOrigins.Contains(audience,StringComparer.Ordinal) ||
             (audience!=baseAudience && !proof.ApprovedOrigins.Contains(audience,StringComparer.Ordinal))) return null;
-        var granted=proof.GrantedScopes.ToHashSet(StringComparer.Ordinal);
-        var scopes=new HashSet<string>(StringComparer.Ordinal); var matchingAction=false;
-        if (proof.Proof.Manifest.Document.TryGetProperty("actions",out var actions))
-            foreach (var action in actions.EnumerateArray())
-            {
-                var endpoint=new Uri(action.GetProperty("endpoint").GetString()!,UriKind.Absolute);
-                if (InstallationManifestProjection.Origin(endpoint)!=audience) continue;
-                var required=action.GetProperty("requiredScopes").EnumerateArray().Select(scope => scope.GetString()!).ToArray();
-                if (required.Any(scope => !granted.Contains(scope))) continue;
-                matchingAction=true;
-                foreach (var scope in required) scopes.Add(scope);
-            }
-        if (actionAudience is not null && !matchingAction) return null;
-        var ordered=scopes.Order(StringComparer.Ordinal).ToArray();
+        var ordered=InstallationIssuerAudiences.ApprovedScopes(proof,audience);
+        if (ordered is null && actionAudience is not null) return null;
+        ordered ??= [];
         using var fingerprintStream=new MemoryStream();
         using (var writer=new BinaryWriter(fingerprintStream,Encoding.UTF8,leaveOpen:true))
         {

@@ -140,7 +140,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(CredentialProvisionResult.Stored,credential.Result);
         await using var issuer = new KeycloakGateFixture();
         await issuer.StartAsync("https://receiver.example",default);
-        var module = await issuer.CreateModuleAuthorityAsync("modules","demo.actions.invoke",default);
+        var module = await issuer.CreateModuleAuthorityAsync("modules","demo.actions.invoke",default,additionalScope:noActions || cancelDuring is not null ? null : "demo.panel.read");
         using var keycloak = KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint, new KeycloakModuleIdentityScope("modules","fixture",module.ScopeId));
         await using var tls = await IssuerAuthorityTlsFixture.StartAsync();
         tls.PrimeCurrentCrl();
@@ -631,10 +631,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var generation=Assert.IsType<Guid>(await Exec(owner,"SELECT DISTINCT generation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
         var audiences=Assert.IsType<string[]>(await Exec(owner,"SELECT array_agg(audience ORDER BY audience) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
         var receiver=Guid.NewGuid();
-        byte[] ReceiverSnapshot(IEnumerable<string> destinations) => JsonSerializer.SerializeToUtf8Bytes(new {
+        byte[] ReceiverSnapshot(IEnumerable<string> destinations,bool excessScope=false) => JsonSerializer.SerializeToUtf8Bytes(new {
             receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status="active" } },
             bindings=destinations.Select(audience=>new { issuer="https://issuer.example/realms/modules",clientId=KeycloakClientProvision.ClientIdFor(installation,generation,audience),
-                audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { "demo.actions.invoke" },status="active" })
+                audience,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=audience!="https://actions.example.net" ? new[] { "demo.actions.invoke" } : excessScope ? new[] { "demo.panel.read","demo.actions.invoke" } : new[] { "demo.panel.read" },status="active" })
         });
         async Task<int> Bind(Guid requestedTenant) => (await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,
             arguments:["--bind-prepared-issuer-clients",requestedTenant.ToString(),installation.ToString(),generation.ToString(),work.ToString(),token.ToString()])).ExitCode;
@@ -642,7 +642,32 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.NotEqual(0,await Bind(tenant));
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
-        Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,ReceiverSnapshot(audiences),1,Guid.NewGuid(),default));
+        const string secondary="https://actions.example.net";
+        const string setScopes="UPDATE platform.installation_issuer_provision_intents SET scopes=$3 WHERE tenant_id=$1 AND installation_id=$2 AND audience=$4 RETURNING scopes";
+        Assert.Equal(new[] { "demo.panel.read" },Assert.IsType<string[]>(await Exec(owner,"SELECT scopes FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND audience=$3",tenant,installation,secondary)));
+        await Exec(owner,setScopes,tenant,installation,new[] { "demo.panel.read","demo.actions.invoke" },secondary);
+        Assert.Equal(2L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,ReceiverSnapshot(audiences,excessScope:true),1,Guid.NewGuid(),default));
+        Assert.NotEqual(0,await Bind(tenant));
+        await Exec(owner,setScopes,tenant,installation,new[] { "demo.panel.read" },secondary);
+        Assert.Equal(3L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,ReceiverSnapshot(audiences),2,Guid.NewGuid(),default));
+
+        await using (var blocker=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await blocker.OpenAsync();
+            await using var held=await blocker.BeginTransactionAsync();
+            await Exec(blocker,"SELECT revision FROM platform.integration_receiver_trust_head WHERE singleton FOR UPDATE");
+            await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp()-interval '24 hours'+interval '8 seconds' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+            var pending=Bind(tenant);
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            while (await Exec(admin,"SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",blocker.ProcessID) is not true)
+                await Task.Delay(25,deadline.Token);
+            await Exec(owner,"SELECT pg_sleep(greatest(0,extract(epoch FROM approved_at+interval '24 hours'-clock_timestamp())+0.1)) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+            await held.CommitAsync();
+            Assert.NotEqual(0,await pending);
+        }
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
+        await Exec(owner,"UPDATE platform.installation_approvals SET approved_at=clock_timestamp() WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
         Assert.NotEqual(0,await Bind(other));
         Assert.Equal(0,await Bind(tenant));
         Assert.Equal(0,await Bind(tenant));
@@ -3633,6 +3658,7 @@ print(r.stdout.strip())
         if (scenario is "multi-origin-preparation" or "bound-module-preparation")
         {
             var manifest=JsonNode.Parse(body)!; var extra=manifest["actions"]![0]!.DeepClone();
+            if (scenario=="bound-module-preparation" && cancelDuring is null) extra["requiredScopes"]=new JsonArray("demo.panel.read");
             extra["id"]="demo.echo2.v1"; extra["endpoint"]=secondOrigin+"/api/v1/actions/echo"; manifest["actions"]!.AsArray().Add(extra);
             body=Encoding.UTF8.GetBytes(manifest.ToJsonString());
         }
@@ -3684,7 +3710,7 @@ print(r.stdout.strip())
                 if (scenario!="valid") { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(timeout.Token); }
                 await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
                 await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
-                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,scenario is "activation-preflight" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" ? new[] { "demo.actions.invoke" } : Array.Empty<string>(),scenario is "multi-origin-preparation" or "bound-module-preparation" ? new[] { secondOrigin } : Array.Empty<string>(),Guid.NewGuid()));
+                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,scenario=="bound-module-preparation" && cancelDuring is null ? new[] { "demo.actions.invoke","demo.panel.read" } : scenario is "activation-preflight" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" ? new[] { "demo.actions.invoke" } : Array.Empty<string>(),scenario is "multi-origin-preparation" or "bound-module-preparation" ? new[] { secondOrigin } : Array.Empty<string>(),Guid.NewGuid()));
                 if (scenario=="trust-revoked")
                 {
                     var revoked=Encoding.UTF8.GetBytes(JsonSerializer.Serialize(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));

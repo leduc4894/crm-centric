@@ -89,7 +89,7 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         PublicKey.ImportParameters(new RSAParameters { Modulus=Base64UrlEncoder.DecodeBytes(key.GetProperty("n").GetString()!),Exponent=Base64UrlEncoder.DecodeBytes(key.GetProperty("e").GetString()!) });
     }
 
-    internal async Task<(string Token,Guid ScopeId)> CreateModuleAuthorityAsync(string realm,string actionScope,CancellationToken ct)
+    internal async Task<(string Token,Guid ScopeId)> CreateModuleAuthorityAsync(string realm,string actionScope,CancellationToken ct,string? additionalScope=null)
     {
         var admin=client!;
         using var createdRealm=await admin.PostAsJsonAsync("admin/realms",new { realm,enabled=true,sslRequired="none",
@@ -112,9 +112,12 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         Guid Scope(string name) => scopes.RootElement.EnumerateArray().Single(item=>item.GetProperty("name").GetString()==name).GetProperty("id").GetGuid();
         using var bind=await admin.PutAsync($"{path}/clients/{uuid}/default-client-scopes/{Scope("kc-admin-api"):D}",null,ct);
         bind.EnsureSuccessStatusCode();
-        using var businessScope=await admin.PostAsJsonAsync(path+"/client-scopes",new { name=actionScope,protocol="openid-connect",
-            attributes=new Dictionary<string,string>{["include.in.token.scope"]="true"} },ct);
-        businessScope.EnsureSuccessStatusCode();
+        foreach (var scope in additionalScope is null ? new[] { actionScope } : new[] { actionScope,additionalScope })
+        {
+            using var businessScope=await admin.PostAsJsonAsync(path+"/client-scopes",new { name=scope,protocol="openid-connect",
+                attributes=new Dictionary<string,string>{["include.in.token.scope"]="true"} },ct);
+            businessScope.EnsureSuccessStatusCode();
+        }
         using var login=new HttpClient { BaseAddress=Endpoint };
         using var issued=await login.PostAsync($"realms/{realm}/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
             ["grant_type"]="client_credentials",["client_id"]=id,["client_secret"]=secret }),ct);
