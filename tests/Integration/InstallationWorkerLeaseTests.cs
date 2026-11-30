@@ -3057,6 +3057,14 @@ print(r.stdout.strip())
                             using var issuerClient=KeycloakClientProvision.CreateLoopbackFixture(actualIssuer.Endpoint);
                             if (scenario=="worker-preparation")
                             {
+                                foreach (var (requestedTenant, requestedInstallation) in new[] { (other, installation), (tenant, Guid.NewGuid()) })
+                                {
+                                    var rejected = await InstallationActivationPreparation.RunAuthorizedAsync(restricted, issuerRole,
+                                        db.ApplicationRole, requestedTenant, requestedInstallation, work, activationToken, "issuer", "subject",
+                                        "https://issuer.example", "fixture", KeycloakGateFixture.GateClientId, Guid.NewGuid(),
+                                        provider, issuerClient, actualIssuer.AdminToken, default);
+                                    Assert.Equal(IssuerProvisionResult.GuardRejected, rejected.Result);
+                                }
                                 await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp(),issuer_attempt=12 WHERE tenant_id=$1 AND id=$2",tenant,work);
                                 await using var source=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
                                 var page=await InstallationIssuerScan.ReadPageAsync(restricted,issuerRole,db.ApplicationRole,null,100,default);
@@ -3086,7 +3094,7 @@ print(r.stdout.strip())
                                         KeycloakGateFixture.GateClientId,provider,slowIssuer,actualIssuer.AdminToken,() => true,default,TimeSpan.FromMilliseconds(200));
                                     var captured = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
                                     await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
-                                    await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+                                    Assert.Equal("inactive", await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject' RETURNING status", tenant));
                                     var lost=await Assert.ThrowsAsync<BootstrapProcessingException>(() => running);
                                     Assert.Equal("INSTALL_LEASE_LOST",lost.Reason);
                                     // Deliver the exact POST only after PostgreSQL invalidates the lease
@@ -3108,7 +3116,7 @@ print(r.stdout.strip())
                                     Assert.Equal(true,await Exec(owner,"SELECT issuer_prepared_revision IS NULL FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
                                 }
                                 // Reauthorize the fixture actor for the existing fresh-lease recovery case.
-                                await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+                                Assert.Equal("active", await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject' RETURNING status", tenant));
                                 var freshnessChecks=0;
                                 var stale=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
                                     KeycloakGateFixture.GateClientId,provider,issuerClient,actualIssuer.AdminToken,() => ++freshnessChecks==1,default));
