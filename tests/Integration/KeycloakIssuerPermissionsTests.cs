@@ -104,6 +104,19 @@ public sealed class KeycloakIssuerPermissionsTests
         var duplicate=await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(uuid!),correlation,default));
         Assert.Equal("INSTALL_ISSUER_PERMISSION_UNKNOWN",duplicate.Reason);
         Assert.Equal(correlation,duplicate.CorrelationId);
+        var deterministicPolicy=$"crm-issuer-{Guid.Parse(accountId!):N}-{Guid.Parse(uuid!):N}";
+        var deterministicPermission=$"crm-issuer-grant-{Guid.Parse(accountId!):N}-{Guid.Parse(uuid!):N}";
+        using var policyLookup=JsonDocument.Parse(await admin.GetByteArrayAsync(prefix+"/policy/search?name="+deterministicPolicy));
+        var policyId=policyLookup.RootElement.GetProperty("id").GetString();
+        using var exactPolicy=JsonDocument.Parse(await admin.GetByteArrayAsync(prefix+"/policy/user/"+policyId));
+        Assert.Equal(accountId,Assert.Single(exactPolicy.RootElement.GetProperty("users").EnumerateArray()).GetString());
+        using var permissionLookup=JsonDocument.Parse(await admin.GetByteArrayAsync(prefix+"/permission/scope/search?name="+deterministicPermission));
+        var permissionId=permissionLookup.RootElement.GetProperty("id").GetString();
+        using var exactPermission=JsonDocument.Parse(await admin.GetByteArrayAsync(prefix+"/permission/scope/"+permissionId));
+        Assert.Equal("Clients",exactPermission.RootElement.GetProperty("resourceType").GetString());
+        using var linkedResources = JsonDocument.Parse(await admin.GetByteArrayAsync(
+            $"{prefix}/policy/{permissionId}/resources"));
+        Assert.Equal(uuid, Assert.Single(linkedResources.RootElement.EnumerateArray()).GetProperty("name").GetString());
         using var grantedOwn=await limited.GetAsync($"admin/realms/fixture/clients/{uuid}/client-secret");
         Assert.Equal(HttpStatusCode.OK,grantedOwn.StatusCode);
         using var deniedOther=await limited.GetAsync($"admin/realms/fixture/clients/{other}/client-secret");
