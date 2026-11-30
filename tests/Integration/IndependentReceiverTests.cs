@@ -193,22 +193,45 @@ public sealed class IndependentReceiverTests
         var names=new SubjectAlternativeNameBuilder(); names.AddIpAddress(IPAddress.Loopback); request.CertificateExtensions.Add(names.Build());
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
         using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
+        var installation=Guid.NewGuid(); const string module="com.example.demo"; var hash=new string('b',64);
+        using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+        try
+        {
+            await WithHttpsReceiverAsync(dll,directory,new Uri($"https://127.0.0.1:{port}/"),certificate,installation,hash,keyPath,key,async client =>
+            {
+                var nonce=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+','-').Replace('/','_');
+                var challenge=Guid.NewGuid(); var issued=DateTimeOffset.UtcNow.ToUnixTimeSeconds(); var expires=issued+60;
+                using var response=await client.PostAsJsonAsync(".well-known/crm-installation-challenge",new {
+                    challengeId=challenge.ToString("D"),installationId=installation.ToString("D"),manifestHash=hash,
+                    source=$"/modules/{module}/installations/{installation:D}",nonce,expiresAt=expires
+                });
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                var bytes=await response.Content.ReadAsByteArrayAsync();
+                Assert.True(InstallationChallengeVerifier.Verify(bytes,key,new(module,challenge,installation,hash,nonce,issued,expires),DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+                using var action=await client.PostAsJsonAsync("api/v1/actions/echo",new { });
+                Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(key); Directory.Delete(directory,true); }
+    }
+
+    internal static async Task WithHttpsReceiverAsync(string dll,string directory,Uri origin,X509Certificate2 certificate,Guid installation,
+        string hash,string keyPath,ReadOnlyMemory<byte> key,Func<HttpClient,Task> verify)
+    {
         var password=Guid.NewGuid().ToString("N"); var certificatePath=Path.Combine(directory,"receiver.pfx");
         await File.WriteAllBytesAsync(certificatePath,certificate.Export(X509ContentType.Pfx,password));
         File.SetUnixFileMode(certificatePath,UnixFileMode.UserRead|UnixFileMode.UserWrite);
-        var installation=Guid.NewGuid(); const string module="com.example.demo"; var hash=new string('b',64);
-        using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
-        var start=new ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
-        start.ArgumentList.Add(dll); start.Environment["ASPNETCORE_URLS"]=$"https://127.0.0.1:{port}"; start.Environment["ASPNETCORE_ENVIRONMENT"]="Production";
+        var start=new ProcessStartInfo("dotnet") { WorkingDirectory=directory,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
+        start.ArgumentList.Add(dll); start.Environment["ASPNETCORE_URLS"]=origin.GetLeftPart(UriPartial.Authority); start.Environment["ASPNETCORE_ENVIRONMENT"]="Production";
         start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Path"]=certificatePath; start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Password"]=password;
-        start.Environment["DemoModule__ModuleId"]=module; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
+        start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
         start.Environment["DemoModule__ManifestHash"]=hash; start.Environment["DemoModule__ChallengeKeyFile"]=keyPath;
         using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
         try
         {
-            using var handler=new HttpClientHandler { ServerCertificateCustomValidationCallback=(_,peer,_,errors) => peer is not null &&
+            using var handler=new HttpClientHandler { UseProxy=false,ServerCertificateCustomValidationCallback=(_,peer,_,errors) => peer is not null &&
                 (errors & SslPolicyErrors.RemoteCertificateNameMismatch)==0 && peer.GetCertHashString(HashAlgorithmName.SHA256)==certificate.GetCertHashString(HashAlgorithmName.SHA256) };
-            using var client=new HttpClient(handler) { BaseAddress=new Uri($"https://127.0.0.1:{port}/"),Timeout=TimeSpan.FromSeconds(3) };
+            using var client=new HttpClient(handler) { BaseAddress=origin,Timeout=TimeSpan.FromSeconds(3) };
             var ready=false;
             for (var i=0;i<100 && !process.HasExited;i++)
             {
@@ -217,25 +240,14 @@ public sealed class IndependentReceiverTests
                 await Task.Delay(100);
             }
             Assert.True(ready,"Independent HTTPS receiver did not start; process output withheld.");
-            var nonce=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+','-').Replace('/','_');
-            var challenge=Guid.NewGuid(); var issued=DateTimeOffset.UtcNow.ToUnixTimeSeconds(); var expires=issued+60;
-            using var response=await client.PostAsJsonAsync(".well-known/crm-installation-challenge",new {
-                challengeId=challenge.ToString("D"),installationId=installation.ToString("D"),manifestHash=hash,
-                source=$"/modules/{module}/installations/{installation:D}",nonce,expiresAt=expires
-            });
-            Assert.Equal(HttpStatusCode.OK,response.StatusCode);
-            var bytes=await response.Content.ReadAsByteArrayAsync();
-            Assert.True(InstallationChallengeVerifier.Verify(bytes,key,new(module,challenge,installation,hash,nonce,issued,expires),DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-            using var action=await client.PostAsJsonAsync("api/v1/actions/echo",new { });
-            Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
+            await verify(client);
         }
         finally
         {
             if (!process.HasExited) process.Kill(entireProcessTree:true);
-            await process.WaitForExitAsync(); var capture=await output+await error;
-            var leaked=capture.Contains(password,StringComparison.Ordinal) || capture.Contains(Convert.ToBase64String(key),StringComparison.Ordinal);
-            CryptographicOperations.ZeroMemory(key); Directory.Delete(directory,true);
-            Assert.False(leaked,"Secret material detected; capture withheld.");
+            await process.WaitForExitAsync();
+            var capture=await output+await error;
+            Assert.False(capture.Contains(password,StringComparison.Ordinal) || capture.Contains(Convert.ToBase64String(key.Span),StringComparison.Ordinal),"Secret material detected; capture withheld.");
         }
     }
 

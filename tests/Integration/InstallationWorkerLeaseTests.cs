@@ -3537,6 +3537,7 @@ print(r.stdout.strip())
     [InlineData("write-missing")]
     [InlineData("ssh-delivery-remount")]
     [InlineData("ssh-delivery")]
+    [InlineData("ssh-receiver-preflight")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
     [InlineData("retire")]
@@ -3574,7 +3575,8 @@ print(r.stdout.strip())
         var pairedReplay=scenario=="paired-vault-runtime";
         if (pairedReplay) scenario="activation-preflight";
         var remountDuringReceipt=scenario=="ssh-delivery-remount";
-        var sshDelivery=remountDuringReceipt || scenario=="ssh-delivery";
+        var receiverPreflight=scenario=="ssh-receiver-preflight";
+        var sshDelivery=remountDuringReceipt || receiverPreflight || scenario=="ssh-delivery";
         if (sshDelivery) scenario="write-recover";
         var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" or "generation-vault-pin" or "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin" ? scenario : null;
         if (cancelDuring=="legacy-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130900000_PinPreparationVault");
@@ -4009,6 +4011,48 @@ print(r.stdout.strip())
                                         async Task<bool> Deliver(Guid t, InstallationSshRecipient target) =>
                                             (await InstallationCredentialDelivery.DeliverAsync(owner,t,installation,work,activationToken,"issuer","subject",
                                                 provider,target,Guid.NewGuid(),default)).Confirmed;
+                                        if (receiverPreflight)
+                                        {
+                                            Assert.True(await Deliver(tenant,recipient));
+                                            var delivered=Path.Combine(sshDirectory,"challenge.key");
+                                            Assert.True(File.Exists(delivered));
+                                            Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                            // The module owns the signed HTTPS origin after manifest download.
+                                            // No fixture handler can answer the production preflight requests.
+                                            await server.StopAsync();
+                                            var dll=Path.Combine(root.FullName,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+                                            var hash=Convert.ToHexStringLower(SHA256.HashData(body));
+                                            await IndependentReceiverTests.WithHttpsReceiverAsync(dll,sshDirectory,new Uri(origin),certificate,
+                                                installation,hash,delivered,recovered.Bytes,async receiver =>
+                                            {
+                                                await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
+                                                var connection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
+                                                    Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0"
+                                                };
+                                                await using var connector=new InstallationActivationCapabilityClient(connection.ConnectionString,Dns.GetHostAddressesAsync);
+                                                using var http=new InstallationActivationHttpClient(certificate);
+                                                using var evidence=await InstallationActivationPreflight.RunAsync(admin,tenant,installation,work,activationToken,
+                                                    "issuer","subject",provider,connector,http,default);
+                                                var preflightContext=new InstallationActivationContext(tenant,installation,work,activationToken,"issuer","subject",generation);
+                                                await using (var tx=await admin.BeginTransactionAsync())
+                                                {
+                                                    Assert.False(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext with { Tenant=other },default));
+                                                    Assert.True(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                    await tx.RollbackAsync();
+                                                }
+                                                await using (var tx=await admin.BeginTransactionAsync())
+                                                {
+                                                    Assert.True(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                    await tx.CommitAsync();
+                                                }
+                                                await using (var tx=await admin.BeginTransactionAsync())
+                                                    Assert.False(await evidence.VerifyAndConsumeAsync(admin,tx,preflightContext,default));
+                                                Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                                                using var action=await receiver.PostAsJsonAsync("api/v1/actions/echo",new { });
+                                                Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
+                                            });
+                                            return;
+                                        }
                                         var hold=Path.Combine(sshDirectory,"hold");
                                         var pending=Path.Combine(sshDirectory,"pending");
                                         async Task WaitForReceiptAsync()
