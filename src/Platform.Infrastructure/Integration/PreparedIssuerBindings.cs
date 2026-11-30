@@ -8,7 +8,7 @@ internal static class PreparedIssuerBindings
     private sealed record Client(Guid Operation,string Origin,string Realm,string Audience,string[] Scopes);
 
     internal static async Task<bool> RegisterAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid generation,
-        Guid work,long token,Guid correlation,CancellationToken ct)
+        Guid work,long token,Guid correlation,CancellationToken ct,PrimaryIssuerObservationGrant? observation=null)
     {
         await using var tx=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
         await using (var context=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",connection,tx))
@@ -87,6 +87,7 @@ internal static class PreparedIssuerBindings
             foreach (var value in new object[] { tenant,installation,generation,operations,trust.Revision,ordered[0].Operation }) check.Parameters.Add(new NpgsqlParameter { Value=value });
             if (await check.ExecuteScalarAsync(ct) is not true) return false;
         }
+        if (observation is not null && !await observation.SaveAsync(connection,tx,tenant,installation,work,token,generation,ordered[0].Audience,ct)) return false;
         // Approval is already share-locked. Sample the database clock after all
         // binding writes and waits, as the final statement before COMMIT.
         await using (var fresh=new NpgsqlCommand("""

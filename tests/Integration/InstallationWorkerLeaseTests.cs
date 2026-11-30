@@ -696,6 +696,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(0,await Bind(tenant));
         Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.issuer_bound'",tenant,installation));
         Assert.Equal(audiences.Single(a=>a!="https://actions.example.net"),await Exec(owner,"SELECT audience FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2 AND primary_binding",tenant,installation));
+        await CheckPrimaryIssuerObservation(issuer,tls,vault,installation,generation,token);
         var migration=new Platform.Infrastructure.Persistence.Migrations.BoundIssuerPreparation();
         var downgrade=Assert.Single(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
         await using (var rollback=new NpgsqlConnection(db.MigrationConnectionString))
@@ -711,6 +712,82 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             Exec(authority,"SELECT platform.advance_installation_issuer_provision_intent($1,$2,$3,$4,'issuer','subject',$5,'x','client_creating','client_disabled')",tenant,installation,work,token,Guid.NewGuid()))).SqlState);
         await CheckCancellation();
         Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+    }
+
+    private async Task CheckPrimaryIssuerObservation(KeycloakGateFixture issuer,IssuerAuthorityTlsFixture tls,VaultKv2SecretStore vault,
+        Guid installation,Guid generation,long lease)
+    {
+        var role="issuer_observe_"+Guid.NewGuid().ToString("N");
+        await using var reader=await CreateAuthorityLoginAsync(role);
+        await DatabaseRoleGrants.ApplyIssuerObservationAsync(owner,role,db.ApplicationRole,default);
+        await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length=0; ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length_on_error=0");
+        await reader.CloseAsync(); await reader.OpenAsync();
+        var peer=tls.Client.GetCertHash(HashAlgorithmName.SHA256);
+        Assert.Null(await PrimaryIssuerObservationGrant.EnrollAsync(owner,other,installation,generation,work,lease,role,db.ApplicationRole,peer,default));
+        using var grant=await PrimaryIssuerObservationGrant.EnrollAsync(owner,tenant,installation,generation,work,lease,role,db.ApplicationRole,peer,default);
+        Assert.NotNull(grant);
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>Exec(reader,"SELECT * FROM platform.primary_issuer_observation_grants"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        string clientId; Guid operation; string fingerprint;
+        await using (var row=new NpgsqlCommand("""
+            SELECT b.client_id,b.client_uuid,x.binding_fingerprint FROM platform.installation_issuer_bindings b
+            JOIN platform.installation_issuer_provision_intents x ON (x.tenant_id,x.operation_id)=(b.tenant_id,b.client_uuid)
+            WHERE b.tenant_id=$1 AND b.installation_id=$2 AND b.generation_id=$3 AND b.primary_binding
+            """,owner))
+        {
+            foreach (var value in new[]{tenant,installation,generation}) row.Parameters.Add(new NpgsqlParameter { Value=value });
+            await using var values=await row.ExecuteReaderAsync(); Assert.True(await values.ReadAsync());
+            clientId=values.GetString(0); operation=values.GetGuid(1); fingerprint=values.GetString(2);
+        }
+        using var providerAdmin=new HttpClient {BaseAddress=issuer.Endpoint};
+        providerAdmin.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",issuer.AdminToken);
+        const string gate="module-gate";
+        var gateSecret=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var gateClient=await providerAdmin.PostAsJsonAsync("admin/realms/modules/clients",new {clientId=gate,secret=Encoding.ASCII.GetString(gateSecret),
+                enabled=true,publicClient=false,serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false,fullScopeAllowed=false});
+            Assert.Equal(HttpStatusCode.Created,gateClient.StatusCode);
+            using var enabled=await providerAdmin.PutAsJsonAsync("admin/realms/modules/clients/"+operation.ToString("D"),new {enabled=true});
+            Assert.Equal(HttpStatusCode.NoContent,enabled.StatusCode);
+            using var stored=await vault.ReadExactAsync(new(operation,generation,"issuer-client",fingerprint),1,default);
+            using var oidc=new HttpClient {BaseAddress=issuer.Endpoint};
+            using var issued=await oidc.PostAsync("realms/modules/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
+                ["client_id"]=clientId,["client_secret"]=Base64Url.EncodeToString(stored.Bytes.Span),["grant_type"]="client_credentials"}));
+            Assert.Equal(HttpStatusCode.OK,issued.StatusCode);
+            using var document=JsonDocument.Parse(await issued.Content.ReadAsByteArrayAsync());
+            var raw=document.RootElement.GetProperty("access_token").GetString()!;
+            var replies=0; var revoke=false;
+            await KeycloakObservationHttps.RunEnrolledAsync(issuer.Endpoint,"modules",async (bridge,networks,root)=>
+            {
+                using var provider=EnrolledIssuerObservation.ForFixture("https://issuer.example","modules",gate,gateSecret,networks,bridge,root);
+                using var wrong=EnrolledIssuerObservation.ForFixture("https://issuer.example","fixture",gate,gateSecret,networks,bridge,root);
+                using var wrongGate=EnrolledIssuerObservation.ForFixture("https://issuer.example","modules","other-gate",gateSecret,networks,bridge,root);
+                Task<bool> Observe(EnrolledIssuerObservation authority,X509Certificate2 caller) => tls.ExchangeAsync(caller,tls.ServerFingerprint,async (stream,ct)=>
+                {
+                    await authority.ObserveAsync(grant,reader,stream,[tls.Root],raw,ct);
+                    return true;
+                });
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Other));
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(wrong,tls.Client));
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(wrongGate,tls.Client));
+                Assert.Equal(0,replies);
+                Assert.True(await Observe(provider,tls.Client));
+                Assert.Equal(1,replies);
+                revoke=true;
+                var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
+                Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",refused.Reason);
+                Assert.Equal(grant.Correlation,refused.CorrelationId);
+                Assert.Equal(2,replies);
+                await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
+                Assert.Equal(2,replies);
+            },async ()=>
+            {
+                replies++;
+                if (revoke) Assert.Equal(true,await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND cert_sha256=$2 AND revoked_at IS NULL RETURNING true",tenant,peer));
+            });
+        }
+        finally { CryptographicOperations.ZeroMemory(gateSecret); }
     }
 
     private async Task<NpgsqlConnection> CreateAuthorityLoginAsync(string role)

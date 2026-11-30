@@ -8,7 +8,7 @@ namespace Platform.Api.Integration;
 // pinned transports and introspection credential. It never enables or modifies a client.
 internal static class PreparedIssuerTokenObservation
 {
-    internal static async Task ObserveAsync(Guid installation,Guid generation,string issuer,string audience,string gateClient,
+    internal static async Task<DateTimeOffset> ObserveAsync(Guid installation,Guid generation,string issuer,string audience,string gateClient,
         IReadOnlyCollection<string> approvedScopes,string token,IntegrationJwksClient jwks,IntegrationIntrospectionClient introspection,
         ReadOnlyMemory<byte> gateSecret,Guid correlation,CancellationToken ct)
     {
@@ -31,6 +31,7 @@ internal static class PreparedIssuerTokenObservation
                 using var response=await introspection.IntrospectAsync(token,digest,gateClient,gateSecret,correlation,ct);
                 if (!IntegrationIntrospectionVerifier.Matches(response.Bytes,signed) || !response.IsFresh || !keys.IsFresh ||
                     signed.ExpiresAt<=DateTimeOffset.UtcNow) throw Denied();
+                return signed.ExpiresAt;
             }
             finally { CryptographicOperations.ZeroMemory(digest); }
         }

@@ -58,6 +58,12 @@ public static class DatabaseRoleGrants
     internal static Task ValidatePreparationRetirementAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string appRole,CancellationToken ct) =>
         ValidateInstallationWorkerCoreAsync(connection,transaction,role,appRole,true,true,PreparationRetirementFunctions,ct);
 
+    private static readonly string[] IssuerObservationFunctions=["platform.read_primary_issuer_observation(uuid,bytea,bytea)"];
+    internal static Task ApplyIssuerObservationAsync(NpgsqlConnection connection,string role,string appRole,CancellationToken ct) =>
+        ApplyInstallationRuntimeCoreAsync(connection,role,appRole,null,ct,IssuerObservationFunctions);
+    internal static Task ValidateIssuerObservationAsync(NpgsqlConnection connection,NpgsqlTransaction tx,string role,string appRole,bool self,CancellationToken ct) =>
+        ValidateInstallationWorkerCoreAsync(connection,tx,role,appRole,true,self,IssuerObservationFunctions,ct);
+
     private static readonly string[] ChallengeAuthorityFunctions=[
         "platform.issue_delegated_installation_challenge(uuid,bytea,bytea,uuid,bytea)",
         "platform.inspect_delegated_challenge_response(uuid,bytea,bytea,uuid,bytea)",
@@ -246,7 +252,7 @@ public static class DatabaseRoleGrants
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);
-        var authorityBoundary = ReferenceEquals(functions,ChallengeAuthorityFunctions) || ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions) || ReferenceEquals(functions,PreparationRetirementFunctions);
+        var authorityBoundary = ReferenceEquals(functions,IssuerObservationFunctions) || ReferenceEquals(functions,ChallengeAuthorityFunctions) || ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions) || ReferenceEquals(functions,PreparationRetirementFunctions);
         command.Parameters.AddWithValue("hardened", authorityBoundary ? functions : ReferenceEquals(functions,IssuerExecutorFunctions) ? BoundIssuerWrites : Array.Empty<string>());
         command.Parameters.AddWithValue("worker", workerRole);
         command.Parameters.AddWithValue("app", applicationRole);

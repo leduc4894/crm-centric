@@ -15,7 +15,17 @@ namespace Integration.Fixtures;
 // Presents only the test realm's JWKS and introspection endpoints over pinned HTTPS.
 internal static class KeycloakObservationHttps
 {
-    internal static async Task RunAsync(Uri keycloak,string realm,Func<IntegrationJwksClient,IntegrationIntrospectionClient,Task> test)
+    internal static Task RunAsync(Uri keycloak,string realm,Func<IntegrationJwksClient,IntegrationIntrospectionClient,Task> test)
+        => RunEnrolledAsync(keycloak,realm,async (bridge,network,certificate)=>
+        {
+            var origin=bridge.GetLeftPart(UriPartial.Authority);
+            using var keys=new IntegrationJwksClient(new Uri(bridge,"jwks"),[origin],network,Dns.GetHostAddressesAsync,certificate);
+            using var live=new IntegrationIntrospectionClient(new Uri(bridge,"introspect"),[origin],network,Dns.GetHostAddressesAsync,certificate);
+            await test(keys,live);
+        });
+
+    internal static async Task RunEnrolledAsync(Uri keycloak,string realm,Func<Uri,System.Net.IPNetwork[],X509Certificate2,Task> test,
+        Func<Task>? afterIntrospection=null)
     {
         var ranges=new[]{"10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"}.Select(System.Net.IPNetwork.Parse).ToArray();
         var address=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
@@ -40,16 +50,17 @@ internal static class KeycloakObservationHttps
                 message.Headers.TryAddWithoutValidation("Authorization",context.Request.Headers.Authorization.ToString());
             }
             using var response=await upstream.SendAsync(message,context.RequestAborted);
+            if (method==HttpMethod.Post && afterIntrospection is not null) await afterIntrospection();
             context.Response.StatusCode=(int)response.StatusCode; context.Response.ContentType=response.Content.Headers.ContentType?.ToString();
             await response.Content.CopyToAsync(context.Response.Body,context.RequestAborted);
         }
         server.MapGet("/jwks",context=>Forward(context,"certs",HttpMethod.Get));
         server.MapPost("/introspect",context=>Forward(context,"token/introspect",HttpMethod.Post));
+        server.MapGet("/"+prefix+"certs",context=>Forward(context,"certs",HttpMethod.Get));
+        server.MapPost("/"+prefix+"token/introspect",context=>Forward(context,"token/introspect",HttpMethod.Post));
         await server.StartAsync();
         var origin=new Uri(server.Urls.Single()).GetLeftPart(UriPartial.Authority);
         System.Net.IPNetwork[] network=[System.Net.IPNetwork.Parse(address+"/32")];
-        using var keys=new IntegrationJwksClient(new Uri(origin+"/jwks"),[origin],network,Dns.GetHostAddressesAsync,certificate);
-        using var live=new IntegrationIntrospectionClient(new Uri(origin+"/introspect"),[origin],network,Dns.GetHostAddressesAsync,certificate);
-        await test(keys,live);
+        await test(new Uri(origin+"/"),network,certificate);
     }
 }
