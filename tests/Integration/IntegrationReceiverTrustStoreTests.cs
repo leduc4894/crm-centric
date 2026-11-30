@@ -15,7 +15,7 @@ namespace Integration;
 
 public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
 {
-    private readonly PostgresFixture db=new(durableCommits:true);
+    private readonly PostgresFixture db=new(reloadableDurability:true);
     private NpgsqlConnection owner=null!; private PlatformDbContext context=null!;
     public async Task InitializeAsync()
     {
@@ -29,10 +29,41 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         var receiver=Guid.NewGuid();
         return JsonSerializer.SerializeToUtf8Bytes(new { receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status } },bindings=new[] { new { issuer="https://issuer.example/",clientId="module-client",audience="receiver",receiverId=receiver,tenantId=Guid.NewGuid(),installationId=Guid.NewGuid(),generationId=Guid.NewGuid(),scopes=new[] { "demo.read" },status="active" } } });
     }
+    private static async Task CheckAsyncConfirmationFlush(PostgresFixture external,NpgsqlConnection crm,NpgsqlConnection admin,
+        NpgsqlConnection verifier,Guid stream,Guid operation)
+    {
+        async Task<object?> Scalar(string sql)
+        {
+            await using var command=new NpgsqlCommand(sql,admin);
+            return await command.ExecuteScalarAsync();
+        }
+        // Commit the absence first, so loss of the later asynchronous confirmation really leaves a pending claim.
+        await PostgresFixture.ExecuteAsync(admin,"SET synchronous_commit=on; DELETE FROM trust_witness.confirmations WHERE revision=1");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(crm,verifier,stream,default)).Success);
+        var walWriter=(int)(await Scalar("SELECT pid FROM pg_stat_activity WHERE backend_type='walwriter'"))!;
+        Assert.Equal(0,(await external.Container.ExecAsync(["sh","-c","kill -STOP \"$1\"","trust-wal",walWriter.ToString()])).ExitCode);
+        try
+        {
+            await using (var transaction=await admin.BeginTransactionAsync())
+            {
+                await PostgresFixture.ExecuteAsync(admin,$"INSERT INTO trust_witness.confirmations VALUES(1,'{operation}')");
+                await PostgresFixture.ExecuteAsync(admin,"SET CONSTRAINTS ALL IMMEDIATE; SET LOCAL synchronous_commit=off");
+                Assert.False((await ReceiverTrustWitness.MatchesAsync(crm,verifier,stream,default)).Success);
+                await transaction.CommitAsync();
+            }
+            var lsn=(string)(await Scalar("SELECT pg_current_wal_insert_lsn()::text FROM trust_witness.confirmations WHERE revision=1"))!;
+            var durable=$"SELECT pg_current_wal_flush_lsn()>='{lsn}'::pg_lsn";
+            Assert.Equal(false,await Scalar(durable));
+            Assert.True((await ReceiverTrustWitness.MatchesAsync(crm,verifier,stream,default)).Success);
+            Assert.Equal(true,await Scalar(durable));
+        }
+        finally { Assert.Equal(0,(await external.Container.ExecAsync(["sh","-c","kill -CONT \"$1\"","trust-wal",walWriter.ToString()])).ExitCode); }
+    }
+
     [Fact(DisplayName="trust-witness-independent-commit-and-restore")]
     public async Task Independent_trust_witness_denies_uncertain_claim_and_stale_restore()
     {
-        await using var external=new PostgresFixture(durableCommits:true);
+        await using var external=new PostgresFixture(reloadableDurability:true);
         await external.InitializeAsync();
         await using var installer=new NpgsqlConnection(external.MigrationConnectionString); await installer.OpenAsync();
         await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-witness.sql")));
@@ -112,6 +143,39 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         Assert.Equal(winner.CorrelationId,await localWinner.ExecuteScalarAsync());
 
         Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+
+        var unsafeTrustMatches=new List<string>();
+        foreach (var (database,session,label) in new[] {
+            (crmInstaller,owner,"crm"),(observer,witness,"witness") })
+        {
+            async Task SetDurability(string setting,string value)
+            {
+                await PostgresFixture.ExecuteAsync(database,$"ALTER SYSTEM SET {setting}='{value}'");
+                await PostgresFixture.ExecuteAsync(database,"SELECT pg_reload_conf()");
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await using var readSetting=new NpgsqlCommand($"SHOW {setting}",session);
+                while (!Equals(value,await readSetting.ExecuteScalarAsync(timeout.Token))) await Task.Delay(15,timeout.Token);
+            }
+            foreach (var setting in new[] { "fsync","full_page_writes" })
+            {
+                await SetDurability(setting,"off");
+                try
+                {
+                    var result=await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default);
+                    if (result.Success || result.Reason!="RECEIVER_TRUST_WITNESS_DURABILITY_UNVERIFIED" || result.CorrelationId==Guid.Empty)
+                        unsafeTrustMatches.Add(label+" "+setting);
+                }
+                finally { await SetDurability(setting,"on"); }
+            }
+        }
+        Assert.Empty(unsafeTrustMatches);
+        await using (var older=await witness.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+        {
+            var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default));
+            Assert.Equal("RECEIVER_TRUST_WITNESS_UNKNOWN",unknown.Reason);
+            await older.RollbackAsync();
+        }
+        await CheckAsyncConfirmationFlush(external,owner,observer,witness,stream,winner.CorrelationId);
 
         var reassigned=initial.DeepClone();
         reassigned["bindings"]![0]!["tenantId"]=Guid.NewGuid().ToString("D");

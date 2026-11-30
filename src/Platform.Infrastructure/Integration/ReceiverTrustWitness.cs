@@ -11,6 +11,8 @@ internal sealed record ReceiverTrustWitnessResult(bool Success, string Reason, G
 // The coordinator alone holds both credentials. A CRM owner can still write outside it.
 internal static class ReceiverTrustWitness
 {
+    private sealed class DurabilityUnverifiedException : Exception;
+
     private sealed record Claim(long Revision, Guid Operation, byte[] Digest);
 
     internal static async Task<ReceiverTrustWitnessResult> PublishAsync(NpgsqlConnection crm, NpgsqlConnection witness, Guid stream,
@@ -45,6 +47,7 @@ internal static class ReceiverTrustWitness
                 return new(false, "RECEIVER_TRUST_WITNESS_CLAIM_CONFLICT", operation);
             return await MatchesAsync(crm, witness, stream, ct, operation);
         }
+        catch (DurabilityUnverifiedException) { return new(false,"RECEIVER_TRUST_WITNESS_DURABILITY_UNVERIFIED",operation); }
         catch (InvalidDataException) { return new(false, "RECEIVER_TRUST_WITNESS_INPUT_INVALID", operation); }
         catch (BootstrapProcessingException) { throw; }
         catch (Exception error) when (error is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
@@ -69,15 +72,18 @@ internal static class ReceiverTrustWitness
 
     private static async Task<bool> HasFenceAsync(NpgsqlConnection crm, Guid stream, Claim claim, CancellationToken ct)
     {
+        await using var observation=await crm.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM trust_witness_local.rejections
               WHERE stream=@stream AND revision=@rev AND operation=@op AND digest=@digest)
-            """,crm);
+            """,crm,observation);
         command.Parameters.AddWithValue("stream",stream);
         command.Parameters.AddWithValue("rev",claim.Revision);
         command.Parameters.AddWithValue("op",claim.Operation);
         command.Parameters.AddWithValue("digest",claim.Digest);
-        return await command.ExecuteScalarAsync(ct) is true;
+        if (await command.ExecuteScalarAsync(ct) is not true) return false;
+        await RequireDurableReadbackAsync(crm,observation,ct);
+        return true;
     }
 
     private static async Task<ReceiverTrustWitnessResult> RejectedAsync(NpgsqlConnection crm,NpgsqlConnection witness,
@@ -110,6 +116,7 @@ internal static class ReceiverTrustWitness
             var exact = await CompareAsync(crm, witness, stream, null, false, ct);
             return new(exact, exact ? "RECEIVER_TRUST_HISTORY_MATCHED" : "RECEIVER_TRUST_WITNESS_HISTORY_DIVERGED", correlation);
         }
+        catch (DurabilityUnverifiedException) { return new(false,"RECEIVER_TRUST_WITNESS_DURABILITY_UNVERIFIED",correlation); }
         catch (Exception error) when (error is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
         {
             throw new BootstrapProcessingException("RECEIVER_TRUST_WITNESS_UNKNOWN", correlation, error);
@@ -153,7 +160,32 @@ internal static class ReceiverTrustWitness
     private static async Task<Summary?> SummarizeAsync(NpgsqlConnection connection,string sql,Guid stream,
         Claim? pending,bool external,CancellationToken ct)
     {
-        await using var command=new NpgsqlCommand(sql,connection);
+        // Begin on this connection so a caller's open transaction or historical snapshot cannot be certified.
+        await using var observation=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        var summary=await ReadSummaryAsync(connection,observation,sql,stream,pending,external,ct);
+        if (summary is not null) await RequireDurableReadbackAsync(connection,observation,ct);
+        return summary;
+    }
+
+    private static async Task RequireDurableReadbackAsync(NpgsqlConnection connection,NpgsqlTransaction observation,CancellationToken ct)
+    {
+        const string safe="current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND NOT pg_is_in_recovery()";
+        // Sample after consuming the committed rows. Even an asynchronous commit observed above precedes this position.
+        await using var sample=new NpgsqlCommand($"SELECT CASE WHEN {safe} THEN pg_current_wal_insert_lsn()::text END",connection,observation);
+        if (await sample.ExecuteScalarAsync(ct) is not string position) throw new DurabilityUnverifiedException();
+        // Emit a fixed, nontransactional flush marker only for an unflushed tail (also on an otherwise idle cluster).
+        await using var flush=new NpgsqlCommand("SELECT pg_logical_emit_message(false,'crm_trust_readback',''::text,true) WHERE pg_current_wal_flush_lsn()<$1::pg_lsn",connection,observation);
+        flush.Parameters.AddWithValue(position);
+        await flush.ExecuteNonQueryAsync(ct);
+        await using var confirmed=new NpgsqlCommand($"SELECT {safe} AND pg_current_wal_flush_lsn()>=$1::pg_lsn",connection,observation);
+        confirmed.Parameters.AddWithValue(position);
+        if (await confirmed.ExecuteScalarAsync(ct) is not true) throw new DurabilityUnverifiedException();
+    }
+
+    private static async Task<Summary?> ReadSummaryAsync(NpgsqlConnection connection,NpgsqlTransaction observation,string sql,Guid stream,
+        Claim? pending,bool external,CancellationToken ct)
+    {
+        await using var command=new NpgsqlCommand(sql,connection,observation);
         command.Parameters.AddWithValue("stream",stream);
         await using var reader=await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct) || !reader.GetBoolean(4)) return null;

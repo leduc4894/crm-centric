@@ -6,11 +6,11 @@ using Xunit;
 
 namespace Integration.Fixtures;
 
-public sealed class PostgresFixture(bool stableHostPort = false, bool durableCommits = false, string? disabledDurabilitySetting = null) : IAsyncLifetime
+public sealed class PostgresFixture(bool stableHostPort = false, bool durableCommits = false, string? disabledDurabilitySetting = null, bool reloadableDurability = false) : IAsyncLifetime
 {
-    public PostgreSqlContainer Container { get; } = CreateContainer(stableHostPort, durableCommits, disabledDurabilitySetting);
+    public PostgreSqlContainer Container { get; } = CreateContainer(stableHostPort, durableCommits, disabledDurabilitySetting, reloadableDurability);
 
-    private static PostgreSqlContainer CreateContainer(bool stableHostPort, bool durableCommits, string? disabledDurabilitySetting)
+    private static PostgreSqlContainer CreateContainer(bool stableHostPort, bool durableCommits, string? disabledDurabilitySetting, bool reloadableDurability)
     {
         var builder = new PostgreSqlBuilder(
             ContainerImages.Pins["POSTGRES_IMAGE"])
@@ -19,6 +19,8 @@ public sealed class PostgresFixture(bool stableHostPort = false, bool durableCom
             throw new ArgumentOutOfRangeException(nameof(disabledDurabilitySetting));
         if (disabledDurabilitySetting is not null)
             builder = builder.WithCommand("-c", "fsync=on", "-c", "full_page_writes=on", "-c", disabledDurabilitySetting + "=off");
+        else if (reloadableDurability)
+            builder = builder.WithEntrypoint("/bin/sh", "-c", "exec docker-entrypoint.sh postgres"); // Ignore builder tuning; PostgreSQL defaults are reloadable.
         else if (durableCommits)
             builder = builder.WithCommand("-c", "fsync=on", "-c", "synchronous_commit=on", "-c", "full_page_writes=on");
         if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner)
