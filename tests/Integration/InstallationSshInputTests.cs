@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Platform.Infrastructure.Integration;
 using Xunit;
 
@@ -6,6 +7,52 @@ namespace Integration;
 
 public sealed class InstallationSshInputTests
 {
+    [Fact]
+    public void Only_validated_linux_x64_abi_allows_native_open()
+    {
+        InstallationSshInput.RequirePlatform(true,Architecture.X64);
+        Assert.Throws<PlatformNotSupportedException>(()=>InstallationSshInput.RequirePlatform(false,Architecture.X64));
+        foreach (var architecture in Enum.GetValues<Architecture>().Where(a=>a!=Architecture.X64))
+            Assert.Throws<PlatformNotSupportedException>(()=>InstallationSshInput.RequirePlatform(true,architecture));
+    }
+
+    [Fact]
+    public async Task Child_keeps_its_snapshot_after_caller_timeout_and_disposal()
+    {
+        var directory=Directory.CreateTempSubdirectory("ssh-lifetime-").FullName;
+        try
+        {
+            var source=Path.Combine(directory,"input");
+            await File.WriteAllTextAsync(source,"original");
+            File.SetUnixFileMode(source,(UnixFileMode)384);
+            using var identity=InstallationSshInput.Open(source,512);
+            using var host=InstallationSshInput.Open(source,512);
+            var identityPath=identity.Path;
+            var hostPath=host.Path;
+            var start=new ProcessStartInfo("/usr/bin/python3") { RedirectStandardInput=true,RedirectStandardOutput=true };
+            foreach (var arg in new[]{"-I","-c","import sys; sys.stdin.buffer.read(1); print(open(sys.argv[1]).read(),open(sys.argv[2]).read(),flush=True); sys.stdin.buffer.read(1)",identityPath,hostPath})
+                start.ArgumentList.Add(arg);
+            using var child=Process.Start(start)!;
+            try
+            {
+                var reaped=InstallationSshInput.RetainUntilExitAsync(child,identity,host);
+                await Assert.ThrowsAsync<TimeoutException>(()=>reaped.WaitAsync(TimeSpan.FromMilliseconds(25)));
+                identity.Dispose();
+                host.Dispose();
+                using var different=File.OpenRead(source);
+                await child.StandardInput.BaseStream.WriteAsync(new byte[]{1});
+                await child.StandardInput.BaseStream.FlushAsync();
+                Assert.Equal("original original",await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2)));
+                child.StandardInput.Close();
+                await reaped.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.False(File.Exists(identityPath));
+                Assert.False(File.Exists(hostPath));
+            }
+            finally { if (!child.HasExited) child.Kill(); await child.WaitForExitAsync(); }
+        }
+        finally { Directory.Delete(directory,true); }
+    }
+
     [Fact]
     public async Task Snapshot_rejects_fifo_links_unsafe_directory_and_oversized_file_and_survives_replacement()
     {

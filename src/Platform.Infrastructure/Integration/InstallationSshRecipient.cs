@@ -36,11 +36,13 @@ internal sealed record InstallationSshRecipient(Uri Challenge, IPAddress Address
             "-l",Login,"--",Address.ToString(),"receive-credential"}) start.ArgumentList.Add(arg);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
-        using var ssh=Process.Start(start) ?? throw new IOException();
+        var ssh=Process.Start(start) ?? throw new IOException();
+        var exited=InstallationSshInput.RetainUntilExitAsync(ssh,identity,host);
         using var drainTimeout=new CancellationTokenSource();
-        var diagnostics=ssh.StandardError.BaseStream.CopyToAsync(Stream.Null,4096,drainTimeout.Token);
+        var diagnostics=Task.CompletedTask;
         try
         {
+            diagnostics=ssh.StandardError.BaseStream.CopyToAsync(Stream.Null,4096,drainTimeout.Token);
             var input=ssh.StandardInput.BaseStream;
             var output=ssh.StandardOutput.BaseStream;
             byte[] prefix=[.. "crm-demo-delivery-v1\0"u8, .. Convert.FromHexString(binding), .. RandomNumberGenerator.GetBytes(32)];
@@ -64,13 +66,20 @@ internal sealed record InstallationSshRecipient(Uri Challenge, IPAddress Address
             try
             {
                 if (!ssh.HasExited) ssh.Kill(entireProcessTree:true);
-                await ssh.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                await exited.WaitAsync(TimeSpan.FromSeconds(2));
             }
             finally
             {
                 drainTimeout.CancelAfter(TimeSpan.FromSeconds(2));
-                await diagnostics;
+                try { await diagnostics; }
+                finally { _=DisposeAfterExitAsync(ssh,exited); }
             }
         }
+    }
+
+    private static async Task DisposeAfterExitAsync(Process child,Task exited)
+    {
+        await exited.ConfigureAwait(false);
+        child.Dispose();
     }
 }

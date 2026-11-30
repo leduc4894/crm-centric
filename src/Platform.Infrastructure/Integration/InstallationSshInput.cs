@@ -1,4 +1,6 @@
 using Microsoft.Win32.SafeHandles;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -13,9 +15,40 @@ internal sealed class InstallationSshInput : IDisposable
     internal string Path => $"/proc/{Environment.ProcessId}/fd/{snapshot.DangerousGetHandle()}";
     public void Dispose() => snapshot.Dispose();
 
+    internal static void RequirePlatform(bool linux,Architecture architecture)
+    {
+        if (!linux || architecture!=Architecture.X64)
+            throw new PlatformNotSupportedException("INSTALL_SSH_ABI_UNSUPPORTED");
+    }
+
+    // OpenSSH may reopen a numbered /proc descriptor after the caller stops waiting.
+    // Retain those exact descriptor numbers until positive observation of child exit.
+    internal static async Task RetainUntilExitAsync(Process child,InstallationSshInput identity,InstallationSshInput host)
+    {
+        bool heldIdentity=false,heldHost=false;
+        identity.snapshot.DangerousAddRef(ref heldIdentity);
+        host.snapshot.DangerousAddRef(ref heldHost);
+        while (true)
+        {
+            try
+            {
+                await child.WaitForExitAsync().ConfigureAwait(false);
+                break;
+            }
+            catch (Win32Exception)
+            {
+                // A failed wait cannot establish exit. Keep both descriptors reserved.
+                await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+        }
+        identity.snapshot.DangerousRelease();
+        host.snapshot.DangerousRelease();
+    }
+
     internal static InstallationSshInput Open(string path,int limit)
     {
-        if (!OperatingSystem.IsLinux() || limit is <1 or >16384 || !System.IO.Path.IsPathFullyQualified(path) ||
+        RequirePlatform(OperatingSystem.IsLinux(),RuntimeInformation.ProcessArchitecture);
+        if (limit is <1 or >16384 || !System.IO.Path.IsPathFullyQualified(path) ||
             System.IO.Path.GetFullPath(path)!=path || path.Any(c=>!(char.IsAsciiLetterOrDigit(c) || "/._-".Contains(c))))
             throw new InvalidDataException();
         const int directory=0x10000, noFollow=0x20000, closeOnExec=0x80000, nonBlocking=0x800;
