@@ -223,6 +223,56 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var role="cancel_cleanup_"+Guid.NewGuid().ToString("N");
         await using var cleanupSession=cancelDuring is null ? null : await CreateAuthorityLoginAsync(role);
         if (cleanupSession is not null) await DatabaseRoleGrants.ApplyPreparationRetirementAsync(owner,role,db.ApplicationRole,default);
+        if (cancelDuring=="cancel-fair-effects")
+        {
+            var origins=(string[])(await Exec(owner,"SELECT ARRAY(SELECT DISTINCT split_part(a->>'endpoint','/',1)||'//'||split_part(a->>'endpoint','/',3) FROM jsonb_array_elements(convert_from(manifest_bytes,'UTF8')::jsonb->'actions') a) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation))!;
+            Assert.Equal(2,origins.Length);
+            var pin=await vault.ReadProviderPinAsync(default);
+            var bindings=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
+            {
+                var peer=new IssuerAuthorityPeer(request,stream,[tls.Root]);
+                var result=new List<VaultSecretBinding>();
+                foreach (var audience in origins)
+                {
+                    var intent=Assert.IsType<IssuerProvisionIntent>(await InstallationIssuerIntentStore.PrepareAsync(authority,tenant,installation,work,token,
+                        "issuer","subject","https://issuer.example","modules","module-gate",request.Correlation,ct,audience,true,peer,pin));
+                    if (result.Count==0)
+                    {
+                        var missing=await Assert.ThrowsAsync<PostgresException>(()=>InstallationIssuerIntentStore.AdvanceAsync(authority,tenant,installation,work,token,
+                            "issuer","subject",intent,"prepared","secret_writing",ct,true,peer));
+                        Assert.Equal(PostgresErrorCodes.CheckViolation,missing.SqlState);
+                    }
+                    Assert.True(await InstallationIssuerIntentStore.AdvanceAsync(authority,tenant,installation,work,token,"issuer","subject",intent,
+                        "prepared","secret_writing",ct,true,peer,pin));
+                    result.Add(new(intent.OperationId,intent.GenerationId,"issuer-client",intent.Fingerprint));
+                }
+                return result.OrderBy(x=>x.OperationId.ToString("D"),StringComparer.Ordinal).ToArray();
+            });
+            var absent=bindings[0];
+            var present=bindings[1];
+            var key=RandomNumberGenerator.GetBytes(32);
+            try { Assert.Equal(VaultCreateResult.Created,await vault.CreateAsync(present,key,default)); }
+            finally { CryptographicOperations.ZeroMemory(key); }
+            await CheckCancellation();
+            await Exec(owner,"INSERT INTO platform.preparation_retirement_enrollments(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",tenant,role);
+            using var store=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",await vaultServer.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            while (!Equals(1L,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2 AND observation='vault_retired_v1'",tenant,present.OperationId)))
+            {
+                var outcome=await InstallationPreparationRetirement.RunCoreAsync(cleanupSession!,role,db.ApplicationRole,tenant,installation,cancellingRevision,store,
+                    (_,_)=>throw new InvalidOperationException("unexpected issuer call"),()=>true,deadline.Token);
+                Assert.Equal(cancellationCorrelation,outcome.CorrelationId);
+                Assert.Equal("INSTALL_RETIREMENT_PROVIDER_UNAVAILABLE",outcome.Reason);
+                await Task.Delay(100,deadline.Token);
+            }
+            Assert.Equal(VaultRetirementObservation.Retired,await store.ObserveRetirementAsync(present,1,default));
+            var rewrite=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET vault_provider_pin=repeat('0',64) WHERE tenant_id=$1 AND operation_id=$2",tenant,present.OperationId));
+            Assert.Contains("provider identity is immutable",rewrite.MessageText);
+            Assert.Equal(pin,await Exec(owner,"SELECT vault_provider_pin FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2 AND observation='vault_retired_v1'",tenant,present.OperationId));
+            Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2",tenant,absent.OperationId));
+            Assert.Equal("pending",await Cancel());
+            return;
+        }
         async Task VerifyRetirement(VaultSecretBinding issuerBinding,bool beforeArrival=false)
         {
             var session=Assert.IsType<NpgsqlConnection>(cleanupSession);
@@ -237,11 +287,11 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             using var disable=KeycloakClientDisable.CreateLoopbackFixture(issuer.Endpoint);
             using var retirement=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",await vaultServer.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
             var issuerCalls=0;
-            async Task<string> Run(string adminToken)
+            async Task<string> Run(string adminToken,VaultKv2SecretStore? selectedVault=null,Func<bool>? fresh=null)
             {
                 // The stored module origin is shared with the production binding assertions.
                 // Only the fixture HTTP adapter is routed to the isolated loopback provider.
-                var outcome=await InstallationPreparationRetirement.RunCoreAsync(session,role,db.ApplicationRole,tenant,installation,cancellingRevision,retirement,
+                var outcome=await InstallationPreparationRetirement.RunCoreAsync(session,role,db.ApplicationRole,tenant,installation,cancellingRevision,selectedVault ?? retirement,
                     (target,ct)=>
                     {
                         issuerCalls++;
@@ -249,7 +299,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                         Assert.Equal("modules",target.Realm);
                         Assert.Equal(issuerBinding.OperationId,target.ClientUuid);
                         return disable.DisableAsync(adminToken,target.Realm,target.ClientUuid,target.ClientId,target.CorrelationId,ct);
-                    },()=>true,default);
+                    },fresh ?? (()=>true),default);
                 Assert.Equal(cancellationCorrelation,outcome.CorrelationId);
                 return outcome.Reason;
             }
@@ -274,6 +324,30 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2",tenant,issuerBinding.OperationId));
                 Assert.Equal("pending",await Cancel());
                 return;
+            }
+            if (cancelDuring=="cancel-vault-write")
+            {
+                bool BeforeDelete()
+                {
+                    using var check=new NpgsqlCommand("SELECT NOT EXISTS(SELECT FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2 AND observation='vault_bound_v1')",owner);
+                    check.Parameters.AddWithValue(tenant); check.Parameters.AddWithValue(issuerBinding.OperationId);
+                    return check.ExecuteScalar() is true;
+                }
+                using (var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                {
+                    while (BeforeDelete())
+                    {
+                        await Run(module.Token,fresh:BeforeDelete);
+                        await Task.Delay(75,deadline.Token);
+                    }
+                }
+                await using var secondVault=new VaultFixture();
+                await secondVault.StartAsync();
+                using var wrong=new VaultKv2SecretStore(secondVault.Endpoint,"fixture",await secondVault.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
+                Assert.Equal("INSTALL_RETIREMENT_VAULT_MISMATCH",await Run(module.Token,wrong));
+                using var stillPresent=await vault.ReadExactAsync(issuerBinding,1,default);
+                Assert.Equal(32,stillPresent.Bytes.Length);
+                Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1 AND effect_operation=$2 AND observation='vault_retired_v1'",tenant,issuerBinding.OperationId));
             }
             if (cancelDuring=="cancel-client-create")
             {
@@ -1560,7 +1634,7 @@ print(r.stdout.strip())
         // establish provider creation before a production caller may issue.
         var challengeIntent=await InstallationCredentialIntentStore.PrepareAsync(owner,tenant,installation,work,replacement,"issuer","subject",Guid.NewGuid(),default);
         Assert.NotNull(challengeIntent);
-        Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,replacement,"issuer","subject",challengeIntent,default));
+        Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,replacement,"issuer","subject",challengeIntent,default,providerPin:new string('a',64)));
         Assert.Equal(true,await Exec(owner,"SELECT platform.finish_installation_credential_write($1,$2,$3,1)",tenant,challengeIntent.OperationId,replacement));
         Assert.True(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,replacement,"issuer","subject",challengeIntent.OperationId,challengeIntent.GenerationId,1,Guid.NewGuid(),default));
         var challenge=Guid.NewGuid(); var generation=challengeIntent.GenerationId; var nonceHash=SHA256.HashData(RandomNumberGenerator.GetBytes(32));
@@ -3328,6 +3402,7 @@ print(r.stdout.strip())
     [InlineData("bound-module-preparation")]
     [InlineData("bound-module-no-actions")]
     [InlineData("cancel-vault-write")]
+    [InlineData("cancel-fair-effects")]
     [InlineData("cancel-client-create")]
     [InlineData("write-missing")]
     [InlineData("write-recover")]
@@ -3363,7 +3438,7 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
-        var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" ? scenario : null;
+        var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" ? scenario : null;
         if (cancelDuring is not null) scenario="bound-module-preparation";
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");
@@ -3557,9 +3632,9 @@ print(r.stdout.strip())
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
                     if (scenario is "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "bound-module-no-actions" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid")
                     {
-                        if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
                         using var provider=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+                        if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default,providerPin:await provider.ReadProviderPinAsync(default)));
                         var binding=new VaultSecretBinding(operation,generation,"challenge",fingerprint);
                         if (scenario is "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "bound-module-no-actions")
                         {
@@ -3783,7 +3858,8 @@ print(r.stdout.strip())
                                     await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
                                     await realIssuer.StartAsync(origin,default);
                                     using var issuerClient=KeycloakClientProvision.CreateLoopbackFixture(realIssuer.Endpoint);
-                                    await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET state='secret_writing' WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId);
+                                    Assert.True(await InstallationIssuerIntentStore.AdvanceAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,
+                                        "prepared","secret_writing",default,providerPin:await provider.ReadProviderPinAsync(default)));
                                     var missing=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
                                     Assert.Equal(IssuerProvisionResult.RemediationRequired,missing.Result);
                                     Assert.Equal("secret_writing",await Exec(owner,"SELECT state FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId));
@@ -4387,7 +4463,7 @@ print(r.stdout.strip())
                         settings.Host="127.0.0.1"; settings.Port=proxy.Port;
                         await using var uncertain=new NpgsqlConnection(settings.ConnectionString); await uncertain.OpenAsync();
                         proxy.DropNextCommitAcknowledgement();
-                        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialIntentStore.BeginWriteAsync(uncertain,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
+                        var error=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationCredentialIntentStore.BeginWriteAsync(uncertain,tenant,installation,work,activationToken,"issuer","subject",prepared,default,providerPin:new string('a',64)));
                         Assert.Equal("INSTALL_COMMIT_UNKNOWN",error.Reason); Assert.True(proxy.DroppedCommit);
                     }
                     else
@@ -4396,8 +4472,8 @@ print(r.stdout.strip())
                         await using var second=new NpgsqlConnection(db.MigrationConnectionString);
                         await first.OpenAsync(); await second.OpenAsync();
                         var begins=await Task.WhenAll(
-                            InstallationCredentialIntentStore.BeginWriteAsync(first,tenant,installation,work,activationToken,"issuer","subject",prepared,default),
-                            InstallationCredentialIntentStore.BeginWriteAsync(second,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
+                            InstallationCredentialIntentStore.BeginWriteAsync(first,tenant,installation,work,activationToken,"issuer","subject",prepared,default,providerPin:new string('a',64)),
+                            InstallationCredentialIntentStore.BeginWriteAsync(second,tenant,installation,work,activationToken,"issuer","subject",prepared,default,providerPin:new string('a',64)));
                         Assert.Single(begins.Where(begin => begin));
                     }
                     Assert.False(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));

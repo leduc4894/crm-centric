@@ -28,23 +28,32 @@ internal static class InstallationPreparationRetirement
             // resumes from the first outstanding observation even after an ambiguous commit.
             for (var step=0;step<32 && profileFresh();step++)
             {
-                Effect effect;
+                Effect? effect=null;
+                string? sourcePin;
                 await using (var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
                 {
                     await SelectTenantAsync(transaction);
+                    await using (var advance=new NpgsqlCommand("SELECT set_config('crm.retirement_advance','on',true)",connection,transaction))
+                        await advance.ExecuteNonQueryAsync(ct);
                     await using var command=Command("SELECT * FROM platform.next_preparation_retirement($1,$2,$3)",transaction);
                     await using var reader=await command.ExecuteReaderAsync(ct);
                     if (!await reader.ReadAsync(ct)) return new("INSTALL_RETIREMENT_GUARD_REJECTED",correlation);
                     correlation=reader.GetGuid(1);
                     var observation=reader.GetString(6);
-                    if (observation=="observed") return new("INSTALL_RETIREMENT_OBSERVED",correlation);
-                    effect=new(reader.GetGuid(0),reader.GetGuid(2),
+                    if (observation!="observed") effect=new(reader.GetGuid(0),reader.GetGuid(2),
                         new(reader.GetGuid(3),reader.GetGuid(2),reader.GetString(4),reader.GetString(5)),observation,
                         reader.IsDBNull(7)?null:reader.GetString(7),reader.IsDBNull(8)?null:reader.GetString(8),reader.IsDBNull(9)?null:reader.GetString(9));
                     await reader.DisposeAsync();
+                    await using var pin=new NpgsqlCommand("SELECT nullif(current_setting('crm.selected_vault_pin',true),'')",connection,transaction);
+                    sourcePin=await pin.ExecuteScalarAsync(ct) as string;
                     await transaction.CommitAsync(ct);
                 }
                 if (!profileFresh()) break;
+                if (effect is null || effect.Observation!="client_disabled")
+                {
+                    if (sourcePin is null || sourcePin!=await vault.ReadProviderPinAsync(ct)) return new("INSTALL_RETIREMENT_VAULT_MISMATCH",correlation);
+                    if (effect is null) return new("INSTALL_RETIREMENT_OBSERVED",correlation);
+                }
                 if (effect.Observation=="client_disabled")
                 {
                     var target=new InstallationDisableIssuer(effect.AdminOrigin+"/realms/"+effect.Realm,
@@ -72,9 +81,17 @@ internal static class InstallationPreparationRetirement
                     }
                     else return new("INSTALL_RETIREMENT_GUARD_REJECTED",correlation);
                 }
+                if (effect.Observation!="client_disabled" && sourcePin!=await vault.ReadProviderPinAsync(ct))
+                    return new("INSTALL_RETIREMENT_VAULT_MISMATCH",correlation);
                 if (!profileFresh()) break;
                 await using var write=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
                 await SelectTenantAsync(write);
+                if (effect.Observation!="client_disabled")
+                {
+                    await using var pin=new NpgsqlCommand("SELECT set_config('crm.retirement_provider_pin',$1,true)",connection,write);
+                    pin.Parameters.AddWithValue(sourcePin!);
+                    await pin.ExecuteNonQueryAsync(ct);
+                }
                 await using var record=Command("SELECT platform.record_preparation_retirement($1,$2,$3,$4,$5,$6,$7,$8,$9)",write);
                 record.Parameters.AddWithValue(effect.Disable);
                 record.Parameters.AddWithValue(effect.Generation);

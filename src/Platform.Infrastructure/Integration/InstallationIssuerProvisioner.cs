@@ -18,10 +18,15 @@ internal static class InstallationIssuerProvisioner
         IssuerProvisionOutcome Guard() => new(IssuerProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
         IssuerProvisionOutcome Remediate() => new(IssuerProvisionResult.RemediationRequired,"INSTALL_ISSUER_REMEDIATION",correlation);
         if (!keycloak.MatchesOrigin(expected.AdminOrigin)) return Guard();
-        var intent=await InstallationIssuerIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,
-            expected.AdminOrigin,expected.Realm,expected.GateAudience,correlation,ct,expected.Audience,issuerWorker,authority);
+        Task<IssuerProvisionIntent?> ReadIntent(string? pin) => InstallationIssuerIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,
+            expected.AdminOrigin,expected.Realm,expected.GateAudience,correlation,ct,expected.Audience,issuerWorker,authority,pin);
+        var intent=await ReadIntent(null);
         if (intent is null || intent.OperationId!=expected.OperationId || intent.GenerationId!=expected.GenerationId ||
             intent.Fingerprint!=expected.Fingerprint || intent.ChallengeOperationId!=expected.ChallengeOperationId) return Guard();
+        string pin;
+        try { pin=await vault.ReadProviderPinAsync(ct); }
+        catch (VaultSecretException) { return Remediate(); }
+        if (intent.State!="prepared" && await ReadIntent(pin) is null) return Remediate();
         var binding=new VaultSecretBinding(intent.OperationId,intent.GenerationId,"issuer-client",intent.Fingerprint);
         byte[]? generated=null;
         try
@@ -34,7 +39,8 @@ internal static class InstallationIssuerProvisioner
             }
             if (intent.State=="prepared")
             {
-                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"prepared","secret_writing",ct,issuerWorker,authority)) return Guard();
+                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"prepared","secret_writing",ct,issuerWorker,authority,pin)) return Guard();
+                if (pin!=await vault.ReadProviderPinAsync(ct)) return Remediate();
                 generated=RandomNumberGenerator.GetBytes(32);
                 try { _=await vault.CreateAsync(binding,generated,ct); }
                 catch (VaultSecretException) { /* Inspect the exact version once; never regenerate on an uncertain write. */ }
@@ -48,25 +54,26 @@ internal static class InstallationIssuerProvisioner
                     if (generated is not null && !CryptographicOperations.FixedTimeEquals(generated,stored.Bytes.Span)) return Remediate();
                 }
                 catch (VaultSecretException) { return Remediate(); }
-                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"secret_writing","secret_stored",ct,issuerWorker,authority)) return Guard();
+                if (pin!=await vault.ReadProviderPinAsync(ct)) return Remediate();
+                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"secret_writing","secret_stored",ct,issuerWorker,authority,pin)) return Guard();
                 intent=intent with { State="secret_stored" };
             }
             if (intent.State=="client_creating")
             {
                 using var existing=await vault.ReadExactAsync(binding,1,ct);
                 if (!await keycloak.ReconcileDisabledAsync(adminToken,intent.Realm,installation,intent.GenerationId,intent.OperationId,intent.Audience,intent.GateAudience,intent.Scopes,existing.Bytes,correlation,ct)) return Remediate();
-                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"client_creating","client_disabled",ct,issuerWorker,authority)) return Guard();
+                if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"client_creating","client_disabled",ct,issuerWorker,authority,pin)) return Guard();
                 return new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation);
             }
             if (intent.State!="secret_stored") return Guard();
             using var secret=await vault.ReadExactAsync(binding,1,ct);
-            if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"secret_stored","client_creating",ct,issuerWorker,authority)) return Guard();
+            if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"secret_stored","client_creating",ct,issuerWorker,authority,pin)) return Guard();
             DisabledIssuerClient? disabled;
             try { disabled=await keycloak.CreateDisabledAsync(adminToken,intent.Realm,installation,intent.GenerationId,intent.OperationId,intent.Audience,intent.GateAudience,intent.Scopes,secret.Bytes,correlation,ct); }
             catch (KeycloakClientProvisionException) { return Remediate(); }
             if (disabled is null || disabled.ClientUuid!=intent.OperationId) return Remediate();
             if (!await keycloak.ReconcileDisabledAsync(adminToken,intent.Realm,installation,intent.GenerationId,intent.OperationId,intent.Audience,intent.GateAudience,intent.Scopes,secret.Bytes,correlation,ct)) return Remediate();
-            if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"client_creating","client_disabled",ct,issuerWorker,authority)) return Guard();
+            if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"client_creating","client_disabled",ct,issuerWorker,authority,pin)) return Guard();
             return new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation);
         }
         catch (VaultSecretException) { return Remediate(); }

@@ -121,6 +121,36 @@ internal sealed class VaultKv2SecretStore : IDisposable
         if (!client.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",token)) { client.Dispose(); throw Failure("VAULT_CONFIGURATION_INVALID"); }
     }
 
+    internal async Task<string> ReadProviderPinAsync(CancellationToken ct)
+    {
+        const string reason="VAULT_IDENTITY_UNAVAILABLE";
+        async Task<JsonDocument> Get(string path)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Get,path);
+            using var response=await SendAsync(request,reason,ct);
+            if (response.StatusCode!=HttpStatusCode.OK) throw Failure(reason);
+            var bytes=await ReadBoundedAsync(response,reason,ct);
+            try { return JsonDocument.Parse(bytes,new JsonDocumentOptions { AllowDuplicateProperties=false, MaxDepth=12 }); }
+            catch (JsonException) { throw Failure(reason); }
+        }
+        using var health=await Get("v1/sys/health");
+        using var route=await Get($"v1/sys/internal/ui/mounts/{mount}");
+        try
+        {
+            var data=route.RootElement.GetProperty("data");
+            var cluster=health.RootElement.GetProperty("cluster_id").GetGuid();
+            var engine=data.GetProperty("uuid").GetGuid();
+            var accessor=data.GetProperty("accessor").GetString();
+            if (cluster==Guid.Empty || engine==Guid.Empty || string.IsNullOrWhiteSpace(accessor) ||
+                data.GetProperty("type").GetString()!="kv" || data.GetProperty("options").GetProperty("version").GetString()!="2" ||
+                data.GetProperty("path").GetString()!=mount+"/") throw Failure(reason);
+            var descriptor=JsonSerializer.SerializeToUtf8Bytes(new[] { "crm-vault-provider-v1",client.BaseAddress!.GetLeftPart(UriPartial.Authority),
+                mount,cluster.ToString("D"),engine.ToString("D"),accessor });
+            return Convert.ToHexStringLower(SHA256.HashData(descriptor));
+        }
+        catch (Exception error) when (error is InvalidOperationException or FormatException or KeyNotFoundException) { throw Failure(reason); }
+    }
+
     internal async Task<VaultCreateResult> CreateAsync(VaultSecretBinding binding,ReadOnlyMemory<byte> key,CancellationToken ct)
     {
         var path=PathFor(binding);

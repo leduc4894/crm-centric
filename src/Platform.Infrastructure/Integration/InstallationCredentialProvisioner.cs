@@ -16,14 +16,20 @@ internal static class InstallationCredentialProvisioner
     {
         var intent=await InstallationCredentialIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,correlation,ct,issuerWorker);
         if (intent is null) return new(CredentialProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
+        string pin;
+        try { pin=await provider.ReadProviderPinAsync(ct); }
+        catch (VaultSecretException) { return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId); }
+        if (intent.State!="prepared" && await InstallationCredentialIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,correlation,ct,issuerWorker,pin) is null)
+            return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
         var binding=new VaultSecretBinding(intent.OperationId,intent.GenerationId,"challenge",intent.Fingerprint);
         byte[]? generated=null;
         try
         {
             if (intent.State=="prepared")
             {
-                if (!await InstallationCredentialIntentStore.BeginWriteAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker))
+                if (!await InstallationCredentialIntentStore.BeginWriteAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker,pin))
                     return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
+                if (pin!=await provider.ReadProviderPinAsync(ct)) return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
                 generated=RandomNumberGenerator.GetBytes(32);
                 try { _=await provider.CreateAsync(binding,generated,ct); }
                 catch (VaultSecretException) { /* Reconcile the exact version; never repeat the write. */ }
@@ -41,10 +47,12 @@ internal static class InstallationCredentialProvisioner
             {
                 return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
             }
-            if (!await InstallationCredentialIntentStore.MarkStoredAfterVerificationAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker))
+            if (pin!=await provider.ReadProviderPinAsync(ct)) return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
+            if (!await InstallationCredentialIntentStore.MarkStoredAfterVerificationAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker,pin))
                 return new(CredentialProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",intent.CorrelationId);
             return new(CredentialProvisionResult.Stored,"INSTALL_CREDENTIAL_STORED",intent.CorrelationId);
         }
+        catch (VaultSecretException) { return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId); }
         finally { if (generated is not null) CryptographicOperations.ZeroMemory(generated); }
     }
 }

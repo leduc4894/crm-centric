@@ -16,9 +16,10 @@ internal sealed record IssuerProvisionIntent(Guid OperationId,Guid GenerationId,
 internal static class InstallationIssuerIntentStore
 {
     internal static async Task<bool> AdvanceAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,string issuer,string subject,
-        IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false,IssuerAuthorityPeer? authority=null)
+        IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false,IssuerAuthorityPeer? authority=null,string? providerPin=null)
     {
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await InstallationCredentialIntentStore.SetProviderPinAsync(connection,transaction,"issuer-client",providerPin,ct);
         if (authority is not null)
         {
             var bound=await authority.ReadLockedAsync(connection,transaction,ct);
@@ -43,7 +44,7 @@ internal static class InstallationIssuerIntentStore
     }
 
     internal static async Task<IssuerProvisionIntent?> PrepareAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null,bool issuerWorker=false,IssuerAuthorityPeer? authority=null)
+        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null,bool issuerWorker=false,IssuerAuthorityPeer? authority=null,string? providerPin=null)
     {
         if (tenant==Guid.Empty || installation==Guid.Empty || work==Guid.Empty || token<=0 || correlation==Guid.Empty ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject) || realm is "." or ".." ||
@@ -54,6 +55,7 @@ internal static class InstallationIssuerIntentStore
         try { if (InstallationManifestProjection.Origin(admin)!=adminOrigin) return null; }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException) { return null; }
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await InstallationCredentialIntentStore.SetProviderPinAsync(connection,transaction,"issuer-client",providerPin,ct);
         if (authority is not null)
         {
             var bound=await authority.ReadLockedAsync(connection,transaction,ct);

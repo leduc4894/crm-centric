@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Http.Json;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Integration.Fixtures;
@@ -10,6 +11,30 @@ namespace Integration;
 
 public sealed class VaultKv2SecretStoreTests
 {
+    [Fact]
+    public async Task Provider_pin_identifies_the_engine_even_when_its_mount_path_is_reused()
+    {
+        await using var server=new VaultFixture();
+        await server.StartAsync();
+        using var admin=new HttpClient { BaseAddress=server.Endpoint };
+        admin.DefaultRequestHeaders.Add("X-Vault-Token",server.Token);
+        using var primary=new VaultKv2SecretStore(server.Endpoint,"fixture",server.Token,allowInsecureLoopback:true);
+        using var other=new VaultKv2SecretStore(server.Endpoint,"temporary",server.Token,allowInsecureLoopback:true);
+        async Task Mount()
+        {
+            using var response=await admin.PostAsJsonAsync("v1/sys/mounts/temporary",new { type="kv",options=new { version="2" } });
+            Assert.Equal(HttpStatusCode.NoContent,response.StatusCode);
+        }
+        var primaryPin=await primary.ReadProviderPinAsync(default);
+        await Mount();
+        var first=await other.ReadProviderPinAsync(default);
+        Assert.NotEqual(primaryPin,first);
+        using (var removed=await admin.DeleteAsync("v1/sys/mounts/temporary")) Assert.Equal(HttpStatusCode.NoContent,removed.StatusCode);
+        await Mount();
+        Assert.NotEqual(first,await other.ReadProviderPinAsync(default));
+        Assert.Equal(primaryPin,await primary.ReadProviderPinAsync(default));
+    }
+
     [Fact]
     public async Task Issuer_secret_has_distinct_vault_binding_from_challenge_secret()
     {

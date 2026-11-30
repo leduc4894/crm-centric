@@ -15,12 +15,13 @@ internal sealed record CredentialIntent(Guid OperationId,Guid GenerationId,long 
 internal static class InstallationCredentialIntentStore
 {
     internal static async Task<CredentialIntent?> PrepareAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,Guid correlation,CancellationToken ct,bool issuerWorker=false)
+        string issuer,string subject,Guid correlation,CancellationToken ct,bool issuerWorker=false,string? providerPin=null)
     {
         if (tenant==Guid.Empty || installation==Guid.Empty || work==Guid.Empty || token<=0 || correlation==Guid.Empty ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject))
             throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await SetProviderPinAsync(connection,transaction,"challenge",providerPin,ct);
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return null;
         var fingerprint=Fingerprint(tenant,installation,issuer,subject,proof);
@@ -41,7 +42,10 @@ internal static class InstallationCredentialIntentStore
             create.Parameters.AddWithValue("operation",intent.OperationId); create.Parameters.AddWithValue("generation",intent.GenerationId);
             create.Parameters.AddWithValue("fingerprint",fingerprint); create.Parameters.AddWithValue("correlation",correlation);
             if (await create.ExecuteScalarAsync(ct) is not true)
+            {
+                if (providerPin is not null) return null;
                 throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",correlation,new InvalidOperationException());
+            }
         }
         try { await transaction.CommitAsync(ct); }
         catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",correlation,error); }
@@ -49,10 +53,11 @@ internal static class InstallationCredentialIntentStore
     }
 
     internal static async Task<bool> BeginWriteAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false)
+        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false,string? providerPin=null)
     {
         if (expected is null || expected.CorrelationId==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await SetProviderPinAsync(connection,transaction,"challenge",providerPin,ct);
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
@@ -73,10 +78,11 @@ internal static class InstallationCredentialIntentStore
     // Caller must already have read and verified the exact provider version.
     // This records that evidence only; it does not authorize delivery or activation.
     internal static async Task<bool> MarkStoredAfterVerificationAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false)
+        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false,string? providerPin=null)
     {
         if (expected is null || expected.CorrelationId==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await SetProviderPinAsync(connection,transaction,"challenge",providerPin,ct);
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
@@ -106,6 +112,15 @@ internal static class InstallationCredentialIntentStore
             if (await reader.ReadAsync(ct)) return new(reader.GetGuid(0),reader.GetGuid(1),reader.GetInt64(2),reader.GetString(3),reader.GetString(4),reader.IsDBNull(5) ? null : reader.GetInt64(5),reader.GetGuid(6));
             return null;
         }
+    }
+
+    internal static async Task SetProviderPinAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string purpose,string? pin,CancellationToken ct)
+    {
+        if (pin is null) return;
+        await using var command=new NpgsqlCommand("SELECT set_config($1,$2,true)",connection,transaction);
+        command.Parameters.AddWithValue(purpose=="challenge" ? "crm.challenge_vault_pin" : "crm.issuer_vault_pin");
+        command.Parameters.AddWithValue(pin);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     internal static string Fingerprint(Guid tenant,Guid installation,string issuer,string subject,VerifiedInstallationActivationProof proof)
