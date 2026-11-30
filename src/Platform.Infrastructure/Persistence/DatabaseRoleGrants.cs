@@ -61,6 +61,22 @@ public static class DatabaseRoleGrants
     internal static Task ValidateIssuerAuthorityReaderAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string applicationRole,CancellationToken ct) =>
         ValidateInstallationWorkerCoreAsync(connection,transaction,role,applicationRole,true,true,IssuerAuthorityReaderFunctions,ct);
 
+    private static readonly string[] BoundIssuerWrites = [
+        "platform.lookup_issuer_preparation_execution(uuid,uuid,uuid,bigint,bytea)",
+        "platform.create_bound_issuer_intent(uuid,uuid,uuid,bigint,bytea,uuid,text,text,text,text,text,text[],uuid)",
+        "platform.advance_bound_issuer_intent(uuid,uuid,uuid,bigint,bytea,uuid,text,text,text)",
+        "platform.confirm_bound_issuer_preparation(uuid,uuid,uuid,bigint,bytea,uuid[],uuid)"
+    ];
+    private static readonly string[] IssuerExecutorFunctions = [
+        ..BoundIssuerWrites, "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",
+        "platform.get_installation_activation_approval(uuid,uuid,text,text)", "platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)",
+        "platform.get_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,text)"
+    ];
+    internal static Task ApplyIssuerAuthorityExecutorAsync(NpgsqlConnection connection,string role,string applicationRole,CancellationToken ct) =>
+        ApplyInstallationRuntimeCoreAsync(connection,role,applicationRole,null,ct,IssuerExecutorFunctions);
+    internal static Task ValidateIssuerAuthorityExecutorAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string applicationRole,CancellationToken ct) =>
+        ValidateInstallationWorkerCoreAsync(connection,transaction,role,applicationRole,true,true,IssuerExecutorFunctions,ct);
+
     private static readonly string[] IssuerFunctions =
     [
         "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",
@@ -196,7 +212,7 @@ public static class DatabaseRoleGrants
                       OR (@runtime AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_'))
                       AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL)
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND (@function_search_path=ANY(p.proconfig)) IS TRUE
+                AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ((CASE WHEN p.oid IN (SELECT to_regprocedure(sig) FROM unnest(@hardened::text[]) sig) THEN 'search_path=pg_catalog, pg_temp' ELSE 'search_path=pg_catalog' END)=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
                     AND NOT has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION')
                     AND (NOT @runtime OR (p.proowner=(SELECT nspowner FROM pg_namespace WHERE nspname='platform')
@@ -211,12 +227,12 @@ public static class DatabaseRoleGrants
             )
             """, connection, transaction);
         var authorityBoundary = ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions);
-        command.Parameters.AddWithValue("function_search_path", authorityBoundary ? "search_path=pg_catalog, pg_temp" : "search_path=pg_catalog");
+        command.Parameters.AddWithValue("hardened", authorityBoundary ? functions : ReferenceEquals(functions,IssuerExecutorFunctions) ? BoundIssuerWrites : Array.Empty<string>());
         command.Parameters.AddWithValue("worker", workerRole);
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
-        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions) || authorityBoundary);
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions) || authorityBoundary || ReferenceEquals(functions,IssuerExecutorFunctions));
         command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");

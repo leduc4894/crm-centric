@@ -30,6 +30,8 @@ internal sealed class KeycloakClientProvision : IDisposable
     { this.client=client; this.loopbackFixture=loopbackFixture; this.identityScope=identityScope; }
     internal bool MatchesOrigin(string expected) => loopbackFixture || client.BaseAddress is not null &&
         string.Equals(client.BaseAddress.GetLeftPart(UriPartial.Authority),expected,StringComparison.Ordinal);
+    internal bool MatchesModuleRealm(string origin,string realm) =>
+        identityScope is not null && identityScope.Realm == realm && MatchesOrigin(origin);
     internal static string ClientIdFor(Guid installation,Guid generation,string audience) =>
         $"crm-install-{installation:N}-{generation:N}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(audience)))}";
 

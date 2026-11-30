@@ -83,6 +83,40 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         PublicKey.ImportParameters(new RSAParameters { Modulus=Base64UrlEncoder.DecodeBytes(key.GetProperty("n").GetString()!),Exponent=Base64UrlEncoder.DecodeBytes(key.GetProperty("e").GetString()!) });
     }
 
+    internal async Task<(string Token,Guid ScopeId)> CreateModuleAuthorityAsync(string realm,string actionScope,CancellationToken ct)
+    {
+        var admin=client!;
+        using var createdRealm=await admin.PostAsJsonAsync("admin/realms",new { realm,enabled=true,sslRequired="none",
+            attributes=new Dictionary<string,string>{["allowedProtocolMapperTypesForClientAdministrators"]="oidc-audience-mapper"} },ct);
+        createdRealm.EnsureSuccessStatusCode();
+        var path=$"admin/realms/{realm}";
+        const string id="module-authority";
+        var secret=Guid.NewGuid().ToString("N");
+        using var authority=await admin.PostAsJsonAsync(path+"/clients",new { clientId=id,secret,enabled=true,publicClient=false,
+            serviceAccountsEnabled=true,standardFlowEnabled=false,directAccessGrantsEnabled=false,fullScopeAllowed=true },ct);
+        authority.EnsureSuccessStatusCode();
+        var uuid=authority.Headers.Location!.Segments.Last();
+        using var account=JsonDocument.Parse(await admin.GetByteArrayAsync($"{path}/clients/{uuid}/service-account-user",ct));
+        using var management=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/clients?clientId=realm-management",ct));
+        var managementUuid=management.RootElement.EnumerateArray().Single().GetProperty("id").GetString();
+        using var role=JsonDocument.Parse(await admin.GetByteArrayAsync($"{path}/clients/{managementUuid}/roles/manage-clients",ct));
+        using var grant=await admin.PostAsJsonAsync($"{path}/users/{account.RootElement.GetProperty("id").GetString()}/role-mappings/clients/{managementUuid}",new[]{role.RootElement},ct);
+        grant.EnsureSuccessStatusCode();
+        using var scopes=JsonDocument.Parse(await admin.GetByteArrayAsync(path+"/client-scopes",ct));
+        Guid Scope(string name) => scopes.RootElement.EnumerateArray().Single(item=>item.GetProperty("name").GetString()==name).GetProperty("id").GetGuid();
+        using var bind=await admin.PutAsync($"{path}/clients/{uuid}/default-client-scopes/{Scope("kc-admin-api"):D}",null,ct);
+        bind.EnsureSuccessStatusCode();
+        using var businessScope=await admin.PostAsJsonAsync(path+"/client-scopes",new { name=actionScope,protocol="openid-connect",
+            attributes=new Dictionary<string,string>{["include.in.token.scope"]="true"} },ct);
+        businessScope.EnsureSuccessStatusCode();
+        using var login=new HttpClient { BaseAddress=Endpoint };
+        using var issued=await login.PostAsync($"realms/{realm}/protocol/openid-connect/token",new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=id,["client_secret"]=secret }),ct);
+        issued.EnsureSuccessStatusCode();
+        using var body=JsonDocument.Parse(await issued.Content.ReadAsByteArrayAsync(ct));
+        return (body.RootElement.GetProperty("access_token").GetString()!,Scope("service_account"));
+    }
+
     internal async Task<HttpResponseMessage> IntrospectAsync(byte[] body,string? authorization,CancellationToken ct)
     {
         using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token/introspect");

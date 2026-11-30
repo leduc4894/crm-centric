@@ -118,6 +118,73 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await current.RollbackAsync();
     }
 
+    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault)
+    {
+        var credential = await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,
+            "issuer","subject",Guid.NewGuid(),vault,default);
+        Assert.Equal(CredentialProvisionResult.Stored,credential.Result);
+        await using var issuer = new KeycloakGateFixture();
+        await issuer.StartAsync("https://receiver.example",default);
+        var module = await issuer.CreateModuleAuthorityAsync("modules","demo.actions.invoke",default);
+        using var keycloak = KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint, new KeycloakModuleIdentityScope("modules","fixture",module.ScopeId));
+        await using var tls = await IssuerAuthorityTlsFixture.StartAsync();
+        tls.PrimeCurrentCrl();
+        var peerRole = "issuer_peer_"+Guid.NewGuid().ToString("N");
+        var authorityRole = "issuer_execute_"+Guid.NewGuid().ToString("N");
+        await using var claimant = await CreateAuthorityLoginAsync(peerRole);
+        await using var authority = await CreateAuthorityLoginAsync(authorityRole);
+        await DatabaseRoleGrants.ApplyIssuerAuthorityClaimantAsync(owner,peerRole,db.ApplicationRole,default);
+        await DatabaseRoleGrants.ApplyIssuerAuthorityExecutorAsync(owner,authorityRole,db.ApplicationRole,default);
+        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,tls.Client.GetCertHash(HashAlgorithmName.SHA256));
+        await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
+        var token = Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
+        var request = IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
+            workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
+        Task<IssuerProvisionOutcome> Prepare(X509Certificate2 caller) => tls.ExchangeAsync(caller,tls.ServerFingerprint,(stream,ct) =>
+            IssuerAuthorityPreparation.PrepareAsync(authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
+                "https://issuer.example","modules","module-gate",vault,keycloak,module.Token,ct));
+        var denied = await Prepare(tls.Other);
+        Assert.Equal(IssuerProvisionResult.GuardRejected,denied.Result);
+        Assert.Equal(request.Correlation,denied.CorrelationId);
+        var prepared = await Prepare(tls.Client);
+        Assert.Equal(IssuerProvisionResult.Disabled,prepared.Result);
+        Assert.Equal(request.Correlation,prepared.CorrelationId);
+        await using (var inspect = new NpgsqlCommand("SELECT operation_id,generation_id,binding_fingerprint,audience FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2 AND state='client_disabled'",owner))
+        {
+            inspect.Parameters.Add(new NpgsqlParameter { Value=tenant });
+            inspect.Parameters.Add(new NpgsqlParameter { Value=work });
+            await using var rows=await inspect.ExecuteReaderAsync();
+            Assert.True(await rows.ReadAsync());
+            var binding=new VaultSecretBinding(rows.GetGuid(0),rows.GetGuid(1),"issuer-client",rows.GetString(2));
+            var clientId=KeycloakClientProvision.ClientIdFor(installation,rows.GetGuid(1),rows.GetString(3));
+            using var secret=await vault.ReadExactAsync(binding,1,default);
+            using var oidc=new HttpClient { BaseAddress=issuer.Endpoint };
+            using var refused=await oidc.PostAsync("realms/modules/protocol/openid-connect/token",new FormUrlEncodedContent(
+                new Dictionary<string,string> { ["grant_type"]="client_credentials",["client_id"]=clientId,["client_secret"]=Base64Url.EncodeToString(secret.Bytes.Span) }));
+            Assert.Equal(HttpStatusCode.Unauthorized,refused.StatusCode);
+            Assert.False(await rows.ReadAsync());
+        }
+        Assert.Equal(IssuerProvisionResult.Disabled,(await Prepare(tls.Client)).Result);
+        Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1 AND work_id=$2 AND claim_token=$3",tenant,work,token));
+        Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
+            Exec(authority,"SELECT platform.advance_installation_issuer_provision_intent($1,$2,$3,$4,'issuer','subject',$5,'x','client_creating','client_disabled')",tenant,installation,work,token,Guid.NewGuid()))).SqlState);
+        await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL",tenant);
+        Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+    }
+
+    private async Task<NpgsqlConnection> CreateAuthorityLoginAsync(string role)
+    {
+        var password = Guid.NewGuid().ToString("N");
+        await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS");
+        await Exec(admin, $"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
+        var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
+            Username=role, Password=password, Pooling=false
+        }.ConnectionString);
+        await connection.OpenAsync();
+        return connection;
+    }
+
     private async Task CheckAuthorityLeaseBindingAsync(Guid installation)
     {
         const string claimSql = "SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)";
@@ -128,19 +195,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var otherPeer = tls.Other.GetCertHash(HashAlgorithmName.SHA256);
         var peerRole = "issuer_peer_" + Guid.NewGuid().ToString("N");
         var authorityRole = "issuer_auth_" + Guid.NewGuid().ToString("N");
-        async Task<NpgsqlConnection> Login(string role)
-        {
-            var password = Guid.NewGuid().ToString("N");
-            await Exec(admin, $"CREATE ROLE {PostgresFixture.Quote(role)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS");
-            await Exec(admin, $"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(role)}");
-            var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) {
-                Username=role, Password=password, Pooling=false
-            }.ConnectionString);
-            await connection.OpenAsync();
-            return connection;
-        }
-        await using var claimant = await Login(peerRole);
-        await using var authority = await Login(authorityRole);
+        await using var claimant = await CreateAuthorityLoginAsync(peerRole);
+        await using var authority = await CreateAuthorityLoginAsync(authorityRole);
         await DatabaseRoleGrants.ApplyIssuerAuthorityClaimantAsync(owner,peerRole,db.ApplicationRole,default);
         await DatabaseRoleGrants.ApplyIssuerAuthorityReaderAsync(owner,authorityRole,db.ApplicationRole,default);
         var wrongInstallation = Guid.NewGuid();
@@ -2953,6 +3009,7 @@ print(r.stdout.strip())
     [InlineData("combined-preparation")]
     [InlineData("multi-origin-preparation")]
     [InlineData("worker-preparation")]
+    [InlineData("bound-module-preparation")]
     [InlineData("write-missing")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
@@ -3116,7 +3173,7 @@ print(r.stdout.strip())
                 if (scenario!="valid") { process.Kill(entireProcessTree:true); await process.WaitForExitAsync(timeout.Token); }
                 await using var app=new NpgsqlConnection(db.ApplicationConnectionString); await app.OpenAsync();
                 await Exec(app,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
-                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,scenario is "activation-preflight" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" ? new[] { "demo.actions.invoke" } : Array.Empty<string>(),scenario=="multi-origin-preparation" ? new[] { secondOrigin } : Array.Empty<string>(),Guid.NewGuid()));
+                var approval=Assert.IsType<Guid>(await Exec(app,"SELECT platform.request_installation_approval($1,'issuer','subject',$2,$3,$4,$5,$6,$7)",installation,revision,Convert.ToHexStringLower(SHA256.HashData(body)),schemaHashes,scenario is "activation-preflight" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" ? new[] { "demo.actions.invoke" } : Array.Empty<string>(),scenario=="multi-origin-preparation" ? new[] { secondOrigin } : Array.Empty<string>(),Guid.NewGuid()));
                 if (scenario=="trust-revoked")
                 {
                     var revoked=Encoding.UTF8.GetBytes(JsonSerializer.Serialize(trust).Replace("\"active\"","\"revoked\"",StringComparison.Ordinal));
@@ -3148,9 +3205,9 @@ print(r.stdout.strip())
                 }
                 if (scenario!="valid") result=await Exec(owner,"SELECT result FROM platform.installation_approval_requests WHERE tenant_id=$1 AND id=$2",tenant,approval);
                 Assert.Equal(expected,result);
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
-                if (scenario is "valid" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid")
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid" ? "activating" : "pending_approval",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+                Assert.Equal(scenario is "valid" or "concurrent" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid" ? 1L : 0L,await Exec(owner,"SELECT count(*) FROM platform.installation_approvals WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                if (scenario is "valid" or "begin-unknown" or "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid")
                 {
                     var activationToken=(long)(await Exec(owner,"SELECT claim_token FROM platform.claim_installation_activation_work($1)",tenant))!;
                     var correlation=Guid.NewGuid();
@@ -3177,15 +3234,20 @@ print(r.stdout.strip())
                     Assert.Null(await Exec(owner,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",other,installation,work,activationToken));
                     var deniedRead=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT operation_id FROM platform.get_installation_credential_intent($1,$2,$3,$4,'issuer','subject')",tenant,installation,work,activationToken));
                     Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedRead.SqlState);
-                    if (scenario is "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid")
+                    if (scenario is "provision" or "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation" or "write-missing" or "write-recover" or "write-revoked" or "retire" or "retire-unavailable" or "retire-commit-unknown" or "retire-audit-failure" or "activation-permit" or "activation-permit-policy-changed" or "activation-permit-trust-revoked" or "activation-permit-delivery-missing" or "activation-permit-expired" or "activation-connector" or "activation-connector-commit-unknown" or "activation-connector-real-unknown" or "activation-http" or "activation-http-redirect" or "activation-http-invalid" or "activation-http-duplicate-type" or "activation-http-oversized" or "activation-http-untrusted" or "activation-http-health-invalid" or "activation-delivery" or "activation-delivery-audit-failure" or "activation-delivery-commit-unknown" or "activation-delivery-revoked" or "activation-preflight" or "activation-preflight-policy" or "activation-preflight-revoked" or "activation-preflight-retired" or "activation-preflight-health-expired" or "activation-preflight-health-invalid")
                     {
                         if (scenario is "write-missing" or "write-recover" or "write-revoked") Assert.True(await InstallationCredentialIntentStore.BeginWriteAsync(owner,tenant,installation,work,activationToken,"issuer","subject",prepared,default));
                         await using var vault=new VaultFixture(); await vault.StartAsync();
                         using var provider=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
                         var binding=new VaultSecretBinding(operation,generation,"challenge",fingerprint);
-                        if (scenario is "combined-preparation" or "multi-origin-preparation" or "worker-preparation")
+                        if (scenario is "combined-preparation" or "multi-origin-preparation" or "worker-preparation" or "bound-module-preparation")
                         {
                             await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                            if (scenario == "bound-module-preparation")
+                            {
+                                await CheckBoundModulePreparationAsync(installation, activationToken, provider);
+                                return;
+                            }
                             var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");
                             await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(issuerRole)} LOGIN PASSWORD '{issuerPassword}' NOSUPERUSER NOBYPASSRLS");
                             await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(issuerRole)}");

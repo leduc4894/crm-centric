@@ -52,8 +52,7 @@ internal sealed record IssuerAuthorityLeaseEvidence(string ActorIssuer,string Ac
 // An authenticated lease lookup only. This result is not authorization to issue credentials.
 internal static class IssuerAuthorityLeaseReader
 {
-    internal static async Task<IssuerAuthorityLeaseEvidence> ResolveAsync(NpgsqlConnection database,string role,string applicationRole,
-        IssuerAuthorityRequest request,SslStream server,IReadOnlyCollection<X509Certificate2> trustedRoots,CancellationToken ct)
+    internal static IntegrationReceiverCertificateEvidence VerifyPeer(IssuerAuthorityRequest request,SslStream server,IReadOnlyCollection<X509Certificate2> trustedRoots)
     {
         BootstrapProcessingException Denied(string reason) => new(reason,request.Correlation,new InvalidOperationException());
         if (!server.IsAuthenticated || !server.IsServer || !server.IsMutuallyAuthenticated ||
@@ -61,6 +60,15 @@ internal static class IssuerAuthorityLeaseReader
             throw Denied("INSTALL_ISSUER_PEER_INVALID");
         var identity = IntegrationReceiverCertificateVerifier.VerifyChain(peer,trustedRoots,DateTimeOffset.UtcNow);
         if (identity is null) throw Denied("INSTALL_ISSUER_PEER_INVALID");
+
+        return identity;
+    }
+
+    internal static async Task<IssuerAuthorityLeaseEvidence> ResolveAsync(NpgsqlConnection database,string role,string applicationRole,
+        IssuerAuthorityRequest request,SslStream server,IReadOnlyCollection<X509Certificate2> trustedRoots,CancellationToken ct)
+    {
+        BootstrapProcessingException Denied(string reason) => new(reason,request.Correlation,new InvalidOperationException());
+        var identity = VerifyPeer(request,server,trustedRoots);
 
         try
         {

@@ -16,7 +16,7 @@ internal sealed record IssuerProvisionIntent(Guid OperationId,Guid GenerationId,
 internal static class InstallationIssuerIntentStore
 {
     internal static async Task<bool> AdvanceAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,string issuer,string subject,
-        IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false)
+        IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false,IssuerAuthorityPeer? authority=null)
     {
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
@@ -25,7 +25,9 @@ internal static class InstallationIssuerIntentStore
         if (challenge is null || challenge.State!="stored" || challenge.VaultVersion!=1 || challenge.OperationId!=expected.ChallengeOperationId ||
             challenge.GenerationId!=expected.GenerationId || challenge.ApprovalRevision!=expected.ApprovalRevision || proof.ApprovalRevision!=expected.ApprovalRevision ||
             challenge.Fingerprint!=InstallationCredentialIntentStore.Fingerprint(tenant,installation,issuer,subject,proof)) return false;
-        await using var command=new NpgsqlCommand("SELECT platform.advance_installation_issuer_provision_intent(@tenant,@installation,@work,@token,@issuer,@subject,@operation,@fingerprint,@from,@to)",connection,transaction);
+        await using var command=new NpgsqlCommand(authority is null ? "SELECT platform.advance_installation_issuer_provision_intent(@tenant,@installation,@work,@token,@issuer,@subject,@operation,@fingerprint,@from,@to)" :
+            "SELECT platform.advance_bound_issuer_intent(@tenant,@installation,@work,@token,@peer,@operation,@fingerprint,@from,@to)",connection,transaction);
+        if (authority is not null) command.Parameters.AddWithValue("peer",authority.Fingerprint());
         command.Parameters.AddWithValue("tenant",tenant); command.Parameters.AddWithValue("installation",installation); command.Parameters.AddWithValue("work",work); command.Parameters.AddWithValue("token",token);
         command.Parameters.AddWithValue("issuer",issuer); command.Parameters.AddWithValue("subject",subject); command.Parameters.AddWithValue("operation",expected.OperationId);
         command.Parameters.AddWithValue("fingerprint",expected.Fingerprint); command.Parameters.AddWithValue("from",from); command.Parameters.AddWithValue("to",to);
@@ -36,7 +38,7 @@ internal static class InstallationIssuerIntentStore
     }
 
     internal static async Task<IssuerProvisionIntent?> PrepareAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null,bool issuerWorker=false)
+        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null,bool issuerWorker=false,IssuerAuthorityPeer? authority=null)
     {
         if (tenant==Guid.Empty || installation==Guid.Empty || work==Guid.Empty || token<=0 || correlation==Guid.Empty ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject) || realm is "." or ".." ||
@@ -47,6 +49,11 @@ internal static class InstallationIssuerIntentStore
         try { if (InstallationManifestProjection.Origin(admin)!=adminOrigin) return null; }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException) { return null; }
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        if (authority is not null)
+        {
+            var bound=await authority.ReadLockedAsync(connection,transaction,ct);
+            if (bound is null || bound.ActorIssuer!=issuer || bound.ActorSubject!=subject) return null;
+        }
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return null;
         var challenge=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
@@ -89,7 +96,9 @@ internal static class InstallationIssuerIntentStore
         var result=await ReadAsync();
         if (result is null)
         {
-            await using var create=new NpgsqlCommand("SELECT platform.create_installation_issuer_provision_intent(@tenant,@installation,@work,@token,@issuer,@subject,@operation,@fingerprint,@origin,@realm,@audience,@gate,@scopes,@correlation)",connection,transaction);
+            await using var create=new NpgsqlCommand(authority is null ? "SELECT platform.create_installation_issuer_provision_intent(@tenant,@installation,@work,@token,@issuer,@subject,@operation,@fingerprint,@origin,@realm,@audience,@gate,@scopes,@correlation)" :
+                "SELECT platform.create_bound_issuer_intent(@tenant,@installation,@work,@token,@peer,@operation,@fingerprint,@origin,@realm,@audience,@gate,@scopes,@correlation)",connection,transaction);
+            if (authority is not null) create.Parameters.AddWithValue("peer",authority.Fingerprint());
             create.Parameters.AddWithValue("tenant",tenant); create.Parameters.AddWithValue("installation",installation); create.Parameters.AddWithValue("work",work); create.Parameters.AddWithValue("token",token);
             create.Parameters.AddWithValue("issuer",issuer); create.Parameters.AddWithValue("subject",subject); create.Parameters.AddWithValue("operation",Guid.NewGuid()); create.Parameters.AddWithValue("fingerprint",fingerprint);
             create.Parameters.AddWithValue("origin",adminOrigin); create.Parameters.AddWithValue("realm",realm); create.Parameters.AddWithValue("audience",audience); create.Parameters.AddWithValue("gate",gateAudience);
