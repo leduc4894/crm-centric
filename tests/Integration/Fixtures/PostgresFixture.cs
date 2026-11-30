@@ -6,16 +6,20 @@ using Xunit;
 
 namespace Integration.Fixtures;
 
-public sealed class PostgresFixture(bool stableHostPort = false, bool durableCommits = false) : IAsyncLifetime
+public sealed class PostgresFixture(bool stableHostPort = false, bool durableCommits = false, string? disabledDurabilitySetting = null) : IAsyncLifetime
 {
-    public PostgreSqlContainer Container { get; } = CreateContainer(stableHostPort, durableCommits);
+    public PostgreSqlContainer Container { get; } = CreateContainer(stableHostPort, durableCommits, disabledDurabilitySetting);
 
-    private static PostgreSqlContainer CreateContainer(bool stableHostPort, bool durableCommits)
+    private static PostgreSqlContainer CreateContainer(bool stableHostPort, bool durableCommits, string? disabledDurabilitySetting)
     {
         var builder = new PostgreSqlBuilder(
             ContainerImages.Pins["POSTGRES_IMAGE"])
             .WithPassword(Guid.NewGuid().ToString("N"));
-        if (durableCommits)
+        if (disabledDurabilitySetting is not (null or "fsync" or "full_page_writes"))
+            throw new ArgumentOutOfRangeException(nameof(disabledDurabilitySetting));
+        if (disabledDurabilitySetting is not null)
+            builder = builder.WithCommand("-c", "fsync=on", "-c", "full_page_writes=on", "-c", disabledDurabilitySetting + "=off");
+        else if (durableCommits)
             builder = builder.WithCommand("-c", "fsync=on", "-c", "synchronous_commit=on", "-c", "full_page_writes=on");
         if (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") is { } owner)
             builder = builder.WithLabel("io.crm-centric.ci-owner", owner);

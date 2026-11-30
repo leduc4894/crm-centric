@@ -130,6 +130,39 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         Assert.Equal(1L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{owner}'"));
     }
 
+    [Theory]
+    [InlineData("fsync")]
+    [InlineData("full_page_writes")]
+    public async Task Membership_cutover_baseline_rejects_unsafe_witness(string setting)
+    {
+        await using var external = new PostgresFixture(disabledDurabilitySetting:setting);
+        await external.InitializeAsync();
+        await using var owner = new NpgsqlConnection(external.MigrationConnectionString);
+        await owner.OpenAsync();
+        await PostgresFixture.ExecuteAsync(owner,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/membership-baseline-witness.sql")));
+        await using var identity = new NpgsqlCommand("SELECT id FROM membership_witness.identity",owner);
+        var stream = (Guid)(await identity.ExecuteScalarAsync())!;
+        var arguments = $"'{stream}','{tenant}',decode(repeat('01',32),'hex')";
+        async Task Denied(string function)
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => PostgresFixture.ExecuteAsync(owner,$"SELECT membership_witness.{function}({arguments})"));
+            Assert.Equal("MEMBERSHIP_WITNESS_DURABILITY_UNSAFE",error.MessageText);
+        }
+        await Denied("enroll");
+        await PostgresFixture.ExecuteAsync(owner,"ALTER TABLE membership_witness.baselines DISABLE TRIGGER check_baseline_commit");
+        await PostgresFixture.ExecuteAsync(owner,$"INSERT INTO membership_witness.baselines VALUES ('{tenant}',decode(repeat('01',32),'hex'))");
+        await Denied("matches");
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/membership-cutover-freeze.sql")));
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/membership-baseline.sql")));
+        await Execute($"SELECT membership_cutover.freeze('{tenant}')");
+        foreach (var enroll in new[]{false,true})
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => MembershipBaseline.CheckAsync(db.MigrationConnectionString,
+                external.MigrationConnectionString,tenant,stream,enroll,default));
+            Assert.Equal("MEMBERSHIP_WITNESS_DURABILITY_UNSAFE",error.MessageText);
+        }
+    }
+
     [Fact]
     public async Task Membership_cutover_baseline_requires_frozen_rows_and_independent_confirmation()
     {
@@ -141,13 +174,57 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         await installer.OpenAsync();
         await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-baseline-witness.sql")));
         var witnessRole = PostgresFixture.Quote(remote.ApplicationRole);
-        await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA membership_witness TO {witnessRole}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA membership_witness TO {witnessRole}");
+        await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA membership_witness TO {witnessRole}; GRANT EXECUTE ON FUNCTION membership_witness.enroll(uuid,uuid,bytea),membership_witness.matches(uuid,uuid,bytea) TO {witnessRole}");
         await using var id = new NpgsqlCommand("SELECT id FROM membership_witness.identity",installer);
         var stream = (Guid)(await id.ExecuteScalarAsync())!;
-        var crm = db.MigrationConnectionString;
-        var witness = remote.ApplicationConnectionString;
+        async Task<string> CreateReader(PostgresFixture fixture, string schema, string function)
+        {
+            await using var admin = new NpgsqlConnection(fixture.AdminConnectionString);
+            await admin.OpenAsync();
+            var password = Guid.NewGuid().ToString("N");
+            const string reader = "baseline_reader";
+            await PostgresFixture.ExecuteAsync(admin,$"""
+                CREATE ROLE {reader} LOGIN PASSWORD '{password}';
+                GRANT CONNECT ON DATABASE {PostgresFixture.Quote(fixture.DatabaseName)} TO {reader};
+                GRANT USAGE ON SCHEMA {schema} TO {reader};
+                GRANT EXECUTE ON FUNCTION {schema}.{function} TO {reader};
+                """);
+            return new NpgsqlConnectionStringBuilder(fixture.ApplicationConnectionString){Username=reader,Password=password}.ConnectionString;
+        }
+        async Task Deny(string profile, string sql)
+        {
+            await using var user = new NpgsqlConnection(profile);
+            await user.OpenAsync();
+            var error = await Assert.ThrowsAsync<PostgresException>(() => PostgresFixture.ExecuteAsync(user,sql));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
+        }
+        var crm = await CreateReader(db,"membership_cutover","digest(uuid)");
+        var verifier = await CreateReader(remote,"membership_witness","matches(uuid,uuid,bytea)");
+        await Deny(crm,"SELECT * FROM platform.memberships");
+        await Deny(crm,"SELECT * FROM platform.invites");
+        await Deny(verifier,$"SELECT membership_witness.enroll('{stream}','{tenant}',decode(repeat('01',32),'hex'))");
+        await Deny(verifier,"SELECT * FROM membership_witness.baselines");
+        await PostgresFixture.ExecuteAsync(installer,"""
+            CREATE FUNCTION membership_witness.fixture_durable() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'fixture commit not durable'; END IF; RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER fixture_durable AFTER INSERT ON membership_witness.baselines
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION membership_witness.fixture_durable();
+            """);
+        var witness = new NpgsqlConnectionStringBuilder(remote.ApplicationConnectionString){Options="-c synchronous_commit=off"}.ConnectionString;
+        await using (var writer = new NpgsqlConnection(witness))
+        {
+            await writer.OpenAsync();
+            await using var transaction = await writer.BeginTransactionAsync();
+            var arguments = $"'{stream}','{Guid.NewGuid()}',decode(repeat('02',32),'hex')";
+            await PostgresFixture.ExecuteAsync(writer,$"SELECT membership_witness.enroll({arguments})");
+            await using var premature = new NpgsqlCommand($"SELECT membership_witness.matches({arguments})",writer,transaction);
+            Assert.Equal(false,await premature.ExecuteScalarAsync());
+            await PostgresFixture.ExecuteAsync(writer,"SET LOCAL synchronous_commit=off");
+            var error = await Assert.ThrowsAsync<PostgresException>(() => transaction.CommitAsync());
+            Assert.Equal("MEMBERSHIP_WITNESS_DURABILITY_UNSAFE",error.MessageText);
+        }
         Task<bool> Check(Guid t, bool enroll = false) =>
-            MembershipBaseline.CheckAsync(crm,witness,t,stream,enroll,default);
+            MembershipBaseline.CheckAsync(crm,enroll ? witness : verifier,t,stream,enroll,default);
         Assert.False(await Check(tenant,true));
         await Execute($"""
             INSERT INTO platform.invites(tenant_id,id,token_hash,email,normalized_email,role,created_at,expires_at)
@@ -192,7 +269,7 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         const string restoredDb = "membership_pre_revocation";
         Assert.Equal(0,(await db.Container.ExecAsync(["createdb","-U","postgres",restoredDb])).ExitCode);
         Assert.Equal(0,(await db.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",restoredDb,backup])).ExitCode);
-        var restored = new NpgsqlConnectionStringBuilder(crm) { Database=restoredDb }.ConnectionString;
+        var restored = new NpgsqlConnectionStringBuilder(db.MigrationConnectionString) { Database=restoredDb }.ConnectionString;
         Assert.False(await MembershipBaseline.CheckAsync(restored,witness,tenant,stream,false,default));
         await using (var clone = new NpgsqlConnection(restored))
         {
