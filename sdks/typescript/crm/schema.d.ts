@@ -395,14 +395,14 @@ export interface paths {
         post?: never;
         /**
          * uninstallModule
-         * @description Tombstone, revoke keys, cancel unsent actions, preserve immutable history.
+         * @description Tombstone, revoke keys, cancel unsent actions, preserve immutable history. Cancellation during credential preparation returns 503 INSTALL_DISABLE_PENDING while provider retirement remains outstanding. Retry with the original If-Match.
          */
         delete: operations["uninstallModule"];
         options?: never;
         head?: never;
         /**
          * changeInstallationState
-         * @description disabled revokes inbound/outbound credentials and prevents new claims; active requires fresh credentials/challenge and current approval. In-flight remote work follows documented disable semantics.
+         * @description disabled revokes inbound/outbound credentials and prevents new claims; active requires fresh credentials/challenge and current approval. Cancellation during credential preparation returns 503 INSTALL_DISABLE_PENDING while provider retirement remains outstanding.
          */
         patch: operations["changeInstallationState"];
         trace?: never;

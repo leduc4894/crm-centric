@@ -1135,6 +1135,6 @@
   "generatorVersion": "5.8.8+ce4c7ce4cf80499e40e9690bd1261c337683194a",
   "includePaths": [],
   "rootNamespace": "Crm.Client",
-  "specFileHash": "1a4f7caf2613aac821fedd3d08c5fd7e1a03a0e7374c1aab14d6f4c331a174b2",
+  "specFileHash": "fdc11c8ed4f54ec24a2ccd9646f8cfeb3e6111e968a0581db039fb07e03b8d3f",
   "specVersion": "3.1"
 }

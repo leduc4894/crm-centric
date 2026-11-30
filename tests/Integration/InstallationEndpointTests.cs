@@ -94,6 +94,24 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         using (var stale=await Retry(tenant,"admin")) Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
         using (var crossTenant=await Retry(other,"other")) Assert.Equal(HttpStatusCode.NotFound,crossTenant.StatusCode);
         using (var nonAdmin=await Retry(tenant,"agent")) Assert.Equal(HttpStatusCode.Forbidden,nonAdmin.StatusCode);
+        await Execute("INSERT INTO platform.installation_credential_intents(tenant_id,operation_id,installation_id,work_id,approval_revision,generation_id,purpose,binding_fingerprint,actor_issuer,actor_subject,correlation_id,state) VALUES($1,$2,$3,$4,3,$5,'challenge',repeat('a',64),$6,'admin',$7,'writing')",
+            tenant,Guid.NewGuid(),installation,work,Guid.NewGuid(),issuer.Issuer.AbsoluteUri,Guid.NewGuid());
+        async Task<HttpResponseMessage> Cancel()
+        {
+            using var cancel=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{installation:D}");
+            cancel.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
+            cancel.Headers.Add("X-Tenant-Id",tenant.ToString());
+            cancel.Headers.TryAddWithoutValidation("If-Match","\"v4\"");
+            return await client.SendAsync(cancel);
+        }
+        foreach (var send in new Func<Task<HttpResponseMessage>>[] { Cancel,Cancel,()=>Get(installation,tenant),()=>List(tenant) })
+        {
+            using var pending=await send();
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,pending.StatusCode);
+            using var problem=JsonDocument.Parse(await pending.Content.ReadAsStringAsync());
+            Assert.Equal("INSTALL_DISABLE_PENDING",problem.RootElement.GetProperty("reasonToken").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(problem.RootElement.GetProperty("correlationId").GetString()));
+        }
     }
 
     [Fact]
@@ -497,7 +515,12 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
         await using (var third=new NpgsqlConnection(db.MigrationConnectionString))
         {
             await first.OpenAsync(); await second.OpenAsync(); await third.OpenAsync();
-            await using (var selectTenant=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)",third)) { selectTenant.Parameters.AddWithValue(tenant.ToString()); await selectTenant.ExecuteNonQueryAsync(); }
+            foreach (var session in new[] { first,second,third })
+            {
+                await using var selectTenant=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)",session);
+                selectTenant.Parameters.AddWithValue(tenant.ToString());
+                await selectTenant.ExecuteNonQueryAsync();
+            }
             await using var tx=await first.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             async Task<object?> Begin(NpgsqlConnection connection,NpgsqlTransaction? transaction)
             {

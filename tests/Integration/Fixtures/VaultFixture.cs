@@ -12,6 +12,7 @@ internal sealed class VaultFixture : IAsyncDisposable
 {
     private IContainer? container;
     private HttpClient? admin;
+    private string unsealKey="";
     internal Uri Endpoint { get; private set; }=null!;
     internal string Token { get; private set; }="";
     internal async Task StartAsync()
@@ -33,13 +34,20 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var initialize=await admin.PostAsJsonAsync("v1/sys/init",new { secret_shares=1,secret_threshold=1 });
         if (initialize.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_INIT_FAILED");
         using var initialized=JsonDocument.Parse(await initialize.Content.ReadAsByteArrayAsync());
-        var unseal=initialized.RootElement.GetProperty("keys_base64")[0].GetString()!;
+        unsealKey=initialized.RootElement.GetProperty("keys_base64")[0].GetString()!;
         Token=initialized.RootElement.GetProperty("root_token").GetString()!;
-        using var unlocked=await admin.PostAsJsonAsync("v1/sys/unseal",new { key=unseal });
+        using var unlocked=await admin.PostAsJsonAsync("v1/sys/unseal",new { key=unsealKey });
         if (unlocked.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("VAULT_FIXTURE_UNSEAL_FAILED");
         admin.DefaultRequestHeaders.TryAddWithoutValidation("X-Vault-Token",Token);
         using var mount=await admin.PostAsJsonAsync("v1/sys/mounts/fixture",new { type="kv",options=new { version="2" } });
         if (mount.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_MOUNT_FAILED");
+    }
+    internal async Task SetSealedAsync(bool sealedState)
+    {
+        using var response=sealedState
+            ? await admin!.PutAsync("v1/sys/seal",null)
+            : await admin!.PutAsJsonAsync("v1/sys/unseal",new { key=unsealKey });
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("VAULT_FIXTURE_SEAL_TRANSITION_FAILED");
     }
     internal async Task<HttpStatusCode> SoftDeleteAsync(Guid operation,Guid generation)
     {
@@ -102,7 +110,7 @@ internal sealed class VaultFixture : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        admin?.Dispose(); Token="";
+        admin?.Dispose(); Token=""; unsealKey="";
         if (container is not null) await container.DisposeAsync();
     }
     public override string ToString() => nameof(VaultFixture);

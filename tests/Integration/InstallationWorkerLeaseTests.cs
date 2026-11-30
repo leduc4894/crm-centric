@@ -132,7 +132,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         }
     }
 
-    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions)
+    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions,string? cancelDuring)
     {
         var credential = await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,
             "issuer","subject",Guid.NewGuid(),vault,default);
@@ -194,6 +194,80 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             return;
         }
         Assert.False(await Confirm([]));
+        var cancellingRevision=Assert.IsType<long>(await Exec(owner,"SELECT revision FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+        var cancellationCorrelation=Guid.NewGuid();
+        async Task<object?> Cancel(NpgsqlConnection? session=null) => await Exec(session ?? owner,"SELECT platform.request_installation_uninstall($1,$2,'issuer','subject',$3,$4)",tenant,installation,cancellingRevision,cancellationCorrelation);
+        async Task CheckCancellation()
+        {
+            Assert.Equal("forbidden",await Exec(owner,"SELECT platform.request_installation_uninstall($1,$2,'issuer','unknown',$3,$4)",tenant,installation,cancellingRevision,Guid.NewGuid()));
+            Assert.Equal("unavailable",await Exec(owner,"SELECT platform.request_installation_uninstall($1,$2,'issuer','subject',$3,$4)",other,installation,cancellingRevision,Guid.NewGuid()));
+            Assert.Equal("stale",await Exec(owner,"SELECT platform.request_installation_uninstall($1,$2,'issuer','subject',$3,$4)",tenant,installation,cancellingRevision-1,Guid.NewGuid()));
+            await using var duplicateSession=new NpgsqlConnection(db.MigrationConnectionString);
+            await duplicateSession.OpenAsync();
+            await Exec(duplicateSession,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+            Assert.All(await Task.WhenAll(Cancel(),Cancel(duplicateSession)),value=>Assert.Equal("pending",value));
+            Assert.Equal("pending",await Cancel());
+            Assert.Equal("disabled",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+            Assert.True(Assert.IsType<bool>(await Exec(owner,"SELECT platform.installation_disable_pending($1,$2)",tenant,installation)));
+            Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.uninstall_requested' AND correlation_id=$3",tenant,installation,cancellationCorrelation.ToString()));
+            Assert.Equal(true,await Exec(owner,"SELECT active_generation_id IS NULL FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+            await using var rollback=new NpgsqlConnection(db.MigrationConnectionString);
+            await rollback.OpenAsync();
+            await using var transaction=await rollback.BeginTransactionAsync();
+            var migrator=new Platform.Infrastructure.Persistence.Migrations.ActivatingCancellation();
+            var down=migrator.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>().First().Sql;
+            var refused=await Assert.ThrowsAsync<PostgresException>(()=>Exec(rollback,down));
+            Assert.Contains("preparation cancellation exists",refused.MessageText);
+            await transaction.RollbackAsync();
+        }
+        async Task VerifyFixtureRetirement(VaultSecretBinding issuerBinding)
+        {
+            // Exercise the existing restricted retirement adapter against both real paths.
+            // No adapter observation substitutes for durable production retirement receipts.
+            using var retirement=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",await vaultServer.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
+            await vaultServer.SetSealedAsync(true);
+            try
+            {
+                var outage=await Assert.ThrowsAsync<VaultSecretException>(()=>retirement.ObserveRetirementAsync(issuerBinding,1,default));
+                Assert.Equal("VAULT_RETIRE_UNKNOWN",outage.Reason);
+                Assert.NotEqual(Guid.Empty,outage.CorrelationId);
+                Assert.Equal("pending",await Cancel());
+            }
+            finally { await vaultServer.SetSealedAsync(false); }
+            VaultSecretBinding challenge;
+            await using (var lookup=new NpgsqlCommand("SELECT operation_id,generation_id,binding_fingerprint FROM platform.installation_credential_intents WHERE tenant_id=$1 AND installation_id=$2",owner))
+            {
+                lookup.Parameters.AddWithValue(tenant);
+                lookup.Parameters.AddWithValue(installation);
+                await using var result=await lookup.ExecuteReaderAsync();
+                Assert.True(await result.ReadAsync());
+                challenge=new(result.GetGuid(0),result.GetGuid(1),"challenge",result.GetString(2));
+                Assert.False(await result.ReadAsync());
+            }
+            foreach (var binding in new[] { issuerBinding,challenge })
+            {
+                Assert.True(await retirement.RetirementPolicyIsSafeAsync(binding,default));
+                Assert.Equal(VaultRetirementObservation.Present,await retirement.ObserveRetirementAsync(binding,1,default));
+                await retirement.RetireExactAsync(binding,1,default);
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                while (true)
+                {
+                    try
+                    {
+                        Assert.Equal(VaultRetirementObservation.Retired,await retirement.ObserveRetirementAsync(binding,1,deadline.Token));
+                        break;
+                    }
+                    catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN" && !deadline.IsCancellationRequested)
+                    {
+                        // Vault deletion timestamps have finer resolution than the HTTP Date header.
+                        await Task.Delay(100,deadline.Token);
+                    }
+                }
+                await Assert.ThrowsAsync<VaultSecretException>(()=>vault.ReadExactAsync(binding,1,default));
+                Assert.Equal(VaultCreateResult.Rejected,await vault.CreateAsync(binding,new byte[32],default));
+            }
+            Assert.Equal("pending",await Cancel());
+        }
         async Task Revoke()
         {
             Assert.True(await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL RETURNING revoked_at IS NOT NULL",tenant) is true);
@@ -251,7 +325,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             metadata.Headers.Add("X-Vault-Token",vaultServer.Token);
             using var absent=await read.SendAsync(metadata,HttpCompletionOption.ResponseHeadersRead);
             Assert.Equal(HttpStatusCode.NotFound,absent.StatusCode);
-            await Revoke();
+            if (cancelDuring=="cancel-vault-write") await CheckCancellation();
+            else await Revoke();
         }
         finally { vaultHold.Release.TrySetResult(); }
         Assert.All(await Task.WhenAll(initial),result=>Assert.Equal(IssuerProvisionResult.RemediationRequired,result.Result));
@@ -260,6 +335,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(lateBinding,await ReadWritingIntent());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
         Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+        if (cancelDuring=="cancel-vault-write") { await VerifyFixtureRetirement(lateBinding); return; }
         await Reenroll();
 
         var sendHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -272,7 +348,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         try
         {
             await sendHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await Revoke();
+            if (cancelDuring=="cancel-client-create") await CheckCancellation();
+            else await Revoke();
         }
         finally { release.TrySetResult(); }
         Assert.Equal(IssuerProvisionResult.RemediationRequired,(await interrupted).Result);
@@ -296,6 +373,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         }
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
         Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+        if (cancelDuring=="cancel-client-create") { await VerifyFixtureRetirement(lateBinding); return; }
         await Reenroll();
         var firstAudience=Assert.IsType<string>(await Exec(owner,"SELECT audience FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
         var completedOperation=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
@@ -348,7 +426,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
             Exec(authority,"SELECT platform.advance_installation_issuer_provision_intent($1,$2,$3,$4,'issuer','subject',$5,'x','client_creating','client_disabled')",tenant,installation,work,token,Guid.NewGuid()))).SqlState);
-        await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL",tenant);
+        await CheckCancellation();
         Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
     }
 
@@ -3190,6 +3268,8 @@ print(r.stdout.strip())
     [InlineData("worker-preparation")]
     [InlineData("bound-module-preparation")]
     [InlineData("bound-module-no-actions")]
+    [InlineData("cancel-vault-write")]
+    [InlineData("cancel-client-create")]
     [InlineData("write-missing")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
@@ -3224,6 +3304,8 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
+        var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" ? scenario : null;
+        if (cancelDuring is not null) scenario="bound-module-preparation";
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");
         var template=await File.ReadAllTextAsync(Path.Combine(fixture,"manifest.json"));
@@ -3425,7 +3507,7 @@ print(r.stdout.strip())
                             await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
                             if (scenario is "bound-module-preparation" or "bound-module-no-actions")
                             {
-                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions");
+                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions",cancelDuring);
                                 return;
                             }
                             var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");
