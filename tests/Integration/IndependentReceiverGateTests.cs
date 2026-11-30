@@ -66,6 +66,28 @@ public sealed class IndependentReceiverGateTests
             if (untilExpiry>TimeSpan.Zero) await Task.Delay(untilExpiry+TimeSpan.FromSeconds(1));
             Assert.Null(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(shortToken,KeycloakGateFixture.Issuer,"https://receiver.example",
                 [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]));
+            var unscopedSecret=RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                await issuer.CreateFixtureScopeAsync("demo.other",default);
+                var unscoped=await provision.CreateDisabledAsync(issuer.AdminToken,"fixture",installation,Guid.NewGuid(),Guid.NewGuid(),"https://receiver.example",KeycloakGateFixture.GateClientId,
+                    ["demo.other"],unscopedSecret,correlation,default);
+                Assert.NotNull(unscoped);
+                await issuer.EnableFixtureClientAsync(unscoped.ClientUuid,default);
+                var unscopedEncoded=Convert.ToBase64String(unscopedSecret).TrimEnd('=').Replace('+','-').Replace('/','_');
+                var unscopedRaw=await issuer.IssueFixtureClientTokenAsync(unscoped.ClientId,unscopedEncoded,default);
+                var unscopedToken=await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(unscopedRaw,KeycloakGateFixture.Issuer,"https://receiver.example",
+                    [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]);
+                Assert.NotNull(unscopedToken); Assert.DoesNotContain("demo.actions.invoke",unscopedToken.Scopes);
+                var root=new DirectoryInfo(AppContext.BaseDirectory);
+                while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+                Assert.NotNull(root);
+                var manifestBytes=await File.ReadAllBytesAsync(Path.Combine(root.FullName,"tests/Contract/fixtures/wave3-publisher/manifest.json"));
+                var proof=new VerifiedPublisher("com.example.demo","fixture-publisher-1",1,Convert.ToHexStringLower(SHA256.HashData(manifestBytes)),"demo.",[new Uri("https://demo.example.net")]);
+                var manifest=ManifestValidator.Validate(manifestBytes,proof);
+                Assert.False(IntegrationApprovedAction.Matches(manifest,"demo.echo.v1","https://demo.example.net/api/v1/actions/echo",unscopedToken.Scopes,["demo.actions.invoke"]));
+            }
+            finally { CryptographicOperations.ZeroMemory(unscopedSecret); }
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
     }

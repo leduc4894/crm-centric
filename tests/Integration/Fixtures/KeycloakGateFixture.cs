@@ -134,6 +134,12 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_UPDATE_FAILED");
     }
 
+    internal async Task CreateFixtureScopeAsync(string name,CancellationToken ct)
+    {
+        using var response=await client!.PostAsJsonAsync("admin/realms/fixture/client-scopes",new { name,protocol="openid-connect",attributes=new Dictionary<string,string> { ["include.in.token.scope"]="true" } },ct);
+        if (response.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_SCOPE_FAILED");
+    }
+
     internal async Task<string> IssueFixtureClientTokenAsync(string id,string secret,CancellationToken ct)
     {
         using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token") { Content=new FormUrlEncodedContent(new Dictionary<string,string> {
