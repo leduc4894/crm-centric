@@ -3093,6 +3093,12 @@ print(r.stdout.strip())
                             Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,other,queued,default));
                             Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,tenant,queued with { ClaimToken=queued.ClaimToken+1 },default));
                             Assert.False(await InstallationIssuerQueue.CompleteAsync(restricted,tenant,queued with { ClaimToken=queued.ClaimToken+1 },default));
+                            await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                            Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,tenant,queued,default));
+                            Assert.False(await InstallationIssuerQueue.CompleteAsync(restricted,tenant,queued,default));
+                            var reclaimed=await InstallationIssuerQueue.ClaimAsync(contender,tenant,default);
+                            Assert.NotNull(reclaimed); Assert.True(reclaimed.ClaimToken>queued.ClaimToken);
+                            queued=reclaimed;
                             Assert.True(await InstallationIssuerQueue.CompleteAsync(restricted,tenant,queued,default));
                             Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,tenant,queued,default));
                             Assert.Null(await InstallationIssuerQueue.ClaimAsync(restricted,tenant,default));
