@@ -67,6 +67,46 @@ internal sealed class KeycloakClientProvision : IDisposable
             BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },loopbackFixture:true);
     }
 
+    // Unregistered primitive: the caller must first authorize the exact client,
+    // persist an intent and reconcile uncertain responses. An error is not
+    // evidence that no permission exists, and never permits activation.
+    internal async Task<bool> GrantClientPermissionAsync(string adminToken,string realm,Guid permissionsClient,Guid account,Guid target,Guid correlation,CancellationToken ct)
+    {
+        if (permissionsClient==Guid.Empty || account==Guid.Empty || target==Guid.Empty || target==permissionsClient || correlation==Guid.Empty ||
+            realm is "." or ".." || !Regex.IsMatch(realm ?? "","\\A[a-zA-Z0-9._-]{1,128}\\z",RegexOptions.CultureInvariant) ||
+            string.IsNullOrWhiteSpace(adminToken) || adminToken.Length>16384 || adminToken.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
+            throw new KeycloakClientProvisionException("INSTALL_ISSUER_CONFIGURATION_INVALID",correlation);
+        var basePath=$"admin/realms/{realm}/clients/{permissionsClient:D}/authz/resource-server";
+        var policyName=$"crm-issuer-{account:N}-{target:N}";
+        var permissionName=$"crm-issuer-grant-{account:N}-{target:N}";
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        async Task<bool> Create(string path,object body)
+        {
+            var bytes=JsonSerializer.SerializeToUtf8Bytes(body);
+            try
+            {
+                using var request=new HttpRequestMessage(HttpMethod.Post,basePath+path);
+                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
+                request.Content=new ByteArrayContent(bytes);
+                request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+                using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+                return response.StatusCode==HttpStatusCode.Created;
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        try
+        {
+            if (!await Create("/policy/user",new { name=policyName,logic="POSITIVE",users=new[] { account.ToString("D") } }))
+                throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_UNKNOWN",correlation);
+            if (!await Create("/permission/scope",new { name=permissionName,resourceType="Clients",scopes=new[] { "view","manage" },resources=new[] { target.ToString("D") },policies=new[] { policyName } }))
+                throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_UNKNOWN",correlation);
+            return true;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException)
+        { throw new KeycloakClientProvisionException("INSTALL_ISSUER_PERMISSION_UNKNOWN",correlation); }
+    }
+
     internal async Task<DisabledIssuerClient?> CreateDisabledAsync(string adminToken,string realm,Guid installation,Guid generation,Guid operation,
         string audience,string gateAudience,IReadOnlyCollection<string> scopes,ReadOnlyMemory<byte> secret,Guid correlation,CancellationToken ct)
     {

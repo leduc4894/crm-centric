@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Integration.Fixtures;
+using Platform.Infrastructure.Integration;
 using Xunit;
 
 namespace Integration;
@@ -95,8 +96,14 @@ public sealed class KeycloakIssuerPermissionsTests
         var prefix=$"admin/realms/fixture/clients/{permissions}/authz/resource-server";
         using var policy=await admin.PostAsJsonAsync(prefix+"/policy/user",new { name="issuer-service-account",logic="POSITIVE",users=new[] { accountId } });
         Assert.Equal(HttpStatusCode.Created,policy.StatusCode);
-        using var permission=await admin.PostAsJsonAsync(prefix+"/permission/scope",new { name="issuer-own-client",resourceType="Clients",scopes=new[] { "view","manage" },resources=new[] { uuid },policies=new[] { "issuer-service-account" } });
-        Assert.Equal(HttpStatusCode.Created,permission.StatusCode);
+        using var grantClient=KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint);
+        await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Empty,Guid.NewGuid(),default));
+        await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(permissions),Guid.NewGuid(),default));
+        Assert.True(await grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(uuid!),Guid.NewGuid(),default));
+        var correlation=Guid.NewGuid();
+        var duplicate=await Assert.ThrowsAsync<KeycloakClientProvisionException>(() => grantClient.GrantClientPermissionAsync(issuer.AdminToken,"fixture",Guid.Parse(permissions),Guid.Parse(accountId!),Guid.Parse(uuid!),correlation,default));
+        Assert.Equal("INSTALL_ISSUER_PERMISSION_UNKNOWN",duplicate.Reason);
+        Assert.Equal(correlation,duplicate.CorrelationId);
         using var grantedOwn=await limited.GetAsync($"admin/realms/fixture/clients/{uuid}/client-secret");
         Assert.Equal(HttpStatusCode.OK,grantedOwn.StatusCode);
         using var deniedOther=await limited.GetAsync($"admin/realms/fixture/clients/{other}/client-secret");
