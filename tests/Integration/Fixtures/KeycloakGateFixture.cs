@@ -23,6 +23,8 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
     internal string GateSecret { get; }=Guid.NewGuid().ToString("N");
     internal string Token { get; private set; }="";
     internal string KeyId { get; private set; }="";
+    internal string AdminToken { get; private set; }="";
+    internal Uri Endpoint => client?.BaseAddress ?? throw new InvalidOperationException();
     internal RSA PublicKey { get; }=RSA.Create();
 
     internal async Task StartAsync(string audience,CancellationToken ct)
@@ -48,7 +50,8 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
             ["grant_type"]="password",["client_id"]="admin-cli",["username"]="fixture-admin",["password"]=adminPassword }),ct);
         if (!login.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_ADMIN_UNAVAILABLE");
         using var loginJson=JsonDocument.Parse(await login.Content.ReadAsByteArrayAsync(ct));
-        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",loginJson.RootElement.GetProperty("access_token").GetString());
+        AdminToken=loginJson.RootElement.GetProperty("access_token").GetString()!;
+        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",AdminToken);
         using (var realm=await client.PostAsJsonAsync("admin/realms",new { realm="fixture",enabled=true,sslRequired="none" },ct))
             if (realm.StatusCode!=HttpStatusCode.Created) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REALM_FAILED");
         using (var gate=await client.PostAsJsonAsync("admin/realms/fixture/clients",new { clientId=GateClientId,secret=GateSecret,enabled=true,protocol="openid-connect",publicClient=false,serviceAccountsEnabled=false,standardFlowEnabled=false,directAccessGrantsEnabled=false },ct))
@@ -96,6 +99,35 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
         using var response=await client!.SendAsync(request,ct);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_REVOKE_FAILED");
     }
+
+    internal async Task<HttpStatusCode> TryClientTokenAsync(string id,string secret,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token") { Content=new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=id,["client_secret"]=secret }) };
+        using var response=await client!.SendAsync(request,ct); return response.StatusCode;
+    }
+
+    internal async Task EnableFixtureClientAsync(Guid id,CancellationToken ct)
+    {
+        using var response=await client!.PutAsJsonAsync($"admin/realms/fixture/clients/{id:D}",new { enabled=true },ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_ENABLE_FAILED");
+    }
+
+    internal async Task SetFixtureClientFullScopeAsync(Guid id,bool allowed,CancellationToken ct)
+    {
+        using var response=await client!.PutAsJsonAsync($"admin/realms/fixture/clients/{id:D}",new { fullScopeAllowed=allowed },ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_UPDATE_FAILED");
+    }
+
+    internal async Task<string> IssueFixtureClientTokenAsync(string id,string secret,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"realms/fixture/protocol/openid-connect/token") { Content=new FormUrlEncodedContent(new Dictionary<string,string> {
+            ["grant_type"]="client_credentials",["client_id"]=id,["client_secret"]=secret }) };
+        using var response=await client!.SendAsync(request,ct);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("KEYCLOAK_FIXTURE_TOKEN_FAILED");
+        using var json=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct)); return json.RootElement.GetProperty("access_token").GetString()!;
+    }
+
 
     public async ValueTask DisposeAsync() { client?.Dispose(); PublicKey.Dispose(); if (container is not null) await container.DisposeAsync(); }
 }

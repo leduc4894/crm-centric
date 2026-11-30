@@ -11,6 +11,26 @@ namespace Integration;
 public sealed class VaultKv2SecretStoreTests
 {
     [Fact]
+    public async Task Issuer_secret_has_distinct_vault_binding_from_challenge_secret()
+    {
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"issuer-client",new string('a',64));
+        var issuerKey=RandomNumberGenerator.GetBytes(32); var challengeKey=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,issuerKey,default));
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding with { Purpose="challenge" },challengeKey,default));
+            using var issuer=await store.ReadExactAsync(binding,1,default);
+            using var challenge=await store.ReadExactAsync(binding with { Purpose="challenge" },1,default);
+            Assert.True(CryptographicOperations.FixedTimeEquals(issuerKey,issuer.Bytes.Span));
+            Assert.True(CryptographicOperations.FixedTimeEquals(challengeKey,challenge.Bytes.Span));
+            await Assert.ThrowsAsync<VaultSecretException>(() => store.ReadExactAsync(binding with { Fingerprint=new string('b',64) },1,default));
+        }
+        finally { CryptographicOperations.ZeroMemory(issuerKey); CryptographicOperations.ZeroMemory(challengeKey); }
+    }
+
+    [Fact]
     public async Task Credential_export_is_private_create_only_and_binding_checked()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();

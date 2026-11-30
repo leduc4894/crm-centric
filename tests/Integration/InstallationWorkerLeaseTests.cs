@@ -3060,6 +3060,53 @@ print(r.stdout.strip())
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
                             if (scenario=="provision" && OperatingSystem.IsLinux())
                             {
+                                var issuerIntent=await InstallationIssuerIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject","https://issuer.example","fixture","fixture-crm-gate",Guid.NewGuid(),default);
+                                Assert.NotNull(issuerIntent); Assert.Equal("prepared",issuerIntent.State); Assert.Equal(generation,issuerIntent.GenerationId);
+                                var repeatedIntent=await InstallationIssuerIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject","https://issuer.example","fixture","fixture-crm-gate",Guid.NewGuid(),default);
+                                Assert.NotNull(repeatedIntent); Assert.Equal(issuerIntent.OperationId,repeatedIntent.OperationId);
+                                Assert.Null(await InstallationIssuerIntentStore.PrepareAsync(owner,other,installation,work,activationToken,"issuer","subject","https://issuer.example","fixture","fixture-crm-gate",Guid.NewGuid(),default));
+                                Assert.Null(await InstallationIssuerIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken+1,"issuer","subject","https://issuer.example","fixture","fixture-crm-gate",Guid.NewGuid(),default));
+                                var deniedIssuerIntent=await Assert.ThrowsAsync<PostgresException>(() => Exec(app,"SELECT count(*) FROM platform.installation_issuer_provision_intents"));
+                                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,deniedIssuerIntent.SqlState);
+                                var downgradeOptions=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(db.MigrationConnectionString,
+                                    options => options.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+                                await using (var downgrade=new PlatformDbContext(downgradeOptions))
+                                    await Assert.ThrowsAnyAsync<PostgresException>(() => downgrade.GetService<IMigrator>().MigrateAsync("20261128780000_InstallationUninstallRequestAudit"));
+                                await using (var realIssuer=new KeycloakGateFixture())
+                                {
+                                    // Allow container startup within this isolated fixture's lease.
+                                    await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                                    await realIssuer.StartAsync(origin,default);
+                                    using var issuerClient=KeycloakClientProvision.CreateLoopbackFixture(realIssuer.Endpoint);
+                                    await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET state='secret_writing' WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId);
+                                    var missing=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
+                                    Assert.Equal(IssuerProvisionResult.RemediationRequired,missing.Result);
+                                    Assert.Equal("secret_writing",await Exec(owner,"SELECT state FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId));
+                                    await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET state='prepared' WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId);
+                                    var issuerResult=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
+                                    Assert.Equal(IssuerProvisionResult.Disabled,issuerResult.Result);
+                                    var repeated=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
+                                    Assert.Equal(IssuerProvisionResult.Disabled,repeated.Result);
+                                    using var issuerSecret=await provider.ReadExactAsync(new(issuerIntent.OperationId,generation,"issuer-client",issuerIntent.Fingerprint),1,default);
+                                    var encoded=Base64Url.EncodeToString(issuerSecret.Bytes.Span);
+                                    Assert.NotEqual(HttpStatusCode.OK,await realIssuer.TryClientTokenAsync(KeycloakClientProvision.ClientIdFor(installation,generation,issuerIntent.Audience),encoded,default));
+                                    var wrongSecret=RandomNumberGenerator.GetBytes(32);
+                                    try
+                                    {
+                                        Assert.False(await issuerClient.ReconcileDisabledAsync(realIssuer.AdminToken,issuerIntent.Realm,installation,generation,issuerIntent.OperationId,
+                                            issuerIntent.Audience,issuerIntent.GateAudience,issuerIntent.Scopes,wrongSecret,issuerIntent.CorrelationId,default));
+                                    }
+                                    finally { CryptographicOperations.ZeroMemory(wrongSecret); }
+                                    await realIssuer.SetFixtureClientFullScopeAsync(issuerIntent.OperationId,true,default);
+                                    Assert.False(await issuerClient.ReconcileDisabledAsync(realIssuer.AdminToken,issuerIntent.Realm,installation,generation,issuerIntent.OperationId,
+                                        issuerIntent.Audience,issuerIntent.GateAudience,issuerIntent.Scopes,issuerSecret.Bytes,issuerIntent.CorrelationId,default));
+                                    await realIssuer.SetFixtureClientFullScopeAsync(issuerIntent.OperationId,false,default);
+                                    await Exec(owner,"UPDATE platform.installation_issuer_provision_intents SET state='client_creating' WHERE tenant_id=$1 AND operation_id=$2",tenant,issuerIntent.OperationId);
+                                    var unavailable=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken+"x",default);
+                                    Assert.Equal(IssuerProvisionResult.RemediationRequired,unavailable.Result);
+                                    var recoveredIssuer=await InstallationIssuerProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",issuerIntent,provider,issuerClient,realIssuer.AdminToken,default);
+                                    Assert.Equal(IssuerProvisionResult.Disabled,recoveredIssuer.Result);
+                                }
                                 var dir=Path.Combine(Path.GetTempPath(),"crm-export-guard-"+Guid.NewGuid().ToString("N"));
                                 Directory.CreateDirectory(dir,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
                                 var path=Path.Combine(dir,"challenge.key");

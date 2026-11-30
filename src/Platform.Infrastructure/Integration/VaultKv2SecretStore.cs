@@ -444,10 +444,10 @@ internal sealed class VaultKv2SecretStore : IDisposable
 
     private static string PathFor(VaultSecretBinding binding)
     {
-        if (binding is null || binding.OperationId==Guid.Empty || binding.GenerationId==Guid.Empty || binding.Purpose!="challenge" ||
+        if (binding is null || binding.OperationId==Guid.Empty || binding.GenerationId==Guid.Empty || binding.Purpose is not ("challenge" or "issuer-client") ||
             binding.Fingerprint is not { Length:64 } || binding.Fingerprint.Any(c => c is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
             throw Failure("VAULT_CONFIGURATION_INVALID");
-        return $"{binding.OperationId:N}/{binding.GenerationId:N}/challenge";
+        return $"{binding.OperationId:N}/{binding.GenerationId:N}/{binding.Purpose}";
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,string reason,CancellationToken ct)

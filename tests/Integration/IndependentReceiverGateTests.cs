@@ -15,12 +15,40 @@ using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
+using Platform.Infrastructure.Integration;
 using Xunit;
 
 namespace Integration;
 
 public sealed class IndependentReceiverGateTests
 {
+    [Fact]
+    public async Task Issuer_client_is_created_disabled_and_cannot_mint_a_token()
+    {
+        await using var issuer=new KeycloakGateFixture(); await issuer.StartAsync("https://receiver.example",default);
+        using var provision=KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint);
+        var installation=Guid.NewGuid(); var generation=Guid.NewGuid(); var operation=Guid.NewGuid();
+        var secret=RandomNumberGenerator.GetBytes(32); var correlation=Guid.NewGuid();
+        try
+        {
+            var result=await provision.CreateDisabledAsync(issuer.AdminToken,"fixture",installation,generation,operation,"https://receiver.example",KeycloakGateFixture.GateClientId,
+                ["demo.actions.invoke"],secret,correlation,default);
+            Assert.NotNull(result); Assert.NotEqual(Guid.Empty,result.ClientUuid);
+            var encoded=Convert.ToBase64String(secret).TrimEnd('=').Replace('+','-').Replace('/','_');
+            Assert.NotEqual(HttpStatusCode.OK,await issuer.TryClientTokenAsync(result.ClientId,encoded,default));
+            // Test-only enablement checks the minted token's actual profile;
+            // production activation requires the independent guarded path.
+            await issuer.EnableFixtureClientAsync(result.ClientUuid,default);
+            var token=await issuer.IssueFixtureClientTokenAsync(result.ClientId,encoded,default);
+            var verified=await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(token,KeycloakGateFixture.Issuer,"https://receiver.example",
+                [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]);
+            Assert.NotNull(verified); Assert.Equal(result.ClientId,verified.ClientId);
+            Assert.Equal(new[] { "demo.actions.invoke" },verified.Scopes.ToArray());
+            Assert.InRange((verified.ExpiresAt-DateTimeOffset.UtcNow).TotalSeconds,1,300);
+        }
+        finally { CryptographicOperations.ZeroMemory(secret); }
+    }
+
     [Fact]
     public async Task Real_issuer_provides_scoped_token_and_current_revocation()
     {
