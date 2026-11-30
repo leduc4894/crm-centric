@@ -10,7 +10,7 @@ namespace Integration;
 public sealed class KeycloakIssuerPermissionsTests
 {
     [Fact]
-    public async Task Admin_scope_authenticates_but_create_client_role_cannot_use_admin_creation_or_read_other_secret()
+    public async Task Restricted_creator_cannot_manage_disabled_registration_or_access_another_client()
     {
         await using var issuer=new KeycloakGateFixture();
         await issuer.StartAsync("https://receiver.example",default);
@@ -63,5 +63,45 @@ public sealed class KeycloakIssuerPermissionsTests
         Assert.Equal(HttpStatusCode.Forbidden,otherSecret.StatusCode);
         using var attempted=await limited.PostAsJsonAsync("admin/realms/fixture/clients",new { clientId="probe-"+Guid.NewGuid().ToString("N"),enabled=false,protocol="openid-connect",publicClient=false });
         Assert.Equal(HttpStatusCode.Forbidden,attempted.StatusCode);
+        var clientId="probe-"+Guid.NewGuid().ToString("N");
+        var deterministicId=Guid.NewGuid().ToString("D");
+        using var registration=await limited.PostAsJsonAsync("realms/fixture/clients-registrations/default",new { id=deterministicId,clientId,enabled=false,protocol="openid-connect",publicClient=false });
+        Assert.Equal(HttpStatusCode.Created,registration.StatusCode);
+        using var untrustedMapper=await limited.PostAsJsonAsync("realms/fixture/clients-registrations/default",new {
+            clientId="mapper-"+Guid.NewGuid().ToString("N"),enabled=false,protocol="openid-connect",publicClient=false,
+            protocolMappers=new[] { new { name="untrusted",protocol="openid-connect",protocolMapper="oidc-hardcoded-claim-mapper",config=new Dictionary<string,string> { ["claim.name"]="client_id",["claim.value"]="forged" } } }
+        });
+        Assert.Contains(untrustedMapper.StatusCode,new[] { HttpStatusCode.BadRequest,HttpStatusCode.Forbidden });
+        using var registered=JsonDocument.Parse(await registration.Content.ReadAsByteArrayAsync());
+        var registrationToken=registered.RootElement.GetProperty("registrationAccessToken").GetString();
+        Assert.False(string.IsNullOrEmpty(registrationToken));
+        using var owner=new HttpClient { BaseAddress=issuer.Endpoint };
+        owner.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",registrationToken);
+        using var own=await owner.GetAsync($"realms/fixture/clients-registrations/default/{clientId}");
+        Assert.Equal(HttpStatusCode.Unauthorized,own.StatusCode);
+        var uuid=registered.RootElement.GetProperty("id").GetString();
+        Assert.Equal(deterministicId,uuid);
+        using var enable=await admin.PutAsJsonAsync($"admin/realms/fixture/clients/{uuid}",new { enabled=true });
+        Assert.Equal(HttpStatusCode.NoContent,enable.StatusCode);
+        using var enabledOwn=await owner.GetAsync($"realms/fixture/clients-registrations/default/{clientId}");
+        Assert.Equal(HttpStatusCode.OK,enabledOwn.StatusCode);
+        using var cross=await owner.GetAsync($"realms/fixture/clients-registrations/default/{KeycloakGateFixture.GateClientId}");
+        Assert.Contains(cross.StatusCode,new[] { HttpStatusCode.Unauthorized,HttpStatusCode.Forbidden });
+        using var disable=await admin.PutAsJsonAsync($"admin/realms/fixture/clients/{uuid}",new { enabled=false });
+        Assert.Equal(HttpStatusCode.NoContent,disable.StatusCode);
+        using var enablePermissions=await admin.PutAsJsonAsync("admin/realms/fixture",new { adminPermissionsEnabled=true });
+        Assert.Equal(HttpStatusCode.NoContent,enablePermissions.StatusCode);
+        var permissions=await ClientUuid("admin-permissions");
+        var prefix=$"admin/realms/fixture/clients/{permissions}/authz/resource-server";
+        using var policy=await admin.PostAsJsonAsync(prefix+"/policy/user",new { name="issuer-service-account",logic="POSITIVE",users=new[] { accountId } });
+        Assert.Equal(HttpStatusCode.Created,policy.StatusCode);
+        using var permission=await admin.PostAsJsonAsync(prefix+"/permission/scope",new { name="issuer-own-client",resourceType="Clients",scopes=new[] { "view","manage" },resources=new[] { uuid },policies=new[] { "issuer-service-account" } });
+        Assert.Equal(HttpStatusCode.Created,permission.StatusCode);
+        using var grantedOwn=await limited.GetAsync($"admin/realms/fixture/clients/{uuid}/client-secret");
+        Assert.Equal(HttpStatusCode.OK,grantedOwn.StatusCode);
+        using var deniedOther=await limited.GetAsync($"admin/realms/fixture/clients/{other}/client-secret");
+        Assert.Equal(HttpStatusCode.Forbidden,deniedOther.StatusCode);
+        using var escalate=await limited.PostAsJsonAsync(prefix+"/permission/scope",new { name="issuer-unauthorized-grant",resourceType="Clients",scopes=new[] { "view","manage" },resources=new[] { other },policies=new[] { "issuer-service-account" } });
+        Assert.Equal(HttpStatusCode.Forbidden,escalate.StatusCode);
     }
 }
