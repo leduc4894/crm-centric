@@ -62,6 +62,7 @@ internal sealed class VaultKv2SecretStore : IDisposable
     private const int ResponseLimit=16384;
     private readonly HttpClient client;
     private readonly string mount;
+    private readonly Func<CancellationToken,Task>? beforeFixtureCreate;
 
     private VaultKv2SecretStore(HttpClient client,string mount) { this.client=client; this.mount=mount; }
 
@@ -105,13 +106,15 @@ internal sealed class VaultKv2SecretStore : IDisposable
         catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException) { throw Failure("VAULT_CONFIGURATION_INVALID"); }
     }
 
-    internal VaultKv2SecretStore(Uri endpoint,string mount,string token,bool allowInsecureLoopback=false)
+    internal VaultKv2SecretStore(Uri endpoint,string mount,string token,bool allowInsecureLoopback=false,Func<CancellationToken,Task>? beforeFixtureCreate=null)
     {
         if (!endpoint.IsAbsoluteUri || endpoint.UserInfo.Length!=0 || endpoint.Query.Length!=0 || endpoint.Fragment.Length!=0 ||
             endpoint.AbsolutePath!="/" || !Regex.IsMatch(mount,"\\A[a-z][a-z0-9_-]{0,63}\\z",RegexOptions.CultureInvariant) ||
             string.IsNullOrWhiteSpace(token) || token.Length>4096 || token.Any(c => c is '\r' or '\n' or '\0')) throw Failure("VAULT_CONFIGURATION_INVALID");
         var insecure=endpoint.Scheme==Uri.UriSchemeHttp && allowInsecureLoopback && IPAddress.TryParse(endpoint.Host,out var address) && IPAddress.IsLoopback(address);
         if (endpoint.Scheme!=Uri.UriSchemeHttps && !insecure) throw Failure("VAULT_CONFIGURATION_INVALID");
+        if (beforeFixtureCreate is not null && !insecure) throw Failure("VAULT_CONFIGURATION_INVALID");
+        this.beforeFixtureCreate=beforeFixtureCreate;
         this.mount=mount;
         var handler=new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,ConnectTimeout=TimeSpan.FromSeconds(5),ActivityHeadersPropagator=null };
         client=new HttpClient(handler) { BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(10) };
@@ -137,6 +140,7 @@ internal sealed class VaultKv2SecretStore : IDisposable
         {
             using var request=new HttpRequestMessage(HttpMethod.Post,$"v1/{mount}/data/{path}");
             request.Content=new ByteArrayContent(bytes); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            if (beforeFixtureCreate is not null) await beforeFixtureCreate(ct);
             using var response=await SendAsync(request,"VAULT_CREATE_UNKNOWN",ct);
             if (response.StatusCode==HttpStatusCode.BadRequest) return VaultCreateResult.Rejected;
             if (!response.IsSuccessStatusCode) throw Failure("VAULT_CREATE_UNKNOWN");

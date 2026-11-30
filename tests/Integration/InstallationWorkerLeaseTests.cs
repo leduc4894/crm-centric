@@ -118,7 +118,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await current.RollbackAsync();
     }
 
-    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,bool noActions)
+    private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions)
     {
         var credential = await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,
             "issuer","subject",Guid.NewGuid(),vault,default);
@@ -140,9 +140,13 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var token = Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
         var request = IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
             workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
-        Task<IssuerProvisionOutcome> Prepare(X509Certificate2 caller, KeycloakClientProvision? adapter=null, NpgsqlConnection? connection=null) => tls.ExchangeAsync(caller,tls.ServerFingerprint,(stream,ct) =>
-            IssuerAuthorityPreparation.PrepareAsync(connection ?? authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
-                "https://issuer.example","modules","module-gate",vault,adapter ?? keycloak,module.Token,ct));
+        Task<IssuerProvisionOutcome> Prepare(X509Certificate2 caller, KeycloakClientProvision? adapter=null, NpgsqlConnection? connection=null,
+            VaultKv2SecretStore? store=null,Func<Task>? beforeStart=null) => tls.ExchangeAsync(caller,tls.ServerFingerprint,async (stream,ct) =>
+        {
+            if (beforeStart is not null) await beforeStart().WaitAsync(ct);
+            return await IssuerAuthorityPreparation.PrepareAsync(connection ?? authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
+                "https://issuer.example","modules","module-gate",store ?? vault,adapter ?? keycloak,module.Token,ct);
+        });
         var denied = await Prepare(tls.Other);
         Assert.Equal(IssuerProvisionResult.GuardRejected,denied.Result);
         Assert.Equal(request.Correlation,denied.CorrelationId);
@@ -176,27 +180,102 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             return;
         }
         Assert.False(await Confirm([]));
-        var responseHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Revoke()
+        {
+            Assert.True(await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL RETURNING revoked_at IS NOT NULL",tenant) is true);
+        }
+        async Task Reenroll()
+        {
+            await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,tls.Client.GetCertHash(HashAlgorithmName.SHA256));
+            await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+            var newToken=Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
+            Assert.True(newToken>token);
+            token=newToken;
+            request=IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
+                workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
+        }
+        async Task<VaultSecretBinding> ReadWritingIntent()
+        {
+            await using var command=new NpgsqlCommand("SELECT operation_id,generation_id,binding_fingerprint FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2 AND state='secret_writing'",owner);
+            command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(work);
+            await using var rows=await command.ExecuteReaderAsync();
+            Assert.True(await rows.ReadAsync());
+            var binding=new VaultSecretBinding(rows.GetGuid(0),rows.GetGuid(1),"issuer-client",rows.GetString(2));
+            Assert.False(await rows.ReadAsync());
+            return binding;
+        }
+        await using var concurrent=await authority.CloneWithAsync(authority.ConnectionString);
+        await concurrent.OpenAsync();
+        var bothReady=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entrants=0;
+        Task StartTogether()
+        {
+            if (Interlocked.Increment(ref entrants)==2) bothReady.SetResult();
+            return bothReady.Task;
+        }
+        var vaultHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseVault=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var delayedVault=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",vaultServer.Token,allowInsecureLoopback:true,
+            beforeFixtureCreate:async ct=>{ vaultHeld.SetResult(); await releaseVault.Task.WaitAsync(ct); });
+        var initial=new[] { Prepare(tls.Client,store:delayedVault,beforeStart:StartTogether),
+            Prepare(tls.Client,connection:concurrent,store:delayedVault,beforeStart:StartTogether) };
+        VaultSecretBinding lateBinding;
+        try
+        {
+            await vaultHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var competing=await Task.WhenAny(initial).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(IssuerProvisionResult.RemediationRequired,(await competing).Result);
+            lateBinding=await ReadWritingIntent();
+            using var read=new HttpClient { BaseAddress=vaultServer.Endpoint };
+            using var metadata=new HttpRequestMessage(HttpMethod.Get,$"v1/fixture/metadata/{lateBinding.OperationId:N}/{lateBinding.GenerationId:N}/issuer-client");
+            metadata.Headers.Add("X-Vault-Token",vaultServer.Token);
+            using var absent=await read.SendAsync(metadata,HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(HttpStatusCode.NotFound,absent.StatusCode);
+            await Revoke();
+        }
+        finally { releaseVault.TrySetResult(); }
+        Assert.All(await Task.WhenAll(initial),result=>Assert.Equal(IssuerProvisionResult.RemediationRequired,result.Result));
+        using (await vault.ReadExactAsync(lateBinding,1,default)) { }
+        Assert.Equal(lateBinding,await ReadWritingIntent());
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
+        Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+        await Reenroll();
+
+        var sendHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var created=false;
         using var lostResponse=KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint,new KeycloakModuleIdentityScope("modules","fixture",module.ScopeId),
-            async ct => { responseHeld.SetResult(); await release.Task.WaitAsync(ct); throw new IOException(); });
+            afterFixtureCreate:ct=>{ created=true; throw new IOException(); },
+            beforeFixtureCreate:async ct=>{ sendHeld.SetResult(); await release.Task.WaitAsync(ct); });
         var interrupted=Prepare(tls.Client,lostResponse);
         try
         {
-            await responseHeld.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            Assert.True(await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL RETURNING revoked_at IS NOT NULL",tenant) is true);
+            await sendHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Revoke();
         }
         finally { release.TrySetResult(); }
         Assert.Equal(IssuerProvisionResult.RemediationRequired,(await interrupted).Result);
+        Assert.True(created);
+        // Observe the actual target while the revoked caller is still fenced.
+        var lateAudience=Assert.IsType<string>(await Exec(owner,"SELECT audience FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND operation_id=$2 AND state='client_creating'",tenant,lateBinding.OperationId));
+        var lateClientId=KeycloakClientProvision.ClientIdFor(installation,lateBinding.GenerationId,lateAudience);
+        using (var observed=new HttpClient { BaseAddress=issuer.Endpoint })
+        {
+            using var read=new HttpRequestMessage(HttpMethod.Get,$"admin/realms/modules/clients/{lateBinding.OperationId:D}");
+            read.Headers.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",module.Token);
+            using var response=await observed.SendAsync(read);
+            Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+            using var profile=JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
+            Assert.Equal(lateClientId,profile.RootElement.GetProperty("clientId").GetString());
+            Assert.False(profile.RootElement.GetProperty("enabled").GetBoolean());
+            using var secret=await vault.ReadExactAsync(lateBinding,1,default);
+            using var refused=await observed.PostAsync("realms/modules/protocol/openid-connect/token",new FormUrlEncodedContent(
+                new Dictionary<string,string> { ["grant_type"]="client_credentials",["client_id"]=lateClientId,["client_secret"]=Base64Url.EncodeToString(secret.Bytes.Span) }));
+            Assert.Equal(HttpStatusCode.Unauthorized,refused.StatusCode);
+        }
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
         Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
-        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,tls.Client.GetCertHash(HashAlgorithmName.SHA256));
-        await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
-        var newToken=Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
-        Assert.True(newToken>token);
-        token=newToken;
-        request=IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
-            workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
+        await Reenroll();
         var firstAudience=Assert.IsType<string>(await Exec(owner,"SELECT audience FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
         var completedOperation=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
         {
@@ -232,8 +311,6 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             Assert.False(await rows.ReadAsync());
             Assert.False(await Confirm([firstOperation]));
         }
-        await using var concurrent=await authority.CloneWithAsync(authority.ConnectionString);
-        await concurrent.OpenAsync();
         var replays=await Task.WhenAll(Prepare(tls.Client),Prepare(tls.Client,connection:concurrent));
         Assert.All(replays,result=>Assert.Equal(IssuerProvisionResult.Disabled,result.Result));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1 AND work_id=$2 AND claim_token=$3",tenant,work,token));
@@ -3327,7 +3404,7 @@ print(r.stdout.strip())
                             await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
                             if (scenario is "bound-module-preparation" or "bound-module-no-actions")
                             {
-                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, scenario=="bound-module-no-actions");
+                                await CheckBoundModulePreparationAsync(installation, activationToken, provider, vault, scenario=="bound-module-no-actions");
                                 return;
                             }
                             var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");

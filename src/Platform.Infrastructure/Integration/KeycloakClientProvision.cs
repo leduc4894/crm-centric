@@ -26,9 +26,10 @@ internal sealed class KeycloakClientProvision : IDisposable
     private readonly HttpClient client;
     private readonly bool loopbackFixture;
     private readonly Func<CancellationToken,Task>? afterFixtureCreate;
+    private readonly Func<CancellationToken,Task>? beforeFixtureCreate;
     private readonly KeycloakModuleIdentityScope? identityScope;
-    private KeycloakClientProvision(HttpClient client,bool loopbackFixture=false,KeycloakModuleIdentityScope? identityScope=null,Func<CancellationToken,Task>? afterFixtureCreate=null)
-    { this.client=client; this.loopbackFixture=loopbackFixture; this.identityScope=identityScope; this.afterFixtureCreate=afterFixtureCreate; }
+    private KeycloakClientProvision(HttpClient client,bool loopbackFixture=false,KeycloakModuleIdentityScope? identityScope=null,Func<CancellationToken,Task>? afterFixtureCreate=null,Func<CancellationToken,Task>? beforeFixtureCreate=null)
+    { this.client=client; this.loopbackFixture=loopbackFixture; this.identityScope=identityScope; this.afterFixtureCreate=afterFixtureCreate; this.beforeFixtureCreate=beforeFixtureCreate; }
     internal bool MatchesOrigin(string expected) => loopbackFixture || client.BaseAddress is not null &&
         string.Equals(client.BaseAddress.GetLeftPart(UriPartial.Authority),expected,StringComparison.Ordinal);
     internal bool MatchesModuleRealm(string origin,string realm) =>
@@ -64,12 +65,12 @@ internal sealed class KeycloakClientProvision : IDisposable
     }
 
     // Test-only seam for an isolated Keycloak on numeric loopback.
-    internal static KeycloakClientProvision CreateLoopbackFixture(Uri origin,KeycloakModuleIdentityScope? identityScope=null,Func<CancellationToken,Task>? afterFixtureCreate=null)
+    internal static KeycloakClientProvision CreateLoopbackFixture(Uri origin,KeycloakModuleIdentityScope? identityScope=null,Func<CancellationToken,Task>? afterFixtureCreate=null,Func<CancellationToken,Task>? beforeFixtureCreate=null)
     {
         if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttp || !IPAddress.TryParse(origin.Host,out var ip) || !IPAddress.IsLoopback(ip) ||
             origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0) throw new ArgumentException();
         return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,PooledConnectionLifetime=TimeSpan.Zero }) {
-            BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },loopbackFixture:true,identityScope:identityScope,afterFixtureCreate:afterFixtureCreate);
+            BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },loopbackFixture:true,identityScope:identityScope,afterFixtureCreate:afterFixtureCreate,beforeFixtureCreate:beforeFixtureCreate);
     }
 
     // Unregistered primitive: the caller must first authorize the exact client,
@@ -168,6 +169,7 @@ internal sealed class KeycloakClientProvision : IDisposable
             using var request=new HttpRequestMessage(HttpMethod.Post,$"admin/realms/{realm}/clients");
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
             request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
+            if (beforeFixtureCreate is not null) await beforeFixtureCreate(deadline.Token);
             using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
             if (response.StatusCode==HttpStatusCode.Conflict) return null;
             if (response.StatusCode!=HttpStatusCode.Created) throw new InvalidDataException();
