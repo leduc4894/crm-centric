@@ -12,29 +12,10 @@ try
 {
     if (args.Length==1 && args[0]=="--issuer-worker")
     {
-        Guid? cursor=null;
-        while (true)
-        {
-            stop.Token.ThrowIfCancellationRequested();
-            InstallationIssuerProfile profile;
-            try { profile=InstallationIssuerProfile.Load(Environment.GetEnvironmentVariable("InstallationIssuer__ProfileFile") ?? ""); }
-            catch (ArgumentException)
-            {
-                ProcessDiagnostic.Write(Console.Error,"crm-install-worker","issuer_worker_failed",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_ISSUER_CONFIGURATION_INVALID");
-                return 1;
-            }
-            using (profile)
-            {
-                var pump=new InstallationIssuerPump(profile.ScanAsync,profile.RunAsync,
-                    (_,error) => ProcessDiagnostic.Write(Console.Error,"crm-install-worker","issuer_reconcile_failed",
-                        error is BootstrapProcessingException issue ? issue.CorrelationId.ToString("D") : Guid.NewGuid().ToString("D"),
-                        reasonToken:error is BootstrapProcessingException known ? known.Reason : "INSTALL_ISSUER_UNAVAILABLE"),cursor);
-                try { await pump.RunOnceAsync(stop.Token); cursor=pump.Cursor; }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
-                catch (Exception) { ProcessDiagnostic.Write(Console.Error,"crm-install-worker","issuer_scan_failed",Guid.NewGuid().ToString("D"),reasonToken:"INSTALL_ISSUER_UNAVAILABLE"); }
-            }
-            await Task.Delay(TimeSpan.FromSeconds(5),stop.Token);
-        }
+        // The issuer worker must never load a profile containing Keycloak admin credentials.
+        ProcessDiagnostic.Write(Console.Error, "crm-install-worker", "issuer_worker_failed", Guid.NewGuid().ToString("D"),
+            reasonToken: "INSTALL_ISSUER_AUTHORITY_REQUIRED");
+        return 1;
     }
     if (args.Length==1 && args[0]=="--disable-worker")
     {

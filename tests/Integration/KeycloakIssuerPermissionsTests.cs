@@ -22,6 +22,21 @@ public sealed class KeycloakIssuerPermissionsTests
                 Guid.NewGuid(), correlation, default));
         Assert.Equal("INSTALL_ISSUER_PERMISSION_DELEGATION_DISABLED", denial.Reason);
         Assert.Equal(correlation, denial.CorrelationId);
+        var withoutCorrelation = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
+            adapter.GrantClientPermissionAsync("fixture", "fixture", Guid.NewGuid(), Guid.NewGuid(),
+                Guid.NewGuid(), Guid.Empty, default));
+        Assert.NotEqual(Guid.Empty, withoutCorrelation.CorrelationId);
+    }
+
+    [Fact]
+    public async Task Cancelled_preliminary_lookup_reports_unavailable_with_a_correlation()
+    {
+        using var adapter = KeycloakClientProvision.CreateLoopbackFixture(new Uri("http://127.0.0.1/"));
+        var error = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
+            adapter.GrantClientPermissionAsync("fixture", "fixture", Guid.NewGuid(), Guid.NewGuid(),
+                Guid.NewGuid(), Guid.Empty, new CancellationToken(canceled: true)));
+        Assert.Equal("INSTALL_ISSUER_PERMISSION_SERVER_UNAVAILABLE", error.Reason);
+        Assert.NotEqual(Guid.Empty, error.CorrelationId);
     }
 
     [Fact]

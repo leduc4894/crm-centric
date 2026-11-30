@@ -7,7 +7,7 @@ namespace Integration;
 public sealed class InstallationWorkerProcessTests
 {
     [Fact]
-    public async Task Issuer_worker_fails_closed_on_invalid_protected_profile()
+    public async Task Issuer_worker_refuses_direct_admin_profile()
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
@@ -27,7 +27,7 @@ public sealed class InstallationWorkerProcessTests
         var output=await stdout; var error=await stderr;
         Assert.NotEqual(0,process.ExitCode); Assert.DoesNotContain(marker,output+error);
         using var diagnostic=JsonDocument.Parse(error.Trim());
-        Assert.Equal("INSTALL_ISSUER_CONFIGURATION_INVALID",diagnostic.RootElement.GetProperty("reasonToken").GetString());
+        Assert.Equal("INSTALL_ISSUER_AUTHORITY_REQUIRED",diagnostic.RootElement.GetProperty("reasonToken").GetString());
         Assert.Equal("issuer_worker_failed",diagnostic.RootElement.GetProperty("eventName").GetString());
         Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(),out _));
     }

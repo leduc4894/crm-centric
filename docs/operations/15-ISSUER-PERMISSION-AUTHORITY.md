@@ -1,6 +1,12 @@
 # Internal issuer permission authority
 
-## Proposed private contract
+## Disabled-client preparation decision
+
+The issuer worker receives no Keycloak administration identity, token or client grant. The `--issuer-worker` command exits with `INSTALL_ISSUER_AUTHORITY_REQUIRED` before reading a profile. An independent authority must authenticate the caller, bind it to the current lease and signed database intent, and prepare only the disabled client. Its response may contain an outcome, reason and correlation. Authority credentials, client secrets, enablement and delivery are outside this interface. The previous permission-delegation proposal below is retained as design history.
+
+The existing Admin REST adapter has been exercised with an isolated fixture administrator. The restricted service account with `create-client` and `view-clients` receives HTTP 403 creating a disabled client over Admin REST. Dynamic registration can create a disabled client, but the default provider rejects the hardcoded mapper needed by this preparation profile. No least-privilege bootstrap for the authority is verified. Production registration and deployment remain blocked.
+
+## Historical permission-delegation proposal
 
 Only the issuer worker may call `POST /internal/v1/issuer-permissions` on a separate internal listener. Authenticate both peers using workload mTLS, a dedicated trust anchor, exact configured certificate identities, expiry and revocation checks. Bind the authenticated caller to the lease owner through the database claim. Keep the listener and Keycloak admin origin off public ingress. Map the authority to a separate PostgreSQL login using VerifyFull and EXECUTE on narrowly scoped, tenant-checking functions only. Only the authority has the separate Keycloak service identity for managing scoped policies. Provision neither process with blanket realm management.
 
@@ -10,7 +16,7 @@ Pin the Keycloak admin origin, realm and expected UUID of its `admin-permissions
 
 Every result carries a reason token and correlation ID. Return `denied` for a definitive rejection before external mutation (for example `INSTALL_ISSUER_LEASE_INVALID`), `granted` only after exact readback and a successful fenced commit (`INSTALL_ISSUER_PERMISSION_VERIFIED`), or `reconciliation_required` for partial, ambiguous or stale external effects (`INSTALL_ISSUER_PERMISSION_UNKNOWN`). A grant confirms only the recorded permission. Activation requires its own approval and gate checks.
 
-## Durable reconciliation and withdrawal
+## Historical grant reconciliation and withdrawal
 
 Persist the desired grant and its revision before any Keycloak mutation. Enforce a unique intent and serialize competing revisions for a target, including revocation. Release the database transaction before network I/O. Use stable object names to locate candidates, then verify realm, resource type, sole client UUID, exact scopes, sole linked policy, positive logic, decision strategy and sole service-account UUID through Keycloak relationship reads. Revalidate intent, trust, approval, caller lease and generation in the final database transaction. A duplicate, timeout, crash or lost commit response resumes from persisted state and readback. Never adopt a conflicting object by name.
 
@@ -22,6 +28,6 @@ The local fixture exercises one disabled client and cross-client access denial. 
 
 ## Current implementation boundary
 
-The production transport refuses direct worker delegation before DNS or HTTP with `INSTALL_ISSUER_PERMISSION_DELEGATION_DISABLED`. Only the loopback test fixture exercises this primitive. In the fixture, the adapter reads the realm's client representation before each write and checks the UUID and exact `admin-permissions` client ID. A failed initial identity check returns `INSTALL_ISSUER_PERMISSION_SERVER_INVALID`. Once a POST has been attempted, an uncertain result returns `INSTALL_ISSUER_PERMISSION_UNKNOWN`. The initial denial describes this invocation only. Any earlier pending write still requires reconciliation.
+The production transport refuses direct worker delegation before DNS or HTTP with `INSTALL_ISSUER_PERMISSION_DELEGATION_DISABLED`. Only the loopback test fixture exercises this primitive. In the fixture, the adapter reads the realm's client representation before each write and checks the UUID and exact `admin-permissions` client ID. An initial identity mismatch returns `INSTALL_ISSUER_PERMISSION_SERVER_INVALID`. An unavailable preliminary lookup returns `INSTALL_ISSUER_PERMISSION_SERVER_UNAVAILABLE`. Once a POST has been attempted, an uncertain result returns `INSTALL_ISSUER_PERMISSION_UNKNOWN`. The initial denial describes this invocation only. Any earlier pending write still requires reconciliation.
 
 Keycloak authorizes a worker's later Admin REST calls independently of the PostgreSQL lease. A grant POST already in flight can arrive after CRM commits withdrawal and after a reconciler observes absence. Neither a final database recheck nor deleting the observed grant prevents use in that interval. The current adapter transmits no fence that Keycloak enforces. Keep worker administration credentials out of deployment. The next design needs to enforce the current authorization at the operation's point of effect and constrain the allowed state change, including which fields may change. Prove this across revocation and late writes before registering an authority.
