@@ -3490,6 +3490,7 @@ print(r.stdout.strip())
     [InlineData("legacy-missing-generation-vault-pin")]
     [InlineData("cancel-client-create")]
     [InlineData("write-missing")]
+    [InlineData("ssh-delivery")]
     [InlineData("write-recover")]
     [InlineData("write-revoked")]
     [InlineData("retire")]
@@ -3523,6 +3524,8 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
+        var sshDelivery=scenario=="ssh-delivery";
+        if (sshDelivery) scenario="write-recover";
         var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" or "generation-vault-pin" or "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin" ? scenario : null;
         if (cancelDuring=="legacy-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130900000_PinPreparationVault");
         if (cancelDuring=="legacy-missing-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130890000_PreparationRetirementReceipts");
@@ -3925,6 +3928,100 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
+                            if (sshDelivery)
+                            {
+                                await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                                var challenge=new Uri(origin+"/.well-known/crm-installation-challenge");
+                                var pin=await provider.ReadProviderPinAsync(default);
+                                var descriptor=string.Join("\n","crm-demo-binding-v1",tenant,installation,generation,operation,"1",fingerprint,pin,challenge.AbsoluteUri);
+                                var digest=Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(descriptor)));
+                                var sshDirectory=Directory.CreateTempSubdirectory("crm-ssh-").FullName;
+                                try
+                                {
+                                    var start=new System.Diagnostics.ProcessStartInfo("/usr/bin/python3") { RedirectStandardOutput=true,RedirectStandardError=true };
+                                    foreach (var value in new[]{Path.Combine(root.FullName,"tests/Integration/delivery-sshd-fixture.py"),sshDirectory,digest,address.ToString()})
+                                        start.ArgumentList.Add(value);
+                                    using var sshd=System.Diagnostics.Process.Start(start)!;
+                                    try
+                                    {
+                                        var port=int.Parse((await sshd.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
+                                        using (var ready=new TcpClient())
+                                        {
+                                            for (var attempt=0;;attempt++)
+                                            {
+                                                try { await ready.ConnectAsync(address,port); break; }
+                                                catch (SocketException) when (attempt<20) { await Task.Delay(50); }
+                                            }
+                                        }
+                                        var recipient=new InstallationSshRecipient(challenge,address,port,Environment.UserName,
+                                            Path.Combine(sshDirectory,"client"),Path.Combine(sshDirectory,"known"),ranges);
+                                        async Task<bool> Deliver(Guid t, InstallationSshRecipient target) =>
+                                            (await InstallationCredentialDelivery.DeliverAsync(owner,t,installation,work,activationToken,"issuer","subject",
+                                                provider,target,Guid.NewGuid(),default)).Confirmed;
+                                        Assert.False(await Deliver(other,recipient));
+                                        Assert.False(await Deliver(tenant,recipient with {Challenge=new Uri("https://other.example/")}));
+                                        var known=await File.ReadAllTextAsync(recipient.KnownHostsFile);
+                                        var otherPublic=(await File.ReadAllTextAsync(Path.Combine(sshDirectory,"client.pub"))).Split(' ')[1];
+                                        await File.WriteAllTextAsync(recipient.KnownHostsFile,$"crm-{digest} ssh-ed25519 {otherPublic}\n");
+                                        await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        var installed=Path.Combine(sshDirectory,"challenge.key");
+                                        Assert.False(File.Exists(installed));
+                                        await File.WriteAllTextAsync(recipient.KnownHostsFile,known);
+                                        await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient with { IdentityFile=Path.Combine(sshDirectory,"host") }));
+                                        Assert.False(File.Exists(installed));
+                                        await using (var secondVault=new VaultFixture())
+                                        {
+                                            await secondVault.StartAsync();
+                                            using var differentSource=new VaultKv2SecretStore(secondVault.Endpoint,"fixture",secondVault.Token,allowInsecureLoopback:true);
+                                            Assert.False((await InstallationCredentialDelivery.DeliverAsync(owner,tenant,installation,work,activationToken,"issuer","subject",
+                                                differentSource,recipient,Guid.NewGuid(),default)).Confirmed);
+                                            Assert.False(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken,
+                                                "issuer","subject",differentSource,Path.Combine(sshDirectory,"wrong-source.key"),default));
+                                        }
+                                        var forge=Path.Combine(sshDirectory,"forge");
+                                        await File.WriteAllTextAsync(forge,"");
+                                        await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                        File.Delete(forge);
+                                        var drop=Path.Combine(sshDirectory,"drop");
+                                        await File.WriteAllTextAsync(drop,"");
+                                        await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        Assert.True(File.Exists(installed));
+                                        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                        File.Delete(drop);
+                                        var delayed=Path.Combine(sshDirectory,"timeout");
+                                        await File.WriteAllTextAsync(delayed,"");
+                                        var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Deliver(tenant,recipient));
+                                        Assert.Equal("INSTALL_DELIVERY_UNCONFIRMED",unknown.Reason);
+                                        Assert.NotEqual(Guid.Empty,unknown.CorrelationId);
+                                        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                        File.Delete(delayed);
+                                        var hold=Path.Combine(sshDirectory,"hold");
+                                        await File.WriteAllTextAsync(hold,"");
+                                        var inFlight=Deliver(tenant,recipient);
+                                        for (var attempt=0;attempt<100 && !File.Exists(Path.Combine(sshDirectory,"pending"));attempt++) await Task.Delay(50);
+                                        Assert.True(File.Exists(Path.Combine(sshDirectory,"pending")));
+                                        await using (var concurrent=new NpgsqlConnection(db.MigrationConnectionString))
+                                        {
+                                            await concurrent.OpenAsync();
+                                            await Exec(concurrent,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+                                            await Exec(concurrent,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                        }
+                                        File.Delete(hold);
+                                        Assert.False(await inFlight);
+                                        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                        await Exec(owner,"UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                        Assert.True(await Deliver(tenant,recipient));
+                                        Assert.True(await Deliver(tenant,recipient));
+                                        await IndependentReceiverTests.VerifyExportedChallengeAsync(installed,installation,Convert.ToHexStringLower(SHA256.HashData(body)),recovered.Bytes);
+                                        await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                        Assert.False(await Deliver(tenant,recipient));
+                                        return;
+                                    }
+                                    finally { if (!sshd.HasExited) sshd.Kill(entireProcessTree:true); await sshd.WaitForExitAsync(); }
+                                }
+                                finally { Directory.Delete(sshDirectory,true); }
+                            }
                             if (scenario=="provision" && OperatingSystem.IsLinux())
                             {
                                 var issuerIntent=await InstallationIssuerIntentStore.PrepareAsync(owner,tenant,installation,work,activationToken,"issuer","subject","https://issuer.example","fixture","fixture-crm-gate",Guid.NewGuid(),default);

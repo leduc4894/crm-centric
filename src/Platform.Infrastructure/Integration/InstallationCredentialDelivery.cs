@@ -3,17 +3,56 @@ using Npgsql;
 
 namespace Platform.Infrastructure.Integration;
 
-// This is a trusted operator attestation, not a delivery mechanism. Before
-// calling, the operator must authenticate the signed recipient and transfer
-// the exact Vault version out-of-band. This cannot prove receiver enforcement.
-// It is internal, unregistered and ungranted until a trusted operator path exists.
+internal sealed record InstallationDeliveryResult(bool Confirmed,string Reason,Guid CorrelationId);
+
+// Unregistered operator transport. Only DeliverAsync verifies remote possession.
 internal static class InstallationCredentialDelivery
 {
+    internal static async Task<InstallationDeliveryResult> DeliverAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
+        string issuer,string subject,VaultKv2SecretStore store,InstallationSshRecipient recipient,Guid correlation,CancellationToken ct)
+    {
+        if (correlation==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
+        var rejected=new InstallationDeliveryResult(false,"INSTALL_GUARD_REJECTED",correlation);
+        try
+        {
+            var pin=await store.ReadProviderPinAsync(ct);
+            CredentialIntent? current;
+            await using (var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
+            {
+                await InstallationCredentialIntentStore.SetProviderPinAsync(connection,transaction,"challenge",pin,ct);
+                var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+                if (proof is null) return rejected;
+                var challenge=InstallationActivationTarget.SelectAuthorized(proof.Proof.Manifest,"challenge",proof.ApprovedOrigins,proof.Proof.AllowedOrigins);
+                if (!string.Equals(challenge.AbsoluteUri,recipient.Challenge.AbsoluteUri,StringComparison.Ordinal)) return rejected;
+                current=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
+                if (current is null || current.State!="stored" || current.VaultVersion!=1 || current.ApprovalRevision!=proof.ApprovalRevision ||
+                    current.Fingerprint!=InstallationCredentialIntentStore.Fingerprint(tenant,installation,issuer,subject,proof)) return rejected;
+                await transaction.CommitAsync(ct);
+            }
+            var descriptor=string.Join("\n","crm-demo-binding-v1",tenant.ToString("D"),installation.ToString("D"),
+                current.GenerationId.ToString("D"),current.OperationId.ToString("D"),"1",current.Fingerprint,pin,recipient.Challenge.AbsoluteUri);
+            var binding=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(descriptor)));
+            using var key=await store.ReadExactAsync(new(current.OperationId,current.GenerationId,"challenge",current.Fingerprint),1,ct);
+            if (await store.ReadProviderPinAsync(ct)!=pin) return rejected;
+            await recipient.TransferAsync(binding,key,ct);
+            var confirmed=await ConfirmAsync(connection,tenant,installation,work,token,issuer,subject,current.OperationId,current.GenerationId,
+                1,correlation,ct,pin);
+            return confirmed ? new(true,"INSTALL_CREDENTIAL_DELIVERED",correlation) : rejected;
+        }
+        catch (Exception ex) when (ex is not BootstrapProcessingException && !ct.IsCancellationRequested)
+        {
+            // SSH stderr, provider and local paths are intentionally excluded.
+            throw new BootstrapProcessingException("INSTALL_DELIVERY_UNCONFIRMED",correlation,new IOException());
+        }
+    }
+
+    // Existing internal attestation primitive for fixtures. Do not expose as an operator entry point.
     internal static async Task<bool> ConfirmAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,string issuer,string subject,
-        Guid operation,Guid generation,long version,Guid correlation,CancellationToken ct)
+        Guid operation,Guid generation,long version,Guid correlation,CancellationToken ct,string? providerPin=null)
     {
         if (operation==Guid.Empty || generation==Guid.Empty || version!=1 || correlation==Guid.Empty) return false;
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await InstallationCredentialIntentStore.SetProviderPinAsync(connection,transaction,"challenge",providerPin,ct);
         var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
         if (proof is null) return false;
         var intent=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);

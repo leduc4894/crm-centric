@@ -12,8 +12,10 @@ internal static class InstallationCredentialExport
     internal static async Task<bool> ExportForCurrentInstallationAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
         string issuer,string subject,VaultKv2SecretStore store,string path,CancellationToken ct)
     {
+        var pin=await store.ReadProviderPinAsync(ct);
         async Task<CredentialIntent?> CurrentAsync(NpgsqlTransaction transaction)
         {
+            await InstallationCredentialIntentStore.SetProviderPinAsync(connection,transaction,"challenge",pin,ct);
             var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
             if (proof is null) return null;
             _=InstallationActivationTarget.SelectAuthorized(proof.Proof.Manifest,"challenge",proof.ApprovedOrigins,proof.Proof.AllowedOrigins);
@@ -30,6 +32,7 @@ internal static class InstallationCredentialExport
             await transaction.CommitAsync(ct);
         }
         using var secret=await store.ReadExactAsync(new(initial.OperationId,initial.GenerationId,"challenge",initial.Fingerprint),1,ct);
+        if (pin!=await store.ReadProviderPinAsync(ct)) return false;
         await using (var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct))
         {
             var current=await CurrentAsync(transaction);
