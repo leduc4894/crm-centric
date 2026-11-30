@@ -16,12 +16,13 @@ public sealed class MembershipRevocationPublicationTests
         var request=new MembershipRevokeRequest(fixture.Tenant,fixture.Target,1);
         var user=new MembershipAuthorityUser(issuer,"admin","session",DateTimeOffset.UtcNow.AddSeconds(60),"fixture");
         var peer=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
-        Task<bool> Publish(MembershipRevokeRequest requested,string? registrar=null,MembershipAuthorityUser? principal=null,string? writer=null,string? witness=null)
+        async Task<bool> Publish(MembershipRevokeRequest requested,string? registrar=null,MembershipAuthorityUser? principal=null,string? writer=null,string? witness=null)
         {
             var authenticated=principal??user;
             var challenge=new MembershipAuthorityChallenge(authenticated,peer,requested.Digest(),authenticated.ExpiresAt);
-            return MembershipRevokePublication.PublishAsync(registrar??fixture.Registrar,writer??fixture.Writer,witness??fixture.Witness,
+            var result=await MembershipRevokePublication.PublishAsync(registrar??fixture.Registrar,writer??fixture.Writer,witness??fixture.Witness,
                 fixture.Stream,requested,authenticated,peer,challenge,challenge.Challenge,default);
+            return result.Status==MembershipPublicationStatus.Confirmed;
         }
         await using var legacy=new NpgsqlConnection(fixture.Local.ApplicationConnectionString); await legacy.OpenAsync();
         await using (var tx=await legacy.BeginTransactionAsync())
@@ -46,6 +47,14 @@ public sealed class MembershipRevocationPublicationTests
         Assert.False(await Publish(request with { Tenant=Guid.NewGuid() }));
         const string backup="/tmp/membership-prior.dump";
         Assert.Equal(0,(await fixture.Local.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",backup,fixture.Local.DatabaseName])).ExitCode);
+        const string clone="stale_membership";
+        Assert.Equal(0,(await fixture.Local.Container.ExecAsync(["createdb","-U","postgres",clone])).ExitCode);
+        Assert.Equal(0,(await fixture.Local.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",clone,backup])).ExitCode);
+        var stale=new NpgsqlConnectionStringBuilder(fixture.Registrar){Database=clone}.ConnectionString;
+        var restoredOwner=new NpgsqlConnectionStringBuilder(fixture.Local.MigrationConnectionString){Database=clone}.ConnectionString;
+        Task<bool> VerifyRestore()=>Platform.Infrastructure.Persistence.MembershipBaseline.CheckAsync(restoredOwner,
+            fixture.External.MigrationConnectionString,fixture.Tenant,fixture.Stream,false,default);
+        Assert.True(await VerifyRestore());
         await using var external=new NpgsqlConnection(fixture.External.MigrationConnectionString); await external.OpenAsync();
         await PostgresFixture.ExecuteAsync(external,"""
             CREATE FUNCTION membership_witness.fixture_refuse_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -60,6 +69,7 @@ public sealed class MembershipRevocationPublicationTests
             Assert.False(await Publish(request,writer:options.ConnectionString));
             Assert.True(drop.DroppedCommit);
         }
+        Assert.False(await VerifyRestore()); // pending claim supersedes baseline-only verification
         Assert.False(await Publish(request)); // local receipt survives, confirmation is still unavailable
         await using var privileged=new NpgsqlConnection(fixture.Local.MigrationConnectionString); await privileged.OpenAsync();
         await using var localCount=new NpgsqlCommand("SELECT count(*) FROM membership_cutover.revoke_receipts WHERE after_digest IS NOT NULL",privileged);
@@ -69,10 +79,7 @@ public sealed class MembershipRevocationPublicationTests
         await PostgresFixture.ExecuteAsync(external,"DROP TRIGGER fixture_refuse ON membership_witness.revoke_confirmations");
         Assert.True(await Publish(request));
         Assert.True(await Publish(request));
-        const string clone="stale_membership";
-        Assert.Equal(0,(await fixture.Local.Container.ExecAsync(["createdb","-U","postgres",clone])).ExitCode);
-        Assert.Equal(0,(await fixture.Local.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",clone,backup])).ExitCode);
-        var stale=new NpgsqlConnectionStringBuilder(fixture.Registrar){Database=clone}.ConnectionString;
+        Assert.False(await VerifyRestore()); // even the exact original frozen snapshot is now stale
         var formerAdmin=user with { Subject="victim",TokenFingerprint="other-browser" };
         var staleWriter=new NpgsqlConnectionStringBuilder(fixture.Writer){Database=clone}.ConnectionString;
         Assert.False(await Publish(second,stale,formerAdmin,staleWriter));

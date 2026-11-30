@@ -9,6 +9,26 @@ CREATE TABLE membership_witness.revoke_confirmations (
     claim uuid PRIMARY KEY REFERENCES membership_witness.revoke_claims(claim),
     after_digest bytea NOT NULL CHECK(octet_length(after_digest)=32)
 );
+-- Preserve the original function OID and verifier grants when enabling publication.
+-- The enrollment digest is eligible for readback only before this tenant's first claim.
+CREATE OR REPLACE FUNCTION membership_witness.matches(stream uuid,t uuid,fingerprint bytea) RETURNS boolean
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE position pg_lsn; deadline timestamptz;
+BEGIN
+    PERFORM membership_witness.require_durability();
+    IF pg_current_xact_id_if_assigned() IS NOT NULL OR NOT EXISTS (
+        SELECT FROM membership_witness.identity, membership_witness.baselines
+        WHERE id=stream AND tenant=t AND digest=fingerprint
+    ) OR EXISTS(SELECT FROM membership_witness.revoke_claims WHERE tenant=t) THEN RETURN false; END IF;
+    position:=pg_current_wal_insert_lsn();
+    deadline:=clock_timestamp()+interval '2 seconds';
+    WHILE pg_current_wal_flush_lsn()<position LOOP
+        IF clock_timestamp()>=deadline THEN RETURN false; END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RETURN NOT EXISTS(SELECT FROM membership_witness.revoke_claims WHERE tenant=t);
+END $$;
+
 CREATE FUNCTION membership_witness.claim_revoke(stream uuid,t uuid,op bytea,prior bytea) RETURNS uuid
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE head bytea; last_revision bigint; assigned uuid;

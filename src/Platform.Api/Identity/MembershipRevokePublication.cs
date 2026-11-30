@@ -11,20 +11,35 @@ internal sealed record MembershipRevokeRequest(Guid Tenant, Guid Target, long Ve
     internal byte[] Digest() => SHA256.HashData(Content());
 }
 
+internal enum MembershipPublicationStatus { Confirmed, AccessDenied, Unverified }
+
+internal sealed record MembershipPublicationResult(MembershipPublicationStatus Status, Guid Correlation)
+{
+    internal string Reason => Status switch
+    {
+        MembershipPublicationStatus.Confirmed => "MEMBERSHIP_REVOKE_CONFIRMED",
+        MembershipPublicationStatus.AccessDenied => "MEMBERSHIP_REVOKE_ACCESS_DENIED",
+        _ => "MEMBERSHIP_REVOKE_OUTCOME_UNVERIFIED"
+    };
+}
+
 // Called only by a trusted authority after independent user and TLS authentication.
 // An indeterminate claim with no CRM receipt requires independent recovery.
 internal static class MembershipRevokePublication
 {
     private sealed record State(byte[] Digest,bool Eligible,Guid? Claim,byte[]? Prior,byte[]? After);
 
-    internal static async Task<bool> PublishAsync(string registrar,string writer,string witness,Guid stream,MembershipRevokeRequest request,
+    internal static async Task<MembershipPublicationResult> PublishAsync(string registrar,string writer,string witness,Guid stream,MembershipRevokeRequest request,
         MembershipAuthorityUser user,byte[] peer,MembershipAuthorityChallenge lease,string challenge,CancellationToken ct)
     {
-        if (stream==Guid.Empty || request.Tenant==Guid.Empty || request.Target==Guid.Empty || request.Version<1 ||
-            !lease.Consume(challenge,user,peer,request.Digest())) return false;
         var op=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
             action="membership.revoke.other.v1",stream,request.Tenant,request.Target,request.Version,user.Issuer,user.Subject
         }));
+        var correlation=new Guid(op.AsSpan(0,16),bigEndian:true);
+        var denied=new MembershipPublicationResult(MembershipPublicationStatus.AccessDenied,correlation);
+        var unverified=new MembershipPublicationResult(MembershipPublicationStatus.Unverified,correlation);
+        if (stream==Guid.Empty || request.Tenant==Guid.Empty || request.Target==Guid.Empty || request.Version<1 ||
+            !lease.Consume(challenge,user,peer,request.Digest())) return denied;
 
         async Task<State?> ReadLocal()
         {
@@ -57,12 +72,12 @@ internal static class MembershipRevokePublication
         try
         {
             var state=await ReadLocal();
-            if (state is null) return false;
+            if (state is null) return denied;
             if (state.Claim is null)
             {
                 if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4)",
                     stream,request.Tenant,op,state.Digest) is not Guid fresh ||
-                    !await Observed(fresh,state.Digest,null)) return false;
+                    !await Observed(fresh,state.Digest,null)) return unverified;
                 await Call(registrar,true,"SELECT membership_cutover.install_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                     request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op,fresh,state.Digest,lease.ValidUntil);
                 await Call(writer,true,"SELECT membership_cutover.apply_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9)",
@@ -72,20 +87,21 @@ internal static class MembershipRevokePublication
             if (state?.Claim is not Guid claim || state.Prior is null || state.After is null ||
                 !state.Digest.AsSpan().SequenceEqual(state.After) ||
                 await Call(registrar,false,"SELECT membership_cutover.revoke_observed($1,$2,$3,$4)",request.Tenant,op,claim,state.After) is not true)
-                return false;
+                return unverified;
 
             if (!await Observed(claim,state.Prior,state.After))
             {
-                if (!await Observed(claim,state.Prior,null)) return false;
+                if (!await Observed(claim,state.Prior,null)) return unverified;
                 await Call(witness,true,"SELECT membership_witness.confirm_revoke($1,$2,$3,$4,$5,$6)",
                     stream,request.Tenant,op,claim,state.Prior,state.After);
-                if (!await Observed(claim,state.Prior,state.After)) return false;
+                if (!await Observed(claim,state.Prior,state.After)) return unverified;
             }
             var final=await ReadLocal();
             return final?.Claim==claim && final.Digest.AsSpan().SequenceEqual(state.After) &&
-                user.ExpiresAt>DateTimeOffset.UtcNow;
+                user.ExpiresAt>DateTimeOffset.UtcNow
+                ? new MembershipPublicationResult(MembershipPublicationStatus.Confirmed,correlation) : unverified;
         }
-        catch (Exception error) when (error is NpgsqlException or TimeoutException) { return false; }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException) { return unverified; }
     }
 
     private static void Bind(NpgsqlCommand command,params object?[] values)
