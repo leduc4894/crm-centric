@@ -722,6 +722,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await DatabaseRoleGrants.ApplyIssuerObservationAsync(owner,role,db.ApplicationRole,default);
         await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length=0; ALTER ROLE {PostgresFixture.Quote(role)} SET log_parameter_max_length_on_error=0");
         await reader.CloseAsync(); await reader.OpenAsync();
+        await Exec(owner,"SET TimeZone='UTC'; SET bytea_output='hex'");
+        await Exec(reader,"SET TimeZone='Asia/Ho_Chi_Minh'; SET bytea_output='escape'");
+        Assert.Equal("UTC:hex",await Exec(owner,"SELECT current_setting('TimeZone')||':'||current_setting('bytea_output')"));
+        Assert.Equal("Asia/Ho_Chi_Minh:escape",await Exec(reader,"SELECT current_setting('TimeZone')||':'||current_setting('bytea_output')"));
         var peer=tls.Client.GetCertHash(HashAlgorithmName.SHA256);
         Assert.Null(await PrimaryIssuerObservationGrant.EnrollAsync(owner,other,installation,generation,work,lease,role,db.ApplicationRole,peer,default));
         using var grant=await PrimaryIssuerObservationGrant.EnrollAsync(owner,tenant,installation,generation,work,lease,role,db.ApplicationRole,peer,default);
@@ -773,6 +777,15 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(wrongGate,tls.Client));
                 Assert.Equal(0,replies);
                 Assert.True(await Observe(provider,tls.Client));
+                Assert.Equal(1,replies);
+                Assert.Equal("Asia/Ho_Chi_Minh:escape",await Exec(reader,"SELECT current_setting('TimeZone')||':'||current_setting('bytea_output')"));
+                // Both timestamps remain inside the approval window. Only the pinned evidence changed.
+                const string shiftApproval="UPDATE platform.installation_approvals SET approved_at=approved_at+$3 WHERE tenant_id=$1 AND installation_id=$2";
+                await Exec(owner,shiftApproval,tenant,installation,TimeSpan.FromSeconds(-1));
+                var changed=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,
+                    (stream,ct)=>grant.ReadAsync(reader,stream,[tls.Root],ct)));
+                Assert.Equal("INSTALL_ISSUER_OBSERVATION_DENIED",changed.Reason);
+                await Exec(owner,shiftApproval,tenant,installation,TimeSpan.FromSeconds(1));
                 Assert.Equal(1,replies);
                 revoke=true;
                 var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Observe(provider,tls.Client));
