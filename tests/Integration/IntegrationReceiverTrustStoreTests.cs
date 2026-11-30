@@ -29,6 +29,53 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         var receiver=Guid.NewGuid();
         return JsonSerializer.SerializeToUtf8Bytes(new { receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status } },bindings=new[] { new { issuer="https://issuer.example/",clientId="module-client",audience="receiver",receiverId=receiver,tenantId=Guid.NewGuid(),installationId=Guid.NewGuid(),generationId=Guid.NewGuid(),scopes=new[] { "demo.read" },status="active" } } });
     }
+    private static async Task WaitUntilBlocked(NpgsqlConnection observer,int waiting,int holding)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var query=new NpgsqlCommand("SELECT $1=ANY(pg_blocking_pids($2))",observer);
+        query.Parameters.AddWithValue(holding); query.Parameters.AddWithValue(waiting);
+        while (!Equals(true,await query.ExecuteScalarAsync(timeout.Token))) await Task.Delay(10,timeout.Token);
+    }
+
+    [Fact]
+    public async Task Cutover_rejects_history_committed_while_waiting_for_a_legacy_write()
+    {
+        await using var installer=new NpgsqlConnection(db.MigrationConnectionString); await installer.OpenAsync();
+        await using var observer=new NpgsqlConnection(db.AdminConnectionString); await observer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(installer,"SET default_transaction_isolation='repeatable read'");
+        await using var legacy=await owner.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await ReceiverTrustCutover.RequireLocalWriteAllowedAsync(owner,legacy,default);
+        await using var write=new NpgsqlCommand("SELECT platform.replace_integration_receiver_trust($1,0,gen_random_uuid())",owner,legacy);
+        write.Parameters.AddWithValue(Snapshot());
+        Assert.Equal(1L,await write.ExecuteScalarAsync());
+        var installing=PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-local-fence.sql")));
+        await WaitUntilBlocked(observer,installer.ProcessID,owner.ProcessID);
+        await legacy.CommitAsync();
+        var failed=await Assert.ThrowsAsync<PostgresException>(()=>installing);
+        Assert.Equal("RECEIVER_TRUST_ENROLLMENT_REQUIRED",failed.MessageText);
+        await using var absent=new NpgsqlCommand("SELECT to_regnamespace('trust_witness_local') IS NULL",observer);
+        Assert.Equal(true,await absent.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task Cutover_serializes_with_a_concurrent_legacy_trust_publication()
+    {
+        await using var installing=new NpgsqlConnection(db.MigrationConnectionString); await installing.OpenAsync();
+        await using var legacy=new NpgsqlConnection(db.MigrationConnectionString); await legacy.OpenAsync();
+        await using var observer=new NpgsqlConnection(db.AdminConnectionString); await observer.OpenAsync();
+        await using var hold=await owner.BeginTransactionAsync();
+        await PostgresFixture.ExecuteAsync(owner,"LOCK TABLE platform.integration_receiver_trust_history IN SHARE MODE");
+        var install=PostgresFixture.ExecuteAsync(installing,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-local-fence.sql")));
+        await WaitUntilBlocked(observer,installing.ProcessID,owner.ProcessID);
+        var publication=IntegrationReceiverTrustStore.ReplaceAsync(legacy,Snapshot(),0,Guid.NewGuid(),default);
+        await WaitUntilBlocked(observer,legacy.ProcessID,installing.ProcessID);
+        await hold.CommitAsync();
+        await install;
+        var denied=await Assert.ThrowsAsync<InvalidOperationException>(()=>publication);
+        Assert.Equal(ReceiverTrustCutover.Required,denied.Message);
+        Assert.Null(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default));
+    }
+
     [Fact]
     public async Task Operator_process_publishes_retries_and_reconciles_witnessed_revocation()
     {
@@ -75,12 +122,26 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA trust_witness TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA trust_witness TO {role}; GRANT EXECUTE ON FUNCTION trust_witness.record(uuid,bigint,uuid,bytea,integer) TO {role}");
         await using var identity=new NpgsqlCommand("SELECT id FROM trust_witness.stream",installer);
         var stream=(Guid)(await identity.ExecuteScalarAsync())!;
+        await PostgresFixture.ExecuteAsync(admin,$"SELECT trust_witness_guard.pin_stream('{stream}')");
+        await using var pinCheck=new NpgsqlCommand("SELECT trust_witness_guard.pin_stream(gen_random_uuid())",admin);
+        Assert.Equal(false,await pinCheck.ExecuteScalarAsync());
+        await using var appRole=new NpgsqlConnection(db.ApplicationConnectionString); await appRole.OpenAsync();
+        foreach (var attempt in new[] { "DELETE FROM trust_witness_guard.cutover","DROP TABLE trust_witness_guard.cutover",
+            "DROP SCHEMA trust_witness_guard CASCADE","SELECT trust_witness_guard.pin_stream(gen_random_uuid())" })
+        {
+            foreach (var ordinary in new[]{appRole,owner})
+            {
+                var denied=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(ordinary,attempt));
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+            }
+        }
         var path=Path.Combine(directory,"trust.json");
         async Task<MigratorProcess.Result> Run(string crm,params string[] args)=>await MigratorProcess.RunAsync(crm,null,
             arguments:["--receiver-trust-witness",..args],environment:new Dictionary<string,string?> { ["ConnectionStrings__ReceiverTrustWitness"]=remote });
         Task<MigratorProcess.Result> Publish(Guid op,string revision)=>Run(local,"publish",stream.ToString("D"),op.ToString("D"),revision,path);
         var initial=JsonNode.Parse(Snapshot())!;
         await File.WriteAllBytesAsync(path,JsonSerializer.SerializeToUtf8Bytes(initial));
+        File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite);
         var first=Guid.NewGuid();
         async Task<MigratorProcess.Result> WithWitness(string? profile)=>await MigratorProcess.RunAsync(local,null,
             arguments:["--receiver-trust-witness","publish",stream.ToString("D"),first.ToString("D"),"0",path],
@@ -132,6 +193,31 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         Assert.Equal(0,(await db.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",clone,dump])).ExitCode);
         var stale=await Run(new NpgsqlConnectionStringBuilder(local){Database=clone}.ConnectionString,"verify",stream.ToString("D"));
         Assert.Equal(1,stale.ExitCode); Assert.Contains("RECEIVER_TRUST_WITNESS_HISTORY_DIVERGED",stale.StandardError);
+        var localFailures=new List<string>();
+        await File.WriteAllBytesAsync(legacyPath,JsonSerializer.SerializeToUtf8Bytes(new { expectedRevision=2,trust=initial }));
+        foreach (var legacy in new[] { "--receiver-trust","--installation-policy" })
+        {
+            if (legacy=="--installation-policy") await File.WriteAllTextAsync(legacyPath,
+                """{"trust":{"publishers":[],"namespaces":[]},"allowedOrigins":["https://module.example"],"privateNetworks":[],"expectedTrustRevision":0,"expectedEgressRevision":0}""");
+            var blocked=await MigratorProcess.RunAsync(local,null,arguments:[legacy,legacyPath],
+                environment:new Dictionary<string,string?> { ["ConnectionStrings__ReceiverTrustWitness"]=null });
+            if (blocked.ExitCode!=1 || !blocked.StandardError.Contains("RECEIVER_TRUST_WITNESS_REQUIRED",StringComparison.Ordinal)) localFailures.Add(legacy);
+        }
+        var link=Path.Combine(directory,"linked-snapshot");
+        File.CreateSymbolicLink(link,path);
+        async Task<MigratorProcess.Result> UnsafeFile(string candidate)=>await Run(local,"publish",stream.ToString("D"),
+            Guid.NewGuid().ToString("D"),"2",candidate);
+        var linked=await UnsafeFile(link);
+        if (linked.ExitCode!=1 || !linked.StandardError.Contains("RECEIVER_TRUST_WITNESS_INPUT_INVALID",StringComparison.Ordinal)) localFailures.Add("symlink");
+        Assert.Empty(localFailures);
+        var fifo=Path.Combine(directory,"fifo");
+        using var mkfifo=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("mkfifo") { ArgumentList={fifo} })!;
+        await mkfifo.WaitForExitAsync(); Assert.Equal(0,mkfifo.ExitCode);
+        var special=await UnsafeFile(fifo).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1,special.ExitCode); Assert.Contains("RECEIVER_TRUST_WITNESS_INPUT_INVALID",special.StandardError);
+        await using var claims=new NpgsqlCommand("SELECT count(*) FROM trust_witness.claims",installer);
+        Assert.Equal(2L,await claims.ExecuteScalarAsync());
+
     }
 
     private static async Task CheckAsyncConfirmationFlush(PostgresFixture external,NpgsqlConnection crm,NpgsqlConnection admin,
@@ -189,6 +275,7 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         Assert.Equal(true,await visibility.ExecuteScalarAsync());
         await using var idQuery=new NpgsqlCommand("SELECT id FROM trust_witness.stream",witness);
         var stream=(Guid)(await idQuery.ExecuteScalarAsync())!;
+        await PostgresFixture.ExecuteAsync(crmInstaller,$"SELECT trust_witness_guard.pin_stream('{stream}')");
         // Assert the setting at COMMIT, after SECURITY DEFINER function settings unwind.
         async Task RequireDurable(NpgsqlConnection ddl, NpgsqlConnection writer, string schema, string table)
         {
@@ -381,7 +468,10 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         // commit alone is rolled back, this external stream has no record of its existence.
         var beforeDirect=await db.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",file,db.DatabaseName]);
         Assert.Equal(0,beforeDirect.ExitCode);
-        Assert.Equal(3L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,initialBytes,2,Guid.NewGuid(),default));
+        // A trusted owner can deliberately bypass operator commands by invoking the underlying SQL directly.
+        await using var bypass=new NpgsqlCommand("SELECT platform.replace_integration_receiver_trust($1,2,$2)",owner);
+        bypass.Parameters.AddWithValue(initialBytes); bypass.Parameters.AddWithValue(Guid.NewGuid());
+        Assert.Equal(3L,await bypass.ExecuteScalarAsync());
         Assert.False((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
         const string untrackedClone="receiver_trust_untracked_restore";
         Assert.Equal(0,(await db.Container.ExecAsync(["createdb","-U","postgres",untrackedClone])).ExitCode);

@@ -1,5 +1,10 @@
 -- Optional experiment only. Install as the existing CRM trust schema owner.
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crm.receiver-trust.cutover',0));
+LOCK TABLE platform.integration_receiver_trust_head,platform.integration_receiver_trust_history IN SHARE ROW EXCLUSIVE MODE;
+DO $$ BEGIN
+    IF EXISTS(SELECT FROM platform.integration_receiver_trust_history) THEN RAISE EXCEPTION 'RECEIVER_TRUST_ENROLLMENT_REQUIRED'; END IF;
+END $$;
 CREATE SCHEMA trust_witness_local;
 REVOKE ALL ON SCHEMA trust_witness_local FROM PUBLIC;
 CREATE TABLE trust_witness_local.rejections (
@@ -11,7 +16,7 @@ CREATE FUNCTION trust_witness_local.apply(p_stream uuid,p_revision bigint,p_oper
 RETURNS integer LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE d bytea:=sha256(p_snapshot); message text; applied bigint;
 BEGIN
-    IF p_stream IS NULL OR p_operation IS NULL OR p_revision IS NULL OR p_revision<=0
+    IF p_stream IS NULL OR NOT trust_witness_guard.stream_matches(p_stream) OR p_operation IS NULL OR p_revision IS NULL OR p_revision<=0
        OR current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on' THEN RETURN 0; END IF;
     PERFORM set_config('synchronous_commit','on',true);
     -- Serialize every delivery/retry of this operation until its local COMMIT.

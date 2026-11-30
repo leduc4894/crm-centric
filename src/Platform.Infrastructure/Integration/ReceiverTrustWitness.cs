@@ -25,6 +25,9 @@ internal static class ReceiverTrustWitness
         {
             _ = IntegrationReceiverTrustParser.Parse(bytes);
             var claim = new Claim(expected + 1, operation, SHA256.HashData(bytes));
+            await using var profile=new NpgsqlCommand("SELECT trust_witness_guard.stream_matches($1)",crm);
+            profile.Parameters.AddWithValue(stream);
+            if (await profile.ExecuteScalarAsync(ct) is not true) return new(false,"RECEIVER_TRUST_WITNESS_PROFILE_INVALID",operation);
             var state = await RecordAsync(witness, stream, claim, 1, ct);
             if (state == 0) return new(false, "RECEIVER_TRUST_WITNESS_CLAIM_CONFLICT", operation);
             if (state == 3)
@@ -130,7 +133,7 @@ internal static class ReceiverTrustWitness
             SELECT 0,0::bigint,NULL::uuid,NULL::bytea,EXISTS(
                 SELECT FROM platform.integration_receiver_trust_head h
                 LEFT JOIN LATERAL (SELECT * FROM platform.integration_receiver_trust_history ORDER BY revision DESC LIMIT 1) last ON true
-                WHERE h.singleton AND trust_witness_local.ownership_matches() AND h.revision=coalesce(last.revision,0)
+                WHERE h.singleton AND trust_witness_guard.stream_matches(@stream) AND trust_witness_local.ownership_matches() AND h.revision=coalesce(last.revision,0)
                   AND h.snapshot IS NOT DISTINCT FROM last.snapshot AND h.content_hash IS NOT DISTINCT FROM last.content_hash)
             UNION ALL SELECT 1,revision,correlation_id,content_hash,content_hash=sha256(snapshot)
                 FROM platform.integration_receiver_trust_history

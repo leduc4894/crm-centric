@@ -1,5 +1,37 @@
 -- One-time isolated CRM installation by a cluster administrator. Fail on role-name collision.
 BEGIN;
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crm.receiver-trust.cutover',0));
+-- The independent enrollment administrator owns this schema. The CRM publisher receives only the boolean read.
+CREATE SCHEMA trust_witness_guard;
+REVOKE ALL ON SCHEMA trust_witness_guard FROM PUBLIC;
+CREATE TABLE trust_witness_guard.cutover(singleton boolean PRIMARY KEY CHECK(singleton),
+    stream uuid NOT NULL CHECK(stream<>'00000000-0000-0000-0000-000000000000'::uuid));
+REVOKE ALL ON trust_witness_guard.cutover FROM PUBLIC;
+CREATE FUNCTION trust_witness_guard.pin_stream(s uuid) RETURNS boolean
+LANGUAGE plpgsql STRICT SECURITY INVOKER SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM set_config('synchronous_commit','on',true);
+    INSERT INTO trust_witness_guard.cutover VALUES(true,s) ON CONFLICT DO NOTHING;
+    RETURN EXISTS(SELECT FROM trust_witness_guard.cutover WHERE stream=s);
+END $$;
+CREATE FUNCTION trust_witness_guard.stream_matches(s uuid) RETURNS boolean
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT EXISTS(SELECT FROM trust_witness_guard.cutover WHERE stream=s);
+$$;
+REVOKE ALL ON FUNCTION trust_witness_guard.pin_stream(uuid),trust_witness_guard.stream_matches(uuid) FROM PUBLIC;
+DO $grant$
+DECLARE publisher name;
+BEGIN
+    SELECT pg_get_userbyid(nspowner) INTO STRICT publisher FROM pg_namespace WHERE nspname='platform';
+    IF publisher=current_user OR EXISTS (SELECT FROM pg_database WHERE datname=current_database()
+        AND pg_has_role(publisher,datdba,'MEMBER')) OR pg_has_role(publisher,current_user,'MEMBER')
+        OR EXISTS (SELECT FROM pg_roles WHERE rolname=publisher AND (rolsuper OR rolcreaterole)) THEN
+        RAISE EXCEPTION 'RECEIVER_TRUST_CUTOVER_OWNER_UNSAFE';
+    END IF;
+    EXECUTE format('GRANT USAGE ON SCHEMA trust_witness_guard TO %I',publisher);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION trust_witness_guard.stream_matches(uuid) TO %I',publisher);
+END $grant$;
+
 CREATE ROLE crm_trust_ownership_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT USAGE ON SCHEMA platform,trust_witness_local TO crm_trust_ownership_reader;
 GRANT SELECT(snapshot) ON platform.integration_receiver_trust_history TO crm_trust_ownership_reader;

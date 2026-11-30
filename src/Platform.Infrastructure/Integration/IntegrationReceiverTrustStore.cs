@@ -20,6 +20,7 @@ internal static class IntegrationReceiverTrustStore
             _=IntegrationReceiverTrustParser.Parse(copy);
             if (expected<0 || correlation==Guid.Empty) throw new InvalidOperationException("INTEGRATION_RECEIVER_TRUST_INVALID");
             await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+            await ReceiverTrustCutover.RequireLocalWriteAllowedAsync(connection,transaction,ct);
             await using var command=new NpgsqlCommand("SELECT platform.replace_integration_receiver_trust(@snapshot,@expected,@correlation)",connection,transaction);
             command.Parameters.AddWithValue("snapshot",copy); command.Parameters.AddWithValue("expected",expected); command.Parameters.AddWithValue("correlation",correlation);
             object? result;

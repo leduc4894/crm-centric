@@ -29,11 +29,9 @@ internal static class ReceiverTrustWitnessCommand
                 correlation=operation;
                 if (!long.TryParse(args[4],NumberStyles.None,CultureInfo.InvariantCulture,out expected) || expected==long.MaxValue ||
                     !Path.IsPathFullyQualified(args[5])) return Failed("RECEIVER_TRUST_WITNESS_INPUT_INVALID");
-                await using var input=File.OpenRead(args[5]);
-                if (!input.CanSeek || input.Length is <1 or >262144) return Failed("RECEIVER_TRUST_WITNESS_INPUT_INVALID");
-                snapshot=new byte[checked((int)input.Length)];
-                await input.ReadExactlyAsync(snapshot,ct);
-                if (input.ReadByte()!=-1) return Failed("RECEIVER_TRUST_WITNESS_INPUT_INVALID");
+                try { snapshot=LinuxOperatorSnapshot.Read(args[5],262144,requireControlledParent:true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or PlatformNotSupportedException)
+                { return Failed("RECEIVER_TRUST_WITNESS_INPUT_INVALID"); }
             }
             await using var crm=Connect("ConnectionStrings__Platform");
             await using var witness=Connect("ConnectionStrings__ReceiverTrustWitness");

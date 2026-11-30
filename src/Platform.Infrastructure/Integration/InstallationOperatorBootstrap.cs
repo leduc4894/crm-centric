@@ -15,6 +15,7 @@ internal static class InstallationOperatorBootstrap
             expectedTrust<0 || expectedTrust==long.MaxValue || expectedEgress<0 || correlation==Guid.Empty ||
             trust is null || origins is null || networks is null)
             throw new InvalidOperationException("INSTALL_OPERATOR_CONFIGURATION_INVALID");
+        await ReceiverTrustCutover.RequireLocalWriteAllowedAsync(connection,transaction,ct);
         var snapshot=trust.ToArray(); var requestedOrigins=origins.ToArray(); var requestedNetworks=networks.ToArray();
         _=InstallationTrustSnapshotParser.Parse(expectedTrust+1,snapshot);
         var validatedOrigins=InstallationEgressPolicyProfile.Validate(requestedOrigins);

@@ -139,6 +139,11 @@ if (args.Length == 2 && args[0] == "--receiver-trust")
         ProcessDiagnostic.Write(Console.Out,"crm-migrate","receiver_trust_updated",correlationId,status:"updated");
         return 0;
     }
+    catch (InvalidOperationException error) when (error.Message==ReceiverTrustCutover.Required)
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_witness_failed",correlationId,reasonToken:ReceiverTrustCutover.Required);
+        return 1;
+    }
     catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_COMMIT_UNKNOWN")
     {
         ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN");
@@ -237,6 +242,11 @@ if (args.Length == 2 && args[0] == "--installation-policy")
         catch { ProcessDiagnostic.Write(Console.Error,"crm-migrate","installation_policy_failed",correlationId,reasonToken:"INSTALL_COMMIT_UNKNOWN"); return 1; }
         ProcessDiagnostic.Write(Console.Out,"crm-migrate","installation_policy_updated",correlationId,status:"updated");
         return 0;
+    }
+    catch (InvalidOperationException error) when (error.Message==ReceiverTrustCutover.Required)
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","receiver_trust_witness_failed",correlationId,reasonToken:ReceiverTrustCutover.Required);
+        return 1;
     }
     catch
     {
