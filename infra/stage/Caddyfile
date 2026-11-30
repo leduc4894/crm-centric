@@ -1,0 +1,61 @@
+crmdemo.ducinvest.com {
+    encode gzip
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        X-Frame-Options "DENY"
+    }
+    @health path /health/live /health/ready
+    handle @health {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Authorization
+            header_up -Cookie
+            header_up -X-Tenant-Id
+            header_up -Forwarded
+        }
+    }
+    @tenants {
+        path /api/v1/tenants
+        method GET
+    }
+    handle @tenants {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Cookie
+            header_up -X-Tenant-Id
+            header_up -Forwarded
+        }
+    }
+    @crm {
+        path_regexp crm ^/api/v1/(contacts|tags|custom-fields)(/.*)?$
+        method GET POST PATCH PUT DELETE
+    }
+    handle @crm {
+        reverse_proxy 127.0.0.1:5080 {
+            header_up -Cookie
+            header_up -Forwarded
+        }
+    }
+    handle /api/* {
+        respond 404
+    }
+    handle {
+        root * /var/www/crm-demo
+        try_files {path} /index.html
+        file_server
+    }
+}
+
+authdemo.ducinvest.com {
+    @public path /realms/crm-demo/* /resources/* /js/* /robots.txt
+    handle @public {
+        reverse_proxy 127.0.0.1:8080 {
+            header_up -Forwarded
+            header_up X-Forwarded-Proto https
+            header_up X-Forwarded-Host authdemo.ducinvest.com
+            header_up X-Forwarded-Port 443
+        }
+    }
+    handle {
+        respond 404
+    }
+}

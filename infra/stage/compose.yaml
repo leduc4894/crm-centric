@@ -1,0 +1,35 @@
+services:
+  crm-db:
+    restart: unless-stopped
+  idp-db:
+    restart: unless-stopped
+  keycloak:
+    restart: unless-stopped
+    image: ${LOCAL_STACK_PROJECT}-keycloak-stage
+    build:
+      context: .
+      dockerfile: infra/stage/Keycloak.Dockerfile
+      args:
+        BASE_IMAGE: ${LOCAL_STACK_PROJECT}-keycloak
+        LOCAL_UID: ${LOCAL_UID}
+        LOCAL_GID: ${LOCAL_GID}
+    command: [start, --optimized, --import-realm]
+    environment:
+      KC_HOSTNAME: https://authdemo.ducinvest.com
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+  crm-api:
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Oidc__Issuer: https://authdemo.ducinvest.com/realms/crm-demo
+      Oidc__MetadataAddress: https://keycloak:8443/realms/crm-demo/.well-known/openid-configuration
+      Oidc__AllowHttpLoopback: "false"
+      SSL_CERT_FILE: /run/secrets/idp_tls_bundle
+    secrets:
+      - source: idp_tls_bundle
+        target: idp_tls_bundle
+secrets:
+  idp_tls_bundle:
+    file: ${LOCAL_STACK_STATE_DIR}.tls/ca-bundle.pem
