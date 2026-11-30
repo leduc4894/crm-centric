@@ -49,6 +49,33 @@ public static class DatabaseRoleGrants
         "platform.get_disable_issuer_secret(uuid,uuid,bigint)", "platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)",
         "platform.finish_installation_disable(uuid,uuid,bigint)"
     ];
+    private static readonly string[] IssuerFunctions =
+    [
+        "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",
+        "platform.get_installation_activation_approval(uuid,uuid,text,text)", "platform.claim_installation_activation_work(uuid)",
+        "platform.heartbeat_installation_activation_work(uuid,uuid,bigint)",
+        "platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)",
+        "platform.create_installation_credential_intent(uuid,uuid,uuid,bigint,text,text,uuid,uuid,text,uuid)",
+        "platform.begin_installation_credential_write(uuid,uuid,bigint)", "platform.finish_installation_credential_write(uuid,uuid,bigint,bigint)",
+        "platform.get_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,text)",
+        "platform.create_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text,text,text,text[],uuid)",
+        "platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text)"
+    ];
+
+    internal static async Task ApplyInstallationIssuerRuntimeAsync(NpgsqlConnection connection,string roleName,string applicationRole,CancellationToken cancellationToken)
+    {
+        await using var transaction=await connection.BeginTransactionAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,roleName,applicationRole,false,false,IssuerFunctions,cancellationToken);
+        var role=new NpgsqlCommandBuilder().QuoteIdentifier(roleName);
+        await using var command=new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {role}; GRANT EXECUTE ON FUNCTION {string.Join(", ",IssuerFunctions)} TO {role}",connection,transaction);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await ValidateInstallationWorkerCoreAsync(connection,transaction,roleName,applicationRole,true,false,IssuerFunctions,cancellationToken);
+        try { await transaction.CommitAsync(cancellationToken); }
+        catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",Guid.NewGuid(),error); }
+    }
+
+    internal static Task ValidateInstallationIssuerRuntimeSelfAsync(NpgsqlConnection connection,string roleName,string applicationRole,CancellationToken cancellationToken) =>
+        ValidateInstallationWorkerCoreAsync(connection,null,roleName,applicationRole,true,true,IssuerFunctions,cancellationToken);
 
     // Grant only to an isolated worker with independently protected issuer and
     // Vault credentials. These functions accept trusted worker attestations.
@@ -172,7 +199,7 @@ public static class DatabaseRoleGrants
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
-        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions));
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions));
         command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
@@ -305,6 +332,10 @@ public static class DatabaseRoleGrants
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
                    ('create_installation_credential_intent','begin_installation_credential_write','finish_installation_credential_write')))
             ) AND (
+              (to_regprocedure('platform.issuer_lock_installation_trust()') IS NULL OR
+               (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.issuer_lock_installation_trust()') AND p.prosecdef AND
+                   ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname='issuer_lock_installation_trust')) AND (
               (to_regclass('platform.installation_issuer_provision_intents') IS NULL AND
                to_regprocedure('platform.get_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,text)') IS NULL AND
                to_regprocedure('platform.create_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text,text,text,text[],uuid)') IS NULL AND
@@ -317,7 +348,7 @@ public static class DatabaseRoleGrants
                   AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                   AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
-                   ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent')))
+                   ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent'))))
             ) AND (
               (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)') IS NULL AND to_regprocedure('platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)') IS NULL) OR
               (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)'),

@@ -11,13 +11,13 @@ internal sealed record VerifiedInstallationApprovalProof(ValidatedManifest Manif
 internal static class InstallationApprovalProofReader
 {
     internal static async Task<VerifiedInstallationApprovalProof?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
-        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct,bool activation=false,bool activeAction=false)
+        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct,bool activation=false,bool activeAction=false,bool issuerWorker=false)
     {
         if (transaction.Connection!=connection || transaction.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
         FetchResult manifest,sidecar; string hash,module,version; string[] scopes,origins,schemaOrigins,allowed,uris,versions,hashes;
         byte[][] bytes; long revision;
-        if (activation && activeAction) throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
+        if (activation && activeAction || issuerWorker && (!activation || activeAction)) throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
         var sql=activeAction ? "SELECT * FROM platform.lock_installation_action_proof(@tenant,@installation,@issuer,@subject)" : activation ? "SELECT * FROM platform.lock_installation_activation_proof(@tenant,@installation,@issuer,@subject)" : "SELECT * FROM platform.lock_installation_approval_proof(@tenant,@installation,@issuer,@subject)";
         await using (var command=new NpgsqlCommand(sql,connection,transaction))
         {
@@ -34,7 +34,7 @@ internal static class InstallationApprovalProofReader
             revision=reader.GetInt64(10); allowed=reader.GetFieldValue<string[]>(11); uris=reader.GetFieldValue<string[]>(12);
             versions=reader.GetFieldValue<string[]>(13); hashes=reader.GetFieldValue<string[]>(14); bytes=reader.GetFieldValue<byte[][]>(15);
         }
-        var trust=await InstallationTrustHeadReader.ReadLockedAsync(connection,transaction,ct,gate:activeAction);
+        var trust=await InstallationTrustHeadReader.ReadLockedAsync(connection,transaction,ct,gate:activeAction,issuerWorker:issuerWorker);
         if (trust.Revision!=revision) throw new InvalidDataException("INSTALL_SNAPSHOT_MISMATCH");
         var publisher=PublisherVerifier.Verify(manifest,sidecar,trust,exactSidecar:true);
         var candidate=ManifestValidator.Validate(manifest.Bytes.AsMemory(),publisher);

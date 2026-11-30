@@ -15,13 +15,13 @@ internal sealed record CredentialIntent(Guid OperationId,Guid GenerationId,long 
 internal static class InstallationCredentialIntentStore
 {
     internal static async Task<CredentialIntent?> PrepareAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,Guid correlation,CancellationToken ct)
+        string issuer,string subject,Guid correlation,CancellationToken ct,bool issuerWorker=false)
     {
         if (tenant==Guid.Empty || installation==Guid.Empty || work==Guid.Empty || token<=0 || correlation==Guid.Empty ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject))
             throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return null;
         var fingerprint=Fingerprint(tenant,installation,issuer,subject,proof);
         var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
@@ -49,11 +49,11 @@ internal static class InstallationCredentialIntentStore
     }
 
     internal static async Task<bool> BeginWriteAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,CredentialIntent expected,CancellationToken ct)
+        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false)
     {
         if (expected is null || expected.CorrelationId==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
         if (existing is null || existing.OperationId!=expected.OperationId || existing.GenerationId!=expected.GenerationId ||
@@ -73,11 +73,11 @@ internal static class InstallationCredentialIntentStore
     // Caller must already have read and verified the exact provider version.
     // This records that evidence only; it does not authorize delivery or activation.
     internal static async Task<bool> MarkStoredAfterVerificationAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,CredentialIntent expected,CancellationToken ct)
+        string issuer,string subject,CredentialIntent expected,CancellationToken ct,bool issuerWorker=false)
     {
         if (expected is null || expected.CorrelationId==Guid.Empty) throw new BootstrapProcessingException("INSTALL_GUARD_REJECTED",Guid.NewGuid(),new ArgumentException());
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var existing=await ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
         if (existing is null || existing.OperationId!=expected.OperationId || existing.GenerationId!=expected.GenerationId ||

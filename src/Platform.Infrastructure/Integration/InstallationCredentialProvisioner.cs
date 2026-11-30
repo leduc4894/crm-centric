@@ -12,9 +12,9 @@ internal sealed record CredentialProvisionOutcome(CredentialProvisionResult Resu
 internal static class InstallationCredentialProvisioner
 {
     internal static async Task<CredentialProvisionOutcome> ProvisionAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,Guid correlation,VaultKv2SecretStore provider,CancellationToken ct)
+        string issuer,string subject,Guid correlation,VaultKv2SecretStore provider,CancellationToken ct,bool issuerWorker=false)
     {
-        var intent=await InstallationCredentialIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,correlation,ct);
+        var intent=await InstallationCredentialIntentStore.PrepareAsync(connection,tenant,installation,work,token,issuer,subject,correlation,ct,issuerWorker);
         if (intent is null) return new(CredentialProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",correlation);
         var binding=new VaultSecretBinding(intent.OperationId,intent.GenerationId,"challenge",intent.Fingerprint);
         byte[]? generated=null;
@@ -22,7 +22,7 @@ internal static class InstallationCredentialProvisioner
         {
             if (intent.State=="prepared")
             {
-                if (!await InstallationCredentialIntentStore.BeginWriteAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct))
+                if (!await InstallationCredentialIntentStore.BeginWriteAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker))
                     return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
                 generated=RandomNumberGenerator.GetBytes(32);
                 try { _=await provider.CreateAsync(binding,generated,ct); }
@@ -41,7 +41,7 @@ internal static class InstallationCredentialProvisioner
             {
                 return new(CredentialProvisionResult.RemediationRequired,"INSTALL_CREDENTIAL_REMEDIATION",intent.CorrelationId);
             }
-            if (!await InstallationCredentialIntentStore.MarkStoredAfterVerificationAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct))
+            if (!await InstallationCredentialIntentStore.MarkStoredAfterVerificationAsync(connection,tenant,installation,work,token,issuer,subject,intent,ct,issuerWorker))
                 return new(CredentialProvisionResult.GuardRejected,"INSTALL_GUARD_REJECTED",intent.CorrelationId);
             return new(CredentialProvisionResult.Stored,"INSTALL_CREDENTIAL_STORED",intent.CorrelationId);
         }

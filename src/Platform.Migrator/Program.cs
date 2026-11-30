@@ -77,9 +77,9 @@ if (args.Length == 2 && args[0] == "--receiver-trust")
     }
     finally { if (file is not null) CryptographicOperations.ZeroMemory(file); if (snapshot is not null) CryptographicOperations.ZeroMemory(snapshot); }
 }
-if (args.Length == 2 && args[0] is "--integration-gate-role" or "--installation-disable-role")
+if (args.Length == 2 && args[0] is "--integration-gate-role" or "--installation-disable-role" or "--installation-issuer-role")
 {
-    var operation=args[0]=="--installation-disable-role" ? "installation_disable" : "integration_gate";
+    var operation=args[0] switch { "--installation-disable-role" => "installation_disable", "--installation-issuer-role" => "installation_issuer", _ => "integration_gate" };
     try
     {
         var gateRole=args[1]; var targetAppRole=Environment.GetEnvironmentVariable("Database__ApplicationRole");
@@ -89,6 +89,8 @@ if (args.Length == 2 && args[0] is "--integration-gate-role" or "--installation-
         await connection.OpenAsync();
         if (args[0]=="--installation-disable-role")
             await DatabaseRoleGrants.ApplyInstallationDisableRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
+        else if (args[0]=="--installation-issuer-role")
+            await DatabaseRoleGrants.ApplyInstallationIssuerRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
         else await DatabaseRoleGrants.ApplyIntegrationGateRuntimeAsync(connection,gateRole,targetAppRole,CancellationToken.None);
         ProcessDiagnostic.Write(Console.Out,"crm-migrate",operation+"_provisioned",correlationId,status:"updated");
         return 0;
@@ -100,12 +102,12 @@ if (args.Length == 2 && args[0] is "--integration-gate-role" or "--installation-
     }
     catch (InvalidOperationException error) when (error.Message=="INSTALL_WORKER_ROLE_UNSAFE")
     {
-        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0]=="--installation-disable-role" ? "INSTALL_DISABLE_ROLE_UNSAFE" : "INTEGRATION_GATE_ROLE_UNSAFE");
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0] switch { "--installation-disable-role" => "INSTALL_DISABLE_ROLE_UNSAFE", "--installation-issuer-role" => "INSTALL_ISSUER_ROLE_UNSAFE", _ => "INTEGRATION_GATE_ROLE_UNSAFE" });
         return 1;
     }
     catch
     {
-        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0]=="--installation-disable-role" ? "INSTALL_DISABLE_UNAVAILABLE" : "INTEGRATION_GATE_UNAVAILABLE");
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate",operation+"_failed",correlationId,reasonToken:args[0] switch { "--installation-disable-role" => "INSTALL_DISABLE_UNAVAILABLE", "--installation-issuer-role" => "INSTALL_ISSUER_UNAVAILABLE", _ => "INTEGRATION_GATE_UNAVAILABLE" });
         return 1;
     }
 }

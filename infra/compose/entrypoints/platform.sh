@@ -38,7 +38,7 @@ fi
 # .NET configuration overrides must not replace the mounted connection file.
 if [[ $# -ne 0 ]]; then
     [[ "$service" == crm-migrate && $# -eq 2 ]] || fail
-    [[ "$1" == --installation-policy && "$2" == /* || "$1" == --receiver-trust && "$2" == /* || "$1" == --issuer-binding && "$2" == /* || "$1" == --installation-worker-role && -n "$2" || "$1" == --integration-gate-role && -n "$2" || "$1" == --installation-disable-role && -n "$2" ]] || fail
+    [[ "$1" == --installation-policy && "$2" == /* || "$1" == --receiver-trust && "$2" == /* || "$1" == --issuer-binding && "$2" == /* || "$1" == --installation-worker-role && -n "$2" || "$1" == --integration-gate-role && -n "$2" || "$1" == --installation-disable-role && -n "$2" || "$1" == --installation-issuer-role && -n "$2" ]] || fail
 fi
 [[ -z ${LocalBootstrap__AdminConnectionString:-} ]] || fail
 read_secret "${PLATFORM_CONNECTION_FILE:-/run/secrets/platform_connection}"

@@ -15,6 +15,7 @@ public sealed class SmokeTests
     [InlineData("--installation-worker-role")]
     [InlineData("--integration-gate-role")]
     [InlineData("--installation-disable-role")]
+    [InlineData("--installation-issuer-role")]
     [InlineData("--issuer-binding")]
     public async Task Migrator_entrypoint_accepts_only_supported_installation_commands(string operation)
     {

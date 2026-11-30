@@ -10,11 +10,11 @@ internal sealed record VerifiedInstallationActivationProof(VerifiedInstallationA
 internal static class InstallationActivationProofReader
 {
     internal static async Task<VerifiedInstallationActivationProof?> ReadAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,
-        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct)
+        Guid tenant,Guid installation,string issuer,string subject,CancellationToken ct,bool issuerWorker=false)
     {
         if (transaction.Connection!=connection || transaction.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("INSTALL_TRUST_TRANSACTION_INVALID");
-        var proof=await InstallationApprovalProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,activation:true);
+        var proof=await InstallationApprovalProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,activation:true,issuerWorker:issuerWorker);
         if (proof is null) return null;
         long approvalRevision; string hash; string[] schemaHashes,scopes,origins;
         await using (var command=new NpgsqlCommand("SELECT * FROM platform.get_installation_activation_approval(@tenant,@installation,@issuer,@subject)",connection,transaction))

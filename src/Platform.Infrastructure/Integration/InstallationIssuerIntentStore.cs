@@ -16,10 +16,10 @@ internal sealed record IssuerProvisionIntent(Guid OperationId,Guid GenerationId,
 internal static class InstallationIssuerIntentStore
 {
     internal static async Task<bool> AdvanceAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,string issuer,string subject,
-        IssuerProvisionIntent expected,string from,string to,CancellationToken ct)
+        IssuerProvisionIntent expected,string from,string to,CancellationToken ct,bool issuerWorker=false)
     {
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return false;
         var challenge=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
         if (challenge is null || challenge.State!="stored" || challenge.VaultVersion!=1 || challenge.OperationId!=expected.ChallengeOperationId ||
@@ -36,7 +36,7 @@ internal static class InstallationIssuerIntentStore
     }
 
     internal static async Task<IssuerProvisionIntent?> PrepareAsync(NpgsqlConnection connection,Guid tenant,Guid installation,Guid work,long token,
-        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null)
+        string issuer,string subject,string adminOrigin,string realm,string gateAudience,Guid correlation,CancellationToken ct,string? actionAudience=null,bool issuerWorker=false)
     {
         if (tenant==Guid.Empty || installation==Guid.Empty || work==Guid.Empty || token<=0 || correlation==Guid.Empty ||
             string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject) || realm is "." or ".." ||
@@ -47,7 +47,7 @@ internal static class InstallationIssuerIntentStore
         try { if (InstallationManifestProjection.Origin(admin)!=adminOrigin) return null; }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or ManifestFetchException) { return null; }
         await using var transaction=await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct);
+        var proof=await InstallationActivationProofReader.ReadAsync(connection,transaction,tenant,installation,issuer,subject,ct,issuerWorker);
         if (proof is null) return null;
         var challenge=await InstallationCredentialIntentStore.ReadAsync(connection,transaction,tenant,installation,work,token,issuer,subject,ct);
         if (challenge is null || challenge.State!="stored" || challenge.VaultVersion!=1 || challenge.ApprovalRevision!=proof.ApprovalRevision ||

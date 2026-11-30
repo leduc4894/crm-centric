@@ -3037,15 +3037,21 @@ print(r.stdout.strip())
                         if (scenario=="combined-preparation")
                         {
                             await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                            var issuerRole="issuer_"+Guid.NewGuid().ToString("N"); var issuerPassword=Guid.NewGuid().ToString("N");
+                            await Exec(admin,$"CREATE ROLE {PostgresFixture.Quote(issuerRole)} LOGIN PASSWORD '{issuerPassword}' NOSUPERUSER NOBYPASSRLS");
+                            await Exec(admin,$"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(issuerRole)}");
+                            await DatabaseRoleGrants.ApplyInstallationIssuerRuntimeAsync(owner,issuerRole,db.ApplicationRole,default);
+                            await using var restricted=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
+                            await restricted.OpenAsync(); await DatabaseRoleGrants.ValidateInstallationIssuerRuntimeSelfAsync(restricted,issuerRole,db.ApplicationRole,default);
                             await using var actualIssuer=new KeycloakGateFixture(); await actualIssuer.StartAsync(origin,default);
                             using var issuerClient=KeycloakClientProvision.CreateLoopbackFixture(actualIssuer.Endpoint);
-                            var preparation=await InstallationActivationPreparation.RunAsync(owner,tenant,installation,work,activationToken,"issuer","subject",
+                            var preparation=await InstallationActivationPreparation.RunAuthorizedAsync(restricted,issuerRole,db.ApplicationRole,tenant,installation,work,activationToken,"issuer","subject",
                                 "https://issuer.example","fixture",KeycloakGateFixture.GateClientId,Guid.NewGuid(),provider,issuerClient,actualIssuer.AdminToken,default);
                             Assert.Equal(IssuerProvisionResult.Disabled,preparation.Result);
                             Assert.Equal("stored",await Exec(owner,"SELECT state FROM platform.installation_credential_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
                             Assert.Equal("client_disabled",await Exec(owner,"SELECT state FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
                             Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
-                            var retry=await InstallationActivationPreparation.RunAsync(owner,tenant,installation,work,activationToken,"issuer","subject",
+                            var retry=await InstallationActivationPreparation.RunAuthorizedAsync(restricted,issuerRole,db.ApplicationRole,tenant,installation,work,activationToken,"issuer","subject",
                                 "https://issuer.example","fixture",KeycloakGateFixture.GateClientId,Guid.NewGuid(),provider,issuerClient,actualIssuer.AdminToken,default);
                             Assert.Equal(IssuerProvisionResult.Disabled,retry.Result);
                             Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
@@ -3897,6 +3903,32 @@ print(r.stdout.strip())
         await Exec(owner,$"GRANT SELECT ON platform.installation_work TO {PostgresFixture.Quote(workerRole)}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ApplyInstallationRuntimeAsync(owner,workerRole,db.ApplicationRole,default));
         Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.get_installation_work_source(uuid,uuid,bigint)','EXECUTE')",workerRole));
+    }
+
+    [Fact]
+    public async Task Issuer_preparation_role_is_separate_and_has_only_scoped_functions()
+    {
+        var configured=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-issuer-role",workerRole]);
+        Assert.Equal(0,configured.ExitCode);
+        var unsafeRole=await MigratorProcess.RunAsync(db.MigrationConnectionString,db.ApplicationRole,arguments:["--installation-issuer-role",db.ApplicationRole]);
+        Assert.NotEqual(0,unsafeRole.ExitCode);
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        await DatabaseRoleGrants.ValidateInstallationIssuerRuntimeSelfAsync(worker,workerRole,db.ApplicationRole,default);
+        Assert.Equal(true,await Exec(worker,"SELECT has_function_privilege(current_user,'platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text)','EXECUTE')"));
+        Assert.Equal(false,await Exec(worker,"SELECT has_table_privilege(current_user,'platform.installation_issuer_provision_intents','SELECT')"));
+        Assert.Equal(false,await Exec(worker,"SELECT has_function_privilege(current_user,'platform.lock_installation_trust()','EXECUTE')"));
+        Assert.Equal(false,await Exec(worker,"SELECT has_function_privilege(current_user,'platform.finish_installation_disable(uuid,uuid,bigint)','EXECUTE')"));
+        Assert.Equal(false,await Exec(owner,"SELECT has_function_privilege($1,'platform.advance_installation_issuer_provision_intent(uuid,uuid,uuid,bigint,text,text,uuid,text,text,text)','EXECUTE')",db.ApplicationRole));
+    }
+
+    [Fact]
+    public async Task Issuer_preparation_rejects_unprovisioned_role_before_external_calls()
+    {
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await worker.OpenAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationActivationPreparation.RunAuthorizedAsync(worker,workerRole,db.ApplicationRole,tenant,Guid.NewGuid(),work,1,"issuer","subject",
+            "https://issuer.example","fixture","gate",Guid.NewGuid(),null!,null!,"",default));
     }
 
     [Theory]
