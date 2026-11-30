@@ -16,6 +16,47 @@ namespace Integration;
 
 public sealed class IndependentReceiverTests
 {
+    internal static async Task VerifyExportedChallengeAsync(string keyPath,Guid installation,string hash,ReadOnlyMemory<byte> expectedKey)
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"CrmPlatform.sln"))) root=root.Parent;
+        Assert.NotNull(root);
+        var dll=Path.Combine(root.FullName,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
+        Assert.True(File.Exists(dll),"Build the independent receiver before running this test.");
+        using var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); var port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+        var start=new ProcessStartInfo("dotnet") { WorkingDirectory=root.FullName,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
+        start.ArgumentList.Add(dll); start.Environment["ASPNETCORE_URLS"]=$"http://127.0.0.1:{port}"; start.Environment["ASPNETCORE_ENVIRONMENT"]="Testing";
+        start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
+        start.Environment["DemoModule__ManifestHash"]=hash; start.Environment["DemoModule__ChallengeKeyFile"]=keyPath;
+        using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
+        try
+        {
+            using var client=new HttpClient { BaseAddress=new Uri($"http://127.0.0.1:{port}/"),Timeout=TimeSpan.FromSeconds(3) };
+            var ready=false;
+            for (var i=0;i<100 && !process.HasExited;i++)
+            {
+                try { using var health=await client.GetAsync("health"); if (health.StatusCode==HttpStatusCode.OK) { ready=true; break; } }
+                catch (HttpRequestException) { }
+                await Task.Delay(100);
+            }
+            Assert.True(ready,"Independent receiver did not start; process output withheld.");
+            var nonce=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+','-').Replace('/','_');
+            var challenge=Guid.NewGuid(); var issued=DateTimeOffset.UtcNow.ToUnixTimeSeconds(); var expires=issued+60;
+            using var response=await client.PostAsJsonAsync(".well-known/crm-installation-challenge",new {
+                challengeId=challenge.ToString("D"),installationId=installation.ToString("D"),manifestHash=hash,
+                source=$"/modules/com.example.demo/installations/{installation:D}",nonce,expiresAt=expires });
+            Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+            var bytes=await response.Content.ReadAsByteArrayAsync();
+            Assert.True(InstallationChallengeVerifier.Verify(bytes,expectedKey.Span,new("com.example.demo",challenge,installation,hash,nonce,issued,expires),DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree:true);
+            await process.WaitForExitAsync(); var capture=await output+await error;
+            Assert.False(capture.Contains(Convert.ToBase64String(expectedKey.Span),StringComparison.Ordinal),"Secret material detected; capture withheld.");
+        }
+    }
+
     [Fact]
     public async Task Independent_receiver_checks_service_token_before_action_and_still_denies_without_gate()
     {

@@ -3058,6 +3058,7 @@ print(r.stdout.strip())
                                     var exported=await File.ReadAllBytesAsync(path);
                                     try { Assert.True(CryptographicOperations.FixedTimeEquals(recovered.Bytes.Span,exported)); }
                                     finally { CryptographicOperations.ZeroMemory(exported); }
+                                    await IndependentReceiverTests.VerifyExportedChallengeAsync(path,installation,Convert.ToHexStringLower(SHA256.HashData(body)),recovered.Bytes);
                                     await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
                                     var revokedPath=Path.Combine(dir,"revoked.key");
                                     Assert.False(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken,"issuer","subject",provider,revokedPath,default));
