@@ -61,6 +61,12 @@ internal sealed class VaultFixture : IAsyncDisposable
         using var mount=await admin.PostAsJsonAsync("v1/sys/mounts/fixture",new { type="kv",options=new { version="2" } });
         if (mount.StatusCode!=HttpStatusCode.NoContent) throw new InvalidOperationException("VAULT_FIXTURE_MOUNT_FAILED");
     }
+    internal async Task<HttpStatusCode> ReplayMetadataStatusAsync(Guid receiver,Guid check)
+    {
+        using var response=await admin!.GetAsync($"v1/fixture/metadata/authorization-replay/{receiver:N}/{check:N}");
+        return response.StatusCode;
+    }
+
     internal async Task<byte[]> RaftSnapshotAsync()
     {
         using var response=await admin!.GetAsync("v1/sys/storage/raft/snapshot");

@@ -3517,6 +3517,7 @@ print(r.stdout.strip())
     [InlineData("activation-delivery-audit-failure")]
     [InlineData("activation-delivery-commit-unknown")]
     [InlineData("activation-delivery-revoked")]
+    [InlineData("paired-vault-runtime")]
     [InlineData("activation-preflight")]
     [InlineData("activation-preflight-policy")]
     [InlineData("activation-preflight-revoked")]
@@ -3525,6 +3526,8 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
+        var pairedReplay=scenario=="paired-vault-runtime";
+        if (pairedReplay) scenario="activation-preflight";
         var remountDuringReceipt=scenario=="ssh-delivery-remount";
         var sshDelivery=remountDuringReceipt || scenario=="ssh-delivery";
         if (sshDelivery) scenario="write-recover";
@@ -4336,6 +4339,16 @@ print(r.stdout.strip())
                                         slowProxy.DelayNextCommitAcknowledgement(3500);
                                         Assert.Null(await IntegrationAuthorizationDecision.CommitAsync(slowGate,mapped,peer,slowInput,verified,slowReplay,slowLive,Guid.NewGuid(),default));
                                         Assert.Null(await provider.ReserveAuthorizationCheckWithTimeAsync(receiver,slowInput.CheckId,default));
+                                    }
+                                    if (pairedReplay)
+                                    {
+                                        await PairedVaultGateTest.CheckAsync(vault,receiver,tenant,gateInput,receiverCert,owner,
+                                            (primary,reserve)=>IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,
+                                                db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],liveClient,
+                                                "introspection-fixture","secret-fixture"u8.ToArray(),primary,
+                                                actual=>IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),
+                                                ()=>true,fixtureReservation:reserve));
+                                        return;
                                     }
                                     using (var runtime=IntegrationGateRuntime.CreateFixture(gateConnection.ConnectionString,gateRole,db.ApplicationRole,gateIssuer,origin,[jwtKey],[SecurityAlgorithms.RsaSha256],
                                         liveClient,"introspection-fixture","secret-fixture"u8.ToArray(),provider,actual => IntegrationReceiverCertificateVerifier.VerifyFixtureChain(actual,[certificate],DateTimeOffset.UtcNow),() => true))

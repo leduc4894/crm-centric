@@ -21,6 +21,7 @@ public sealed class AuthorizationGateHttpTests
     [Fact]
     public async Task Gate_refuses_decisions_when_restore_safety_is_not_established()
     {
+        Assert.Null(typeof(VaultKv2SecretStore).Assembly.GetType("Platform.Infrastructure.Integration.VaultReplayWitness"));
         using var key=RSA.Create(2048);
         var request=new CertificateRequest("CN=fixture",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         using var peer=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddMinutes(2));
