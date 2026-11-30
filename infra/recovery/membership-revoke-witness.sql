@@ -31,7 +31,51 @@ BEGIN
     RETURN NOT EXISTS(SELECT FROM membership_witness.revoke_claims WHERE tenant=t);
 END $$;
 
-CREATE FUNCTION membership_witness.claim_revoke(stream uuid,t uuid,op bytea,prior bytea,original_primary bytea) RETURNS uuid
+CREATE FUNCTION membership_witness.history_revision(s uuid,t uuid,state bytea,history bytea,pending uuid,cancelling boolean)
+RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+    WITH baseline AS (
+        SELECT b.digest FROM membership_witness.baselines b,membership_witness.identity i WHERE b.tenant=t AND i.id=s
+    ), records AS (
+        SELECT c.*,f.claim IS NULL AS unresolved,
+            CASE WHEN f.claim IS NULL AND c.claim=pending THEN state ELSE f.after_digest END AS final_digest,
+            CASE WHEN f.claim IS NULL AND c.claim=pending THEN cancelling ELSE f.cancelled END AS cancelled
+        FROM membership_witness.revoke_claims c LEFT JOIN membership_witness.revoke_confirmations f USING(claim)
+        WHERE c.tenant=t
+    ), ordered AS (
+        SELECT *, row_number() OVER w AS ordinal, lag(final_digest) OVER w AS previous FROM records WINDOW w AS (ORDER BY revision)
+    ), summary AS (
+        SELECT count(*) n, max(revision) last_revision,
+            count(*) FILTER(WHERE unresolved) open_count,
+            count(*) FILTER(WHERE unresolved AND claim=pending) desired_open,
+            coalesce(bool_and(revision=ordinal AND final_digest IS NOT NULL AND final_digest<>prior_digest
+              AND prior_digest=CASE WHEN ordinal=1 THEN (SELECT digest FROM baseline) ELSE previous END),true) valid,
+            sha256(convert_to(coalesce(string_agg(encode(sha256(uuid_send(claim)||operation||prior_digest||origin||final_digest
+               || CASE WHEN cancelled THEN decode('01','hex') ELSE decode('00','hex') END),'hex'),'' ORDER BY claim),''),'UTF8')) history_hash
+        FROM ordered
+    )
+    SELECT n FROM summary,baseline WHERE valid AND history_hash=history
+      AND state=coalesce((SELECT final_digest FROM ordered WHERE revision=last_revision),baseline.digest)
+      AND ((pending IS NULL AND open_count=0) OR
+           (pending IS NOT NULL AND open_count=1 AND desired_open=1 AND EXISTS(
+             SELECT FROM ordered WHERE revision=last_revision AND claim=pending)));
+$$;
+CREATE FUNCTION membership_witness.verify_history(s uuid,t uuid,state bytea,history bytea)
+RETURNS bigint LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE revision bigint; position pg_lsn;
+BEGIN
+    PERFORM membership_witness.require_durability();
+    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN RETURN NULL; END IF;
+    revision:=membership_witness.history_revision(s,t,state,history,NULL,false);
+    IF revision IS NULL THEN RETURN NULL; END IF;
+    position:=pg_current_wal_insert_lsn();
+    IF pg_current_wal_flush_lsn()<position THEN PERFORM pg_logical_emit_message(false,'crm_membership_commit_barrier',''::text,true); END IF;
+    IF pg_current_wal_flush_lsn()<position THEN RETURN NULL; END IF;
+    RETURN revision;
+END $$;
+REVOKE ALL ON FUNCTION membership_witness.history_revision(uuid,uuid,bytea,bytea,uuid,boolean),
+    membership_witness.verify_history(uuid,uuid,bytea,bytea) FROM PUBLIC;
+
+CREATE FUNCTION membership_witness.claim_revoke(stream uuid,t uuid,op bytea,prior bytea,original_primary bytea,local_history bytea) RETURNS uuid
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE head bytea; last_revision bigint; assigned uuid;
 BEGIN
@@ -40,7 +84,7 @@ BEGIN
     IF current_setting('transaction_isolation')<>'read committed' OR NOT EXISTS(SELECT FROM membership_witness.identity WHERE id=stream)
        THEN RETURN NULL; END IF;
     SELECT digest INTO head FROM membership_witness.baselines WHERE tenant=t FOR UPDATE;
-    IF NOT FOUND THEN RETURN NULL; END IF;
+    IF NOT FOUND OR membership_witness.history_revision(stream,t,prior,local_history,NULL,false) IS NULL THEN RETURN NULL; END IF;
     SELECT c.revision,f.after_digest INTO last_revision,head FROM membership_witness.revoke_claims c
         LEFT JOIN membership_witness.revoke_confirmations f USING(claim) WHERE c.tenant=t ORDER BY c.revision DESC LIMIT 1;
     IF NOT FOUND THEN
@@ -53,7 +97,7 @@ BEGIN
     RETURN assigned;
 END $$;
 
-CREATE FUNCTION membership_witness.confirm_revoke(stream uuid,t uuid,op bytea,assigned uuid,prior bytea,result bytea) RETURNS void
+CREATE FUNCTION membership_witness.confirm_revoke(stream uuid,t uuid,op bytea,assigned uuid,prior bytea,result bytea,local_history bytea) RETURNS void
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
     PERFORM membership_witness.require_durability();
@@ -61,6 +105,7 @@ BEGIN
     IF NOT EXISTS(SELECT FROM membership_witness.identity WHERE id=stream)
        OR NOT EXISTS(SELECT FROM membership_witness.revoke_claims WHERE
            (tenant,operation,claim,prior_digest)=(t,op,assigned,prior)) OR result=prior THEN RETURN; END IF;
+    IF membership_witness.history_revision(stream,t,result,local_history,assigned,false) IS NULL THEN RETURN; END IF;
     INSERT INTO membership_witness.revoke_confirmations(claim,after_digest) VALUES(assigned,result) ON CONFLICT DO NOTHING;
 END $$;
 
@@ -114,7 +159,7 @@ BEGIN
     INSERT INTO membership_witness.revoke_confirmations(claim,after_digest,cancelled) VALUES(assigned,result,true) ON CONFLICT DO NOTHING;
 END $$;
 REVOKE ALL ON FUNCTION membership_witness.cancellation_claim(uuid,uuid,uuid),membership_witness.cancel_revoke(uuid,uuid,uuid,bytea,bytea,bytea,bytea) FROM PUBLIC;
-REVOKE ALL ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea),
-    membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea),
+REVOKE ALL ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea),
+    membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea,bytea),
     membership_witness.revoke_observed(uuid,uuid,bytea,uuid,bytea,bytea) FROM PUBLIC;
 COMMIT;

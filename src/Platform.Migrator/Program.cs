@@ -46,7 +46,7 @@ if (args.FirstOrDefault() == "--membership-baseline")
 {
     try
     {
-        if (args.Length != 4 || args[1] is not ("enroll" or "verify") ||
+        if (args.Length != 4 || args[1] is not ("enroll" or "verify" or "reconcile") ||
             !Guid.TryParseExact(args[2], "D", out var tenant) || !Guid.TryParseExact(args[3], "D", out var stream))
             throw new ArgumentException();
         var crm = DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
@@ -57,6 +57,13 @@ if (args.FirstOrDefault() == "--membership-baseline")
             (string.Equals(localProfile.Host, externalProfile.Host, StringComparison.OrdinalIgnoreCase) &&
              localProfile.Port == externalProfile.Port))
             throw new ArgumentException();
+        if (args[1] == "reconcile")
+        {
+            if (await MembershipHistory.ReconcileAsync(crm.ConnectionString, witness.ConnectionString, tenant, stream,
+                    CancellationToken.None) is null) throw new InvalidOperationException();
+            ProcessDiagnostic.Write(Console.Out, "crm-migrate", "membership_history_reconciled", correlationId, status:"verified");
+            return 0;
+        }
         if (!await MembershipBaseline.CheckAsync(crm.ConnectionString, witness.ConnectionString, tenant, stream,
                 args[1] == "enroll", CancellationToken.None))
             throw new InvalidOperationException();
@@ -66,7 +73,7 @@ if (args.FirstOrDefault() == "--membership-baseline")
     catch
     {
         ProcessDiagnostic.Write(Console.Error, "crm-migrate", "membership_baseline_failed", correlationId,
-            reasonToken:"MEMBERSHIP_BASELINE_UNVERIFIED");
+            reasonToken:args.ElementAtOrDefault(1) == "reconcile" ? "MEMBERSHIP_HISTORY_UNVERIFIED" : "MEMBERSHIP_BASELINE_UNVERIFIED");
         return 1;
     }
 }

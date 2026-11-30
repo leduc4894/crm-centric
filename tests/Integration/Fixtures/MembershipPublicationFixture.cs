@@ -12,6 +12,7 @@ internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) :
     internal readonly PostgresFixture External=new(durableCommits:true);
     internal Guid Tenant { get; }=Guid.NewGuid();
     internal Guid Target { get; }=Guid.NewGuid();
+    internal Guid Third { get; }=Guid.NewGuid();
     internal Guid Second { get; }=Guid.NewGuid();
     internal Guid Stream { get; private set; }
     internal string Registrar { get; private set; }="";
@@ -40,8 +41,9 @@ internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) :
         var witnessRole=PostgresFixture.Quote(External.ApplicationRole);
         await PostgresFixture.ExecuteAsync(installer,$"""
             GRANT USAGE ON SCHEMA membership_witness TO {witnessRole};
-            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea),
-              membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea),
+            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea,bytea),
+              membership_witness.verify_history(uuid,uuid,bytea,bytea),
+              membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea,bytea),
               membership_witness.revoke_observed(uuid,uuid,bytea,uuid,bytea,bytea) TO {witnessRole}
             """);
         await using var admin=new NpgsqlConnection(Local.AdminConnectionString); await admin.OpenAsync();
@@ -54,7 +56,7 @@ internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) :
             GRANT USAGE ON SCHEMA membership_cutover TO fixture_revoke_writer,fixture_revoke_registrar;
             GRANT EXECUTE ON FUNCTION membership_cutover.apply_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz) TO fixture_revoke_writer;
             GRANT EXECUTE ON FUNCTION membership_cutover.install_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz,bytea),
-              membership_cutover.revoke_state(uuid,uuid,bigint,text,text,bytea),
+              membership_cutover.recovery_snapshot(uuid),membership_cutover.revoke_state(uuid,uuid,bigint,text,text,bytea),
               membership_cutover.revoke_observed(uuid,bytea,uuid,bytea) TO fixture_revoke_registrar
             """);
         Registrar=new NpgsqlConnectionStringBuilder(Local.ApplicationConnectionString){Username="fixture_revoke_registrar",Password=registrarPassword}.ConnectionString;
@@ -81,8 +83,9 @@ internal sealed class MembershipPublicationFixture(bool stableLocalPort=false) :
             SELECT id,gen_random_uuid(),$2,$3,'admin','active',1 FROM t
             UNION ALL SELECT $1,$4,$2,'victim','admin','active',1
             UNION ALL SELECT $1,$5,$2,'other','agent','active',1
+            UNION ALL SELECT $1,$6,$2,'third','agent','active',1
             """,owner);
-        foreach(var value in new object[]{Tenant,issuer,actor,Target,Second}) seed.Parameters.Add(new NpgsqlParameter{Value=value});
+        foreach(var value in new object[]{Tenant,issuer,actor,Target,Second,Third}) seed.Parameters.Add(new NpgsqlParameter{Value=value});
         await seed.ExecuteNonQueryAsync();
         await using var staff=new NpgsqlCommand("INSERT INTO platform.staff_bindings VALUES ($1,$2,'active','fixture'),($1,'victim','active','fixture')",owner);
         staff.Parameters.Add(new NpgsqlParameter{Value=issuer}); staff.Parameters.Add(new NpgsqlParameter{Value=actor});

@@ -29,7 +29,7 @@ public sealed class MembershipRevocationCancellationTests
         var origin=(string)(await Scalar(localProfile,originSql))!;
         var digest=(string)(await Scalar(localProfile,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
         var op=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
-        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex')";
+        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea)";
         var claim=(Guid)(await Scalar(f.Witness,$"SELECT membership_witness.claim_revoke({fields})"))!;
         var expiry=(string)(await Scalar(localProfile,"SELECT (now()+interval '59 seconds')::text"))!;
         var args=$"'{f.Tenant}','{f.Target}',1,'https://fixture.invalid','admin',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),'{expiry}'";
@@ -68,7 +68,7 @@ public sealed class MembershipRevocationCancellationTests
         }
         var digest=(string)(await Read(crm,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
         var origin=(string)(await Read(crm,"SELECT encode(membership_cutover.primary_origin(),'hex')"))!;
-        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex')";
+        var fields=$"'{f.Stream}','{f.Tenant}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),sha256(''::bytea)";
         var claim=(Guid)(await Read(remote,$"SELECT membership_witness.claim_revoke({fields})"))!;
         var expiry=(string)(await Read(crm,"SELECT (now()+interval '50 seconds')::text"))!;
         var args=$"'{f.Tenant}','{f.Target}',1,'https://fixture.invalid','admin',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),'{expiry}'";
@@ -109,7 +109,8 @@ public sealed class MembershipRevocationCancellationTests
             Assert.Equal(0L,await Read(crm,"SELECT count(*) FROM membership_cutover.cancelled_revokes"));
             Assert.Equal(0L,await Read(remote,"SELECT count(*) FROM membership_witness.revoke_confirmations"));
             var after=(string)(await Read(crm,$"SELECT encode(after_digest,'hex') FROM membership_cutover.revoke_receipts WHERE claim='{claim}'"))!;
-            await Read(remote,$"SELECT membership_witness.confirm_revoke('{f.Stream}','{f.Tenant}',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),decode('{after}','hex'))");
+            var history=await Read(crm,$"SELECT encode(membership_cutover.history_digest('{f.Tenant}'),'hex')");
+            await Read(remote,$"SELECT membership_witness.confirm_revoke('{f.Stream}','{f.Tenant}',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),decode('{after}','hex'),decode('{history}','hex'))");
             await Read(remote,$"SELECT membership_witness.cancel_revoke('{f.Stream}','{f.Tenant}','{claim}',decode('{op}','hex'),decode('{digest}','hex'),decode('{origin}','hex'),decode(repeat('ff',32),'hex'))");
             Assert.Equal(false,await Read(remote,$"SELECT cancelled FROM membership_witness.revoke_confirmations WHERE claim='{claim}'"));
             Assert.Equal(MembershipCancellationStatus.WitnessConfirmed,await Cancel(operatorProfile,f.WitnessRecovery));
@@ -139,7 +140,7 @@ public sealed class MembershipRevocationCancellationTests
         Assert.Equal(MembershipCancellationStatus.Cancelled,await Cancel(operatorProfile,f.WitnessRecovery));
         Assert.Equal(MembershipCancellationStatus.Unverified,await Cancel(cloneOperator,f.WitnessRecovery));
         Assert.Equal(true,await Read(remote,$"SELECT cancelled FROM membership_witness.revoke_confirmations WHERE claim='{claim}'"));
-        await Read(remote,$"SELECT membership_witness.confirm_revoke('{f.Stream}','{f.Tenant}',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),decode(repeat('03',32),'hex'))");
+        await Read(remote,$"SELECT membership_witness.confirm_revoke('{f.Stream}','{f.Tenant}',decode('{op}','hex'),'{claim}',decode('{digest}','hex'),decode(repeat('03',32),'hex'),sha256(''::bytea))");
         Assert.Equal(true,await Read(remote,$"SELECT cancelled FROM membership_witness.revoke_confirmations WHERE claim='{claim}'"));
         var delayedInstall=await Assert.ThrowsAsync<PostgresException>(()=>Read(crm,$"SELECT membership_cutover.install_revoke({args},decode('{origin}','hex'))"));
         var delayedApply=await Assert.ThrowsAsync<PostgresException>(()=>Read(writer,$"SELECT membership_cutover.apply_revoke({args})"));
@@ -147,9 +148,11 @@ public sealed class MembershipRevocationCancellationTests
         Assert.Equal("MEMBERSHIP_REVOKE_FENCED",delayedApply.MessageText);
         var head=(string)(await Read(crm,$"SELECT encode(membership_cutover.publication_digest('{f.Tenant}'),'hex')"))!;
         Assert.NotEqual(digest,head);
+        Assert.Equal(1L,await MembershipHistory.ReconcileAsync(f.Registrar,f.Witness,f.Tenant,f.Stream,default));
+        var ledger=await Read(crm,$"SELECT encode(membership_cutover.history_digest('{f.Tenant}'),'hex')");
         var nextOp=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
         Assert.Equal(DBNull.Value,await Read(remote,$"SELECT membership_witness.claim_revoke({fields.Replace(op,nextOp)})"));
-        Assert.IsType<Guid>(await Read(remote,$"SELECT membership_witness.claim_revoke({fields.Replace(op,nextOp).Replace(digest,head)})"));
+        Assert.IsType<Guid>(await Read(remote,$"SELECT membership_witness.claim_revoke({fields.Replace(op,nextOp).Replace(digest,head).Replace("sha256(''::bytea)",$"decode('{ledger}','hex')")})"));
         Assert.Equal(0L,await Read(crm,"SELECT count(*) FROM audit.entries WHERE action='membership.updated'"));
 
     }

@@ -27,7 +27,7 @@ internal sealed record MembershipPublicationResult(MembershipPublicationStatus S
 // An indeterminate claim with no CRM receipt requires independent recovery.
 internal static class MembershipRevokePublication
 {
-    private sealed record State(byte[] Digest,bool Eligible,Guid? Claim,byte[]? Prior,byte[]? After,byte[] Origin);
+    private sealed record State(byte[] Digest,bool Eligible,Guid? Claim,byte[]? Prior,byte[]? After,byte[] Origin,byte[] History);
 
     internal static async Task<MembershipPublicationResult> PublishAsync(string registrar,string writer,string witness,Guid stream,MembershipRevokeRequest request,
         MembershipAuthorityUser user,byte[] peer,MembershipAuthorityChallenge lease,string challenge,CancellationToken ct)
@@ -50,7 +50,7 @@ internal static class MembershipRevokePublication
             await using var rows=await read.ExecuteReaderAsync(ct);
             if (!await rows.ReadAsync(ct) || rows.IsDBNull(0)) return null;
             return new(rows.GetFieldValue<byte[]>(0),rows.GetBoolean(1),rows.IsDBNull(2)?null:rows.GetGuid(2),
-                rows.IsDBNull(3)?null:rows.GetFieldValue<byte[]>(3),rows.IsDBNull(4)?null:rows.GetFieldValue<byte[]>(4),rows.GetFieldValue<byte[]>(5));
+                rows.IsDBNull(3)?null:rows.GetFieldValue<byte[]>(3),rows.IsDBNull(4)?null:rows.GetFieldValue<byte[]>(4),rows.GetFieldValue<byte[]>(5),rows.GetFieldValue<byte[]>(6));
         }
 
         async Task<object?> Call(string profile,bool mutation,string sql,params object?[] values)
@@ -75,8 +75,8 @@ internal static class MembershipRevokePublication
             if (state is null) return denied;
             if (state.Claim is null)
             {
-                if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4,$5)",
-                    stream,request.Tenant,op,state.Digest,state.Origin) is not Guid fresh ||
+                if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4,$5,$6)",
+                    stream,request.Tenant,op,state.Digest,state.Origin,state.History) is not Guid fresh ||
                     !await Observed(fresh,state.Digest,null)) return unverified;
                 await Call(registrar,true,"SELECT membership_cutover.install_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                     request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op,fresh,state.Digest,lease.ValidUntil,state.Origin);
@@ -92,12 +92,13 @@ internal static class MembershipRevokePublication
             if (!await Observed(claim,state.Prior,state.After))
             {
                 if (!await Observed(claim,state.Prior,null)) return unverified;
-                await Call(witness,true,"SELECT membership_witness.confirm_revoke($1,$2,$3,$4,$5,$6)",
-                    stream,request.Tenant,op,claim,state.Prior,state.After);
+                await Call(witness,true,"SELECT membership_witness.confirm_revoke($1,$2,$3,$4,$5,$6,$7)",
+                    stream,request.Tenant,op,claim,state.Prior,state.After,state.History);
                 if (!await Observed(claim,state.Prior,state.After)) return unverified;
             }
             var final=await ReadLocal();
             return final?.Claim==claim && final.Digest.AsSpan().SequenceEqual(state.After) &&
+                await Platform.Infrastructure.Persistence.MembershipHistory.ReconcileAsync(registrar,witness,request.Tenant,stream,ct) is not null &&
                 user.ExpiresAt>DateTimeOffset.UtcNow
                 ? new MembershipPublicationResult(MembershipPublicationStatus.Confirmed,correlation) : unverified;
         }

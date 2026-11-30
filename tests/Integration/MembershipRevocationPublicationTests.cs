@@ -54,6 +54,9 @@ public sealed class MembershipRevocationPublicationTests
         var restoredOwner=new NpgsqlConnectionStringBuilder(fixture.Local.MigrationConnectionString){Database=clone}.ConnectionString;
         Task<bool> VerifyRestore()=>Platform.Infrastructure.Persistence.MembershipBaseline.CheckAsync(restoredOwner,
             fixture.External.MigrationConnectionString,fixture.Tenant,fixture.Stream,false,default);
+        async Task<long?> Latest(string profile) => await Platform.Infrastructure.Persistence.MembershipHistory.ReconcileAsync(
+            profile,fixture.Witness,fixture.Tenant,fixture.Stream,default);
+        Assert.Equal(0L,await Latest(restoredOwner));
         Assert.True(await VerifyRestore());
         await using var external=new NpgsqlConnection(fixture.External.MigrationConnectionString); await external.OpenAsync();
         await PostgresFixture.ExecuteAsync(external,"""
@@ -69,6 +72,8 @@ public sealed class MembershipRevocationPublicationTests
             Assert.False(await Publish(request,writer:options.ConnectionString));
             Assert.True(drop.DroppedCommit);
         }
+        Assert.Null(await Latest(restoredOwner));
+        Assert.Null(await Latest(fixture.Registrar));
         Assert.False(await VerifyRestore()); // pending claim supersedes baseline-only verification
         Assert.False(await Publish(request)); // local receipt survives, confirmation is still unavailable
         await using var privileged=new NpgsqlConnection(fixture.Local.MigrationConnectionString); await privileged.OpenAsync();
@@ -79,6 +84,8 @@ public sealed class MembershipRevocationPublicationTests
         await PostgresFixture.ExecuteAsync(external,"DROP TRIGGER fixture_refuse ON membership_witness.revoke_confirmations");
         Assert.True(await Publish(request));
         Assert.True(await Publish(request));
+        Assert.Null(await Latest(restoredOwner));
+        Assert.Equal(1L,await Latest(fixture.Registrar));
         Assert.False(await VerifyRestore()); // even the exact original frozen snapshot is now stale
         var formerAdmin=user with { Subject="victim",TokenFingerprint="other-browser" };
         var staleWriter=new NpgsqlConnectionStringBuilder(fixture.Writer){Database=clone}.ConnectionString;
@@ -97,6 +104,13 @@ public sealed class MembershipRevocationPublicationTests
         await using var owner=new NpgsqlConnection(fixture.Local.MigrationConnectionString); await owner.OpenAsync();
         await using var outcome=new NpgsqlCommand($"SELECT count(*) FROM platform.memberships WHERE id='{fixture.Target}' AND status='inactive' AND version=2",owner);
         Assert.Equal(1L,await outcome.ExecuteScalarAsync());
+        Assert.Equal(2L,await Latest(fixture.Registrar));
+        // Missing history must deny even when the restored tenant rows and latest receipt match.
+        await PostgresFixture.ExecuteAsync(owner,$"DELETE FROM membership_cutover.revoke_receipts WHERE target='{fixture.Target}'");
+        Assert.Null(await Latest(fixture.Registrar));
+        Assert.False(await Publish(second));
+        Assert.False(await Publish(new MembershipRevokeRequest(fixture.Tenant,fixture.Third,1,Guid.NewGuid())));
+        Assert.Equal(2L,await countClaims.ExecuteScalarAsync());
         await fixture.External.Container.StopAsync();
         Assert.False(await Publish(second));
         Assert.Equal(1L,await outcome.ExecuteScalarAsync());
