@@ -130,6 +130,80 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         Assert.Equal(1L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{owner}'"));
     }
 
+    [Fact]
+    public async Task Membership_cutover_baseline_requires_frozen_rows_and_independent_confirmation()
+    {
+        await using var remote = new PostgresFixture(durableCommits:true);
+        await remote.InitializeAsync();
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-cutover-freeze.sql")));
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-baseline.sql")));
+        await using var installer = new NpgsqlConnection(remote.MigrationConnectionString);
+        await installer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-baseline-witness.sql")));
+        var witnessRole = PostgresFixture.Quote(remote.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA membership_witness TO {witnessRole}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA membership_witness TO {witnessRole}");
+        await using var id = new NpgsqlCommand("SELECT id FROM membership_witness.identity",installer);
+        var stream = (Guid)(await id.ExecuteScalarAsync())!;
+        var crm = db.MigrationConnectionString;
+        var witness = remote.ApplicationConnectionString;
+        Task<bool> Check(Guid t, bool enroll = false) =>
+            MembershipBaseline.CheckAsync(crm,witness,t,stream,enroll,default);
+        Assert.False(await Check(tenant,true));
+        await Execute($"""
+            INSERT INTO platform.invites(tenant_id,id,token_hash,email,normalized_email,role,created_at,expires_at)
+            VALUES ('{tenant}',gen_random_uuid(),decode(repeat('01',32),'hex'),'a@example.test','a@example.test','agent',now(),now()+interval '24 hours')
+            """);
+        var revokedOwner = Guid.NewGuid();
+        await Execute($"INSERT INTO platform.memberships VALUES ('{tenant}','{revokedOwner}','{issuer.Issuer.AbsoluteUri}','former-owner','owner','active',1)");
+        const string backup = "/tmp/membership-before-revocation.dump";
+        Assert.Equal(0,(await db.Container.ExecAsync(["pg_dump","-U","postgres","-Fc","-f",backup,db.DatabaseName])).ExitCode);
+        using (var revoke = await Send(HttpMethod.Patch,$"/api/v1/memberships/{revokedOwner}",body:"{\"status\":\"revoked\"}",match:"\"v1\""))
+            Assert.Equal(HttpStatusCode.OK,revoke.StatusCode);
+        await Execute($"SELECT membership_cutover.freeze('{tenant}')");
+        Assert.False(await Check(tenant));
+        var options = new NpgsqlConnectionStringBuilder(witness) { SslMode=SslMode.Disable, Pooling=false };
+        await using (var proxy = await PostgresCommitDropProxy.StartAsync(options.Host,options.Port))
+        {
+            options.Host = "127.0.0.1";
+            options.Port = proxy.Port;
+            proxy.DropNextCommitAcknowledgement();
+            await Assert.ThrowsAnyAsync<NpgsqlException>(() => MembershipBaseline.CheckAsync(crm,options.ConnectionString,tenant,stream,true,default));
+            Assert.True(proxy.DroppedCommit);
+        }
+        Assert.True(await Check(tenant,true));
+        Assert.True(await Check(tenant));
+        await Execute($"SELECT membership_cutover.freeze('{otherTenant}')");
+        Assert.False(await Check(otherTenant));
+        Assert.True(await Check(otherTenant,true));
+        Assert.False(await MembershipBaseline.CheckAsync(crm,witness,tenant,Guid.NewGuid(),false,default));
+        using var denied = await Send(HttpMethod.Patch,$"/api/v1/memberships/{agent}",body:"{\"status\":\"active\"}",match:"\"v1\"");
+        await Problem(denied,HttpStatusCode.ServiceUnavailable,"IDENTITY_STORE_UNAVAILABLE");
+        // Trusted restore operator changes a row with the freeze off, then reenables it.
+        await Execute($"ALTER TABLE platform.memberships DISABLE TRIGGER membership_cutover_{tenant:N}");
+        Assert.False(await Check(tenant));
+        await Execute($"UPDATE platform.memberships SET role='admin' WHERE id='{agent}'; ALTER TABLE platform.memberships ENABLE ALWAYS TRIGGER membership_cutover_{tenant:N}");
+        Assert.False(await Check(tenant));
+        Assert.False(await Check(tenant,true));
+        Assert.True(await Check(otherTenant));
+        await Execute($"ALTER TABLE platform.memberships DISABLE TRIGGER membership_cutover_{tenant:N}; UPDATE platform.memberships SET role='agent' WHERE id='{agent}'; ALTER TABLE platform.memberships ENABLE ALWAYS TRIGGER membership_cutover_{tenant:N}");
+        Assert.True(await Check(tenant));
+        await Execute($"ALTER TABLE platform.invites DISABLE TRIGGER membership_cutover_{tenant:N}; UPDATE platform.invites SET revoked_at=now() WHERE tenant_id='{tenant}'; ALTER TABLE platform.invites ENABLE ALWAYS TRIGGER membership_cutover_{tenant:N}");
+        Assert.False(await Check(tenant));
+        const string restoredDb = "membership_pre_revocation";
+        Assert.Equal(0,(await db.Container.ExecAsync(["createdb","-U","postgres",restoredDb])).ExitCode);
+        Assert.Equal(0,(await db.Container.ExecAsync(["pg_restore","--exit-on-error","-U","postgres","-d",restoredDb,backup])).ExitCode);
+        var restored = new NpgsqlConnectionStringBuilder(crm) { Database=restoredDb }.ConnectionString;
+        Assert.False(await MembershipBaseline.CheckAsync(restored,witness,tenant,stream,false,default));
+        await using (var clone = new NpgsqlConnection(restored))
+        {
+            await clone.OpenAsync();
+            await PostgresFixture.ExecuteAsync(clone,$"SELECT membership_cutover.freeze('{tenant}')");
+        }
+        Assert.False(await MembershipBaseline.CheckAsync(restored,witness,tenant,stream,false,default));
+        await remote.Container.StopAsync();
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() => Check(otherTenant));
+    }
+
     [Theory]
     [InlineData("tenant-list")]
     [InlineData("membership-list")]

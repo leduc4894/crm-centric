@@ -12,6 +12,34 @@ using System.Security.Cryptography;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.FirstOrDefault() == "--membership-baseline")
+{
+    try
+    {
+        if (args.Length != 4 || args[1] is not ("enroll" or "verify") ||
+            !Guid.TryParseExact(args[2], "D", out var tenant) || !Guid.TryParseExact(args[3], "D", out var stream))
+            throw new ArgumentException();
+        var crm = DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
+        var witness = DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__MembershipWitness"));
+        var localProfile = new NpgsqlConnectionStringBuilder(crm.ConnectionString);
+        var externalProfile = new NpgsqlConnectionStringBuilder(witness.ConnectionString);
+        if (localProfile.SslMode != SslMode.VerifyFull || externalProfile.SslMode != SslMode.VerifyFull ||
+            (string.Equals(localProfile.Host, externalProfile.Host, StringComparison.OrdinalIgnoreCase) &&
+             localProfile.Port == externalProfile.Port))
+            throw new ArgumentException();
+        if (!await MembershipBaseline.CheckAsync(crm.ConnectionString, witness.ConnectionString, tenant, stream,
+                args[1] == "enroll", CancellationToken.None))
+            throw new InvalidOperationException();
+        ProcessDiagnostic.Write(Console.Out, "crm-migrate", "membership_baseline_verified", correlationId, status:"verified");
+        return 0;
+    }
+    catch
+    {
+        ProcessDiagnostic.Write(Console.Error, "crm-migrate", "membership_baseline_failed", correlationId,
+            reasonToken:"MEMBERSHIP_BASELINE_UNVERIFIED");
+        return 1;
+    }
+}
 if (args.Length==2 && args[0]=="--issuer-binding")
 {
     byte[]? bytes=null;
