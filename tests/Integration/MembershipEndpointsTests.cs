@@ -74,6 +74,62 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         Assert.Equal(1L, await Scalar($"SELECT count(*) FROM platform.memberships WHERE id='{newMember}'"));
     }
 
+    [Fact]
+    public async Task Membership_cutover_orders_existing_writers_and_rolls_back_on_second_table_timeout()
+    {
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-cutover-freeze.sql")));
+        await using var blocker = new NpgsqlConnection(db.MigrationConnectionString);
+        await using var freezer = new NpgsqlConnection(db.MigrationConnectionString);
+        await using var lateWriter = new NpgsqlConnection(db.MigrationConnectionString);
+        await Task.WhenAll(blocker.OpenAsync(), freezer.OpenAsync(), lateWriter.OpenAsync());
+
+        async Task Run(NpgsqlConnection connection, string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var freeze = $"SELECT membership_cutover.freeze('{tenant}')";
+        var change = $"UPDATE platform.memberships SET version=version+1 WHERE tenant_id='{tenant}' AND id='{agent}'";
+        await using (var holdInvites = await blocker.BeginTransactionAsync())
+        {
+            await Run(blocker, "LOCK TABLE platform.invites IN ROW EXCLUSIVE MODE");
+            await using var attempt = await freezer.BeginTransactionAsync();
+            await Run(freezer, "SET LOCAL lock_timeout='250ms'");
+            var timeout = await Assert.ThrowsAsync<PostgresException>(() => Run(freezer, freeze));
+            Assert.Equal(PostgresErrorCodes.LockNotAvailable, timeout.SqlState);
+            await attempt.RollbackAsync();
+            Assert.Equal(0L, await Scalar($"SELECT count(*) FROM pg_trigger WHERE tgname='membership_cutover_{tenant:N}'"));
+            await holdInvites.RollbackAsync();
+        }
+
+        await using var oldSnapshot = await lateWriter.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        await Run(lateWriter, "SELECT txid_current_snapshot()");
+        await using var priorWrite = await blocker.BeginTransactionAsync();
+        await Run(blocker, change);
+        await using var cutover = await freezer.BeginTransactionAsync();
+        var freezing = Run(freezer, freeze);
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var observe = new NpgsqlCommand($"SELECT {blocker.ProcessID}=ANY(pg_blocking_pids({freezer.ProcessID}))", lateWriter);
+            while (!Equals(true, await observe.ExecuteScalarAsync(deadline.Token)))
+                await Task.Delay(25, deadline.Token);
+        }
+        finally
+        {
+            await priorWrite.CommitAsync();
+            await freezing;
+        }
+        await cutover.CommitAsync();
+        Assert.Equal(2L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{agent}'"));
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => Run(lateWriter,
+            $"UPDATE platform.memberships SET version=version+1 WHERE tenant_id='{tenant}' AND id='{owner}'"));
+        Assert.Equal("MEMBERSHIP_CUTOVER_FROZEN", rejected.MessageText);
+        await oldSnapshot.RollbackAsync();
+        Assert.Equal(1L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{owner}'"));
+    }
+
     [Theory]
     [InlineData("tenant-list")]
     [InlineData("membership-list")]
