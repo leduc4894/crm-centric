@@ -103,6 +103,11 @@ public sealed class IssuerAuthorityLeaseOwnership : Migration
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $guard$ BEGIN
+          IF current_setting('transaction_isolation')<>'read committed' THEN
+            RAISE EXCEPTION 'issuer authority downgrade requires read committed' USING ERRCODE='25001';
+          END IF;
+        END $guard$;
         LOCK TABLE platform.issuer_authority_enrollments,platform.issuer_authority_lease_bindings IN ACCESS EXCLUSIVE MODE;
         DO $b$ DECLARE t record; BEGIN
           FOR t IN SELECT id FROM platform.tenants LOOP

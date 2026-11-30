@@ -70,6 +70,54 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    [Fact]
+    public async Task Authority_functions_put_temporary_schema_last_and_qualify_catalog_roles()
+    {
+        foreach (var signature in new[] { "platform.claim_bound_issuer_preparation(uuid)", "platform.resolve_issuer_authority_lease(uuid,uuid,uuid,bigint,bytea)" })
+        {
+            Assert.Equal(true,await Exec(owner,"SELECT 'search_path=pg_catalog, pg_temp'=ANY(proconfig) AND position('pg_catalog.pg_roles' in prosrc)>0 FROM pg_proc WHERE oid=to_regprocedure($1)",signature));
+        }
+    }
+
+    [Fact]
+    public async Task Empty_authority_claim_transaction_allows_enrollment_and_trust_revocation()
+    {
+        await DatabaseRoleGrants.ApplyIssuerAuthorityClaimantAsync(owner,workerRole,db.ApplicationRole,default);
+        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,workerRole,RandomNumberGenerator.GetBytes(32));
+        await Exec(owner,"UPDATE platform.installation_trust_head SET revision=1,snapshot=convert_to('{}','UTF8') WHERE singleton");
+        await using var claimant=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=workerRole,Password=workerPassword,Pooling=false }.ConnectionString);
+        await claimant.OpenAsync();
+        await using var idleClaim = await claimant.BeginTransactionAsync();
+        Assert.Null(await Exec(claimant,"SELECT work_id FROM platform.claim_bound_issuer_preparation($1)",tenant));
+        await using var change = await owner.BeginTransactionAsync();
+        await Exec(owner,"SET LOCAL lock_timeout='1500ms'");
+        Assert.Equal(true,await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 RETURNING revoked_at IS NOT NULL",tenant));
+        Assert.Equal(2L,await Exec(owner,"UPDATE platform.installation_trust_head SET revision=revision+1 WHERE singleton RETURNING revision"));
+        await change.CommitAsync();
+        await idleClaim.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task Authority_downgrade_refuses_stale_snapshot_and_enrollment_history()
+    {
+        var migration = new Platform.Infrastructure.Persistence.Migrations.IssuerAuthorityLeaseOwnership();
+        var downgrade = Assert.Single(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
+        await using var rollback = new NpgsqlConnection(db.MigrationConnectionString);
+        await rollback.OpenAsync();
+        await using (var stale = await rollback.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+        {
+            await Exec(rollback,"SELECT pg_current_snapshot()::text");
+            await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,workerRole,RandomNumberGenerator.GetBytes(32));
+            var error = await Assert.ThrowsAsync<PostgresException>(() => Exec(rollback,downgrade));
+            Assert.Equal("25001",error.SqlState);
+            await stale.RollbackAsync();
+        }
+        await using var current = await rollback.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        var populated = await Assert.ThrowsAsync<PostgresException>(() => Exec(rollback,downgrade));
+        Assert.Contains("issuer enrollments exist",populated.MessageText);
+        await current.RollbackAsync();
+    }
+
     private async Task CheckAuthorityLeaseBindingAsync(Guid installation)
     {
         const string claimSql = "SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)";

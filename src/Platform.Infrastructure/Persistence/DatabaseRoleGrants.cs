@@ -196,7 +196,7 @@ public static class DatabaseRoleGrants
                       OR (@runtime AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_'))
                       AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL)
                       AND (pg_has_role(r.oid,p.proowner,'MEMBER') OR has_function_privilege(r.oid,p.oid,'EXECUTE')))
-                AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
+                AND (SELECT count(*)=cardinality(@functions::text[]) AND bool_and(p.prosecdef AND NOT pg_has_role(r.oid,p.proowner,'MEMBER') AND (@function_search_path=ANY(p.proconfig)) IS TRUE
                     AND NOT has_function_privilege('public',p.oid,'EXECUTE')
                     AND NOT has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION')
                     AND (NOT @runtime OR (p.proowner=(SELECT nspowner FROM pg_namespace WHERE nspname='platform')
@@ -210,11 +210,13 @@ public static class DatabaseRoleGrants
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);
+        var authorityBoundary = ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions);
+        command.Parameters.AddWithValue("function_search_path", authorityBoundary ? "search_path=pg_catalog, pg_temp" : "search_path=pg_catalog");
         command.Parameters.AddWithValue("worker", workerRole);
         command.Parameters.AddWithValue("app", applicationRole);
         command.Parameters.AddWithValue("require_grants", requireGrants);
         command.Parameters.AddWithValue("self", self);
-        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions) || ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions));
+        command.Parameters.AddWithValue("runtime", ReferenceEquals(functions, RuntimeFunctions) || ReferenceEquals(functions, GateFunctions) || ReferenceEquals(functions, DisableFunctions) || ReferenceEquals(functions, IssuerFunctions) || authorityBoundary);
         command.Parameters.AddWithValue("functions", functions);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
             throw new InvalidOperationException("INSTALL_WORKER_ROLE_UNSAFE");
