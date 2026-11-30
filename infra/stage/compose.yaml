@@ -1,6 +1,12 @@
 services:
   crm-db:
     restart: unless-stopped
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/run/secrets/crm_db_tls_cert, -c, ssl_key_file=/run/secrets/crm_db_tls_key]
+    secrets:
+      - source: crm_db_tls_cert
+        target: crm_db_tls_cert
+      - source: crm_db_tls_key
+        target: crm_db_tls_key
   idp-db:
     restart: unless-stopped
   keycloak:
@@ -31,5 +37,9 @@ services:
       - source: idp_tls_bundle
         target: idp_tls_bundle
 secrets:
+  crm_db_tls_cert:
+    file: ${LOCAL_STACK_STATE_DIR}.tls/db-server.pem
+  crm_db_tls_key:
+    file: ${LOCAL_STACK_STATE_DIR}.tls/db-server-key.pem
   idp_tls_bundle:
     file: ${LOCAL_STACK_STATE_DIR}.tls/ca-bundle.pem
