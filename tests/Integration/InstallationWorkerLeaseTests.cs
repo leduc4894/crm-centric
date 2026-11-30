@@ -3084,7 +3084,10 @@ print(r.stdout.strip())
                             Assert.Equal(scenario=="multi-origin-preparation" ? 2L : 1L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
                             await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
                             Assert.Null(await InstallationIssuerQueue.ClaimAsync(restricted,other,default));
-                            var queued=await InstallationIssuerQueue.ClaimAsync(restricted,tenant,default);
+                            await using var contender=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
+                            await contender.OpenAsync();
+                            var competing=await Task.WhenAll(InstallationIssuerQueue.ClaimAsync(restricted,tenant,default),InstallationIssuerQueue.ClaimAsync(contender,tenant,default));
+                            var queued=Assert.Single(competing.Where(item => item is not null));
                             Assert.NotNull(queued); Assert.Equal(installation,queued.InstallationId); Assert.Equal(work,queued.WorkId);
                             Assert.Null(await InstallationIssuerQueue.ClaimAsync(restricted,tenant,default));
                             Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,other,queued,default));
