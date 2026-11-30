@@ -9,21 +9,45 @@ CREATE TABLE membership_cutover.revoke_in_progress (
     xid xid8 PRIMARY KEY, tenant uuid NOT NULL, target uuid NOT NULL, prior_version bigint NOT NULL
 );
 
+CREATE TABLE membership_cutover.primary_identity (
+    singleton boolean PRIMARY KEY CHECK(singleton), id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid()
+);
+INSERT INTO membership_cutover.primary_identity(singleton) VALUES(true);
+CREATE TABLE membership_cutover.cancelled_revokes (
+    claim uuid PRIMARY KEY, tenant uuid NOT NULL, operation bytea NOT NULL,
+    prior_digest bytea NOT NULL, origin bytea NOT NULL, after_digest bytea, UNIQUE(tenant,operation)
+);
+CREATE FUNCTION membership_cutover.primary_origin() RETURNS bytea
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT sha256(convert_to(jsonb_build_array(id,db.oid,extract(epoch FROM pg_postmaster_start_time()),
+              left(pg_walfile_name(pg_current_wal_lsn()),8))::text,'UTF8'))
+    FROM membership_cutover.primary_identity,pg_database db WHERE db.datname=current_database() AND NOT pg_is_in_recovery();
+$$;
+CREATE FUNCTION membership_cutover.publication_digest(t uuid) RETURNS bytea
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT CASE WHEN fences IS NULL THEN snapshot ELSE sha256(snapshot || sha256(convert_to(fences,'UTF8'))) END
+    FROM (SELECT membership_cutover.digest(t) snapshot,
+       (SELECT string_agg(claim::text || encode(operation,'hex') || encode(prior_digest,'hex') || encode(origin,'hex'),'' ORDER BY claim)
+          FROM membership_cutover.cancelled_revokes WHERE tenant=t) fences) s;
+$$;
 CREATE TABLE membership_cutover.revoke_permits (
     claim uuid PRIMARY KEY, tenant uuid NOT NULL, target uuid NOT NULL, prior_version bigint NOT NULL,
     issuer text NOT NULL, subject text NOT NULL, operation bytea NOT NULL CHECK(octet_length(operation)=32),
-    prior_digest bytea NOT NULL CHECK(octet_length(prior_digest)=32), expires timestamptz NOT NULL,
+    prior_digest bytea NOT NULL CHECK(octet_length(prior_digest)=32), expires timestamptz NOT NULL, origin bytea NOT NULL,
     UNIQUE(tenant,operation)
 );
 CREATE FUNCTION membership_cutover.install_revoke(t uuid, target_id uuid, expected bigint, iss text, subject_id text,
-    op bytea, claim_id uuid, before_hash bytea, valid_until timestamptz) RETURNS void
+    op bytea, claim_id uuid, before_hash bytea, valid_until timestamptz, original_primary bytea) RETURNS void
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
-    IF valid_until<=clock_timestamp() OR valid_until>clock_timestamp()+interval '60 seconds'
+    PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
+    IF current_setting('transaction_isolation')<>'read committed' OR EXISTS(SELECT FROM membership_cutover.cancelled_revokes
+            WHERE claim=claim_id OR (tenant,operation)=(t,op)) THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_FENCED'; END IF;
+    IF membership_cutover.primary_origin() IS DISTINCT FROM original_primary OR valid_until<=clock_timestamp() OR valid_until>clock_timestamp()+interval '60 seconds'
        OR current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on'
        THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_PERMIT_INVALID'; END IF;
     PERFORM set_config('synchronous_commit','on',true);
-    INSERT INTO membership_cutover.revoke_permits VALUES(claim_id,t,target_id,expected,iss,subject_id,op,before_hash,valid_until);
+    INSERT INTO membership_cutover.revoke_permits VALUES(claim_id,t,target_id,expected,iss,subject_id,op,before_hash,valid_until,original_primary);
 END $$;
 
 CREATE OR REPLACE FUNCTION membership_cutover.reject_frozen_write() RETURNS trigger
@@ -51,14 +75,16 @@ BEGIN
        current_setting('full_page_writes')<>'on' THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_UNSAFE'; END IF;
     PERFORM set_config('synchronous_commit','on',true);
     PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
+    IF EXISTS(SELECT FROM membership_cutover.cancelled_revokes WHERE claim=claim_id OR (tenant,operation)=(t,op)) THEN
+        RAISE EXCEPTION 'MEMBERSHIP_REVOKE_FENCED'; END IF;
     PERFORM set_config('crm.tenant_id',t::text,true);
     IF valid_until <= clock_timestamp() OR valid_until > clock_timestamp()+interval '60 seconds'
-       OR membership_cutover.digest(t) IS DISTINCT FROM before_hash OR octet_length(before_hash)<>32
+       OR membership_cutover.publication_digest(t) IS DISTINCT FROM before_hash OR octet_length(before_hash)<>32
        OR NOT platform.lock_active_membership(iss,subject_id,t) OR NOT platform.lock_verified_staff(iss,subject_id)
        OR NOT EXISTS (SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.id=target_id
             AND (m.issuer,m.subject)<>(iss,subject_id) AND m.status='active' AND m.role<>'owner' AND m.version=expected)
        THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_DENIED'; END IF;
-    DELETE FROM membership_cutover.revoke_permits WHERE (claim,tenant,target,prior_version,issuer,subject,operation,prior_digest,expires)=
+    DELETE FROM membership_cutover.revoke_permits WHERE origin=membership_cutover.primary_origin() AND (claim,tenant,target,prior_version,issuer,subject,operation,prior_digest,expires)=
         (claim_id,t,target_id,expected,iss,subject_id,op,before_hash,valid_until);
     IF NOT FOUND THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_PERMIT_INVALID'; END IF;
     INSERT INTO membership_cutover.revoke_receipts VALUES (t,op,claim_id,target_id,expected,iss,subject_id,before_hash,NULL);
@@ -66,18 +92,18 @@ BEGIN
     SELECT result.outcome INTO outcome FROM platform.update_membership(t,target_id,expected,NULL,'inactive',iss,subject_id,claim_id::text) result;
     IF outcome IS DISTINCT FROM 'updated' THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_DENIED'; END IF;
     DELETE FROM membership_cutover.revoke_in_progress WHERE xid=pg_current_xact_id();
-    after_hash:=membership_cutover.digest(t);
+    after_hash:=membership_cutover.publication_digest(t);
     IF after_hash IS NULL OR after_hash=before_hash OR clock_timestamp()>=valid_until THEN RAISE EXCEPTION 'MEMBERSHIP_REVOKE_UNVERIFIED'; END IF;
     UPDATE membership_cutover.revoke_receipts SET after_digest=after_hash WHERE tenant=t AND operation=op;
 END $$;
 
 CREATE FUNCTION membership_cutover.revoke_state(t uuid, target_id uuid, expected bigint, iss text, subject_id text, op bytea)
-RETURNS TABLE(digest bytea, eligible boolean, claim uuid, prior_digest bytea, after_digest bytea)
+RETURNS TABLE(digest bytea, eligible boolean, claim uuid, prior_digest bytea, after_digest bytea, origin bytea)
 LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
-    SELECT membership_cutover.digest(t),
+    SELECT membership_cutover.publication_digest(t),
         EXISTS(SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.id=target_id AND m.role<>'owner'
                AND m.status='active' AND m.version=expected AND (m.issuer,m.subject)<>(iss,subject_id)),
-        r.claim,r.prior_digest,r.after_digest
+        r.claim,r.prior_digest,r.after_digest,membership_cutover.primary_origin()
     FROM platform.tenants tenant
     LEFT JOIN membership_cutover.revoke_receipts r ON r.tenant=t AND r.operation=op
         AND (r.target,r.prior_version,r.actor_issuer,r.actor_subject)=(target_id,expected,iss,subject_id)
@@ -90,7 +116,7 @@ RETURNS boolean LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_cata
 DECLARE position pg_lsn;
 BEGIN
     IF current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on' OR pg_is_in_recovery()
-       OR pg_current_xact_id_if_assigned() IS NOT NULL OR membership_cutover.digest(t) IS DISTINCT FROM result
+       OR pg_current_xact_id_if_assigned() IS NOT NULL OR membership_cutover.publication_digest(t) IS DISTINCT FROM result
        OR NOT EXISTS(SELECT FROM membership_cutover.revoke_receipts WHERE
             (tenant,operation,claim,after_digest)=(t,op,assigned,result)) THEN RETURN false; END IF;
     position:=pg_current_wal_insert_lsn();
@@ -99,7 +125,42 @@ BEGIN
     END IF;
     RETURN pg_current_wal_flush_lsn()>=position;
 END $$;
-REVOKE ALL ON FUNCTION membership_cutover.install_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz),
+CREATE FUNCTION membership_cutover.fence_revoke(t uuid, op bytea, assigned uuid, prior bytea, original_primary bytea)
+RETURNS text LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' OR current_setting('fsync')<>'on'
+       OR current_setting('full_page_writes')<>'on' THEN RETURN 'unverified'; END IF;
+    PERFORM set_config('synchronous_commit','on',true);
+    PERFORM pg_advisory_xact_lock(hashtextextended('crm.membership:' || t::text,0));
+    IF membership_cutover.primary_origin() IS DISTINCT FROM original_primary THEN RETURN 'unverified'; END IF;
+    IF EXISTS(SELECT FROM membership_cutover.revoke_receipts WHERE (tenant,operation,claim,prior_digest)=(t,op,assigned,prior))
+       THEN RETURN 'receipt_exists'; END IF;
+    IF EXISTS(SELECT FROM membership_cutover.cancelled_revokes WHERE (tenant,operation,claim,prior_digest,origin)=(t,op,assigned,prior,original_primary))
+       THEN RETURN 'fenced'; END IF;
+    IF membership_cutover.publication_digest(t) IS DISTINCT FROM prior OR octet_length(op)<>32 OR octet_length(prior)<>32
+       OR EXISTS(SELECT FROM membership_cutover.revoke_receipts WHERE claim=assigned OR (tenant,operation)=(t,op))
+       THEN RETURN 'unverified'; END IF;
+    INSERT INTO membership_cutover.cancelled_revokes VALUES(assigned,t,op,prior,original_primary,NULL);
+    UPDATE membership_cutover.cancelled_revokes SET after_digest=membership_cutover.publication_digest(t) WHERE claim=assigned;
+    DELETE FROM membership_cutover.revoke_permits WHERE (tenant,operation,claim)=(t,op,assigned);
+    RETURN 'fenced';
+END $$;
+CREATE FUNCTION membership_cutover.fenced_revoke_digest(t uuid, op bytea, assigned uuid, prior bytea, original_primary bytea)
+RETURNS bytea LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE visible_lsn pg_lsn;
+BEGIN
+    IF current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on' OR pg_current_xact_id_if_assigned() IS NOT NULL
+        OR membership_cutover.primary_origin() IS DISTINCT FROM original_primary OR NOT EXISTS(SELECT FROM membership_cutover.cancelled_revokes
+            WHERE (tenant,operation,claim,prior_digest,origin)=(t,op,assigned,prior,original_primary)
+            AND after_digest=membership_cutover.publication_digest(t)) THEN RETURN NULL; END IF;
+    visible_lsn:=pg_current_wal_insert_lsn();
+    IF pg_current_wal_flush_lsn()<visible_lsn THEN PERFORM pg_logical_emit_message(false,'crm_membership_commit_barrier',''::text,true); END IF;
+    IF pg_current_wal_flush_lsn()<visible_lsn THEN RETURN NULL; END IF;
+    RETURN membership_cutover.publication_digest(t);
+END $$;
+REVOKE ALL ON FUNCTION membership_cutover.primary_origin(),membership_cutover.publication_digest(uuid),
+    membership_cutover.fence_revoke(uuid,bytea,uuid,bytea,bytea),membership_cutover.fenced_revoke_digest(uuid,bytea,uuid,bytea,bytea) FROM PUBLIC;
+REVOKE ALL ON FUNCTION membership_cutover.install_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz,bytea),
     membership_cutover.apply_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz),
     membership_cutover.revoke_state(uuid,uuid,bigint,text,text,bytea),
     membership_cutover.revoke_observed(uuid,bytea,uuid,bytea) FROM PUBLIC;

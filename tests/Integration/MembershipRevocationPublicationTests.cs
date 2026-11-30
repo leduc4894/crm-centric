@@ -39,7 +39,7 @@ public sealed class MembershipRevocationPublicationTests
         await using var getDigest=new NpgsqlCommand($"SELECT encode(membership_cutover.digest('{fixture.Tenant}'),'hex')",digestOwner);
         var actualDigest=(string)(await getDigest.ExecuteScalarAsync())!;
         var guessed=$"('{fixture.Tenant}','{fixture.Target}',1,'{issuer}','admin',decode(repeat('01',32),'hex'),gen_random_uuid(),decode('{actualDigest}','hex'),now()+interval '5 seconds')";
-        var noInstall=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(consumer,"SELECT membership_cutover.install_revoke"+guessed));
+        var noInstall=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(consumer,"SELECT membership_cutover.install_revoke"+guessed[..^1]+",decode(repeat('03',32),'hex'))"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,noInstall.SqlState);
         var noPermit=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(consumer,"SELECT membership_cutover.apply_revoke"+guessed));
         Assert.Equal("MEMBERSHIP_REVOKE_PERMIT_INVALID",noPermit.MessageText);

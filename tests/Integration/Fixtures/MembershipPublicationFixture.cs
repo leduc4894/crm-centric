@@ -16,6 +16,8 @@ internal sealed class MembershipPublicationFixture : IAsyncDisposable
     internal Guid Stream { get; private set; }
     internal string Registrar { get; private set; }="";
     internal string Writer { get; private set; }="";
+    internal string LocalRecovery { get; private set; }="";
+    internal string WitnessRecovery { get; private set; }="";
     internal string Witness => External.ApplicationConnectionString;
 
     internal async Task InitializeAsync(string issuer,string actor)
@@ -38,7 +40,7 @@ internal sealed class MembershipPublicationFixture : IAsyncDisposable
         var witnessRole=PostgresFixture.Quote(External.ApplicationRole);
         await PostgresFixture.ExecuteAsync(installer,$"""
             GRANT USAGE ON SCHEMA membership_witness TO {witnessRole};
-            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea),
+            GRANT EXECUTE ON FUNCTION membership_witness.claim_revoke(uuid,uuid,bytea,bytea,bytea),
               membership_witness.confirm_revoke(uuid,uuid,bytea,uuid,bytea,bytea),
               membership_witness.revoke_observed(uuid,uuid,bytea,uuid,bytea,bytea) TO {witnessRole}
             """);
@@ -51,12 +53,28 @@ internal sealed class MembershipPublicationFixture : IAsyncDisposable
             GRANT CONNECT ON DATABASE {PostgresFixture.Quote(Local.DatabaseName)} TO fixture_revoke_writer,fixture_revoke_registrar;
             GRANT USAGE ON SCHEMA membership_cutover TO fixture_revoke_writer,fixture_revoke_registrar;
             GRANT EXECUTE ON FUNCTION membership_cutover.apply_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz) TO fixture_revoke_writer;
-            GRANT EXECUTE ON FUNCTION membership_cutover.install_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz),
+            GRANT EXECUTE ON FUNCTION membership_cutover.install_revoke(uuid,uuid,bigint,text,text,bytea,uuid,bytea,timestamptz,bytea),
               membership_cutover.revoke_state(uuid,uuid,bigint,text,text,bytea),
               membership_cutover.revoke_observed(uuid,bytea,uuid,bytea) TO fixture_revoke_registrar
             """);
         Registrar=new NpgsqlConnectionStringBuilder(Local.ApplicationConnectionString){Username="fixture_revoke_registrar",Password=registrarPassword}.ConnectionString;
         Writer=new NpgsqlConnectionStringBuilder(Local.ApplicationConnectionString){Username="fixture_revoke_writer",Password=password}.ConnectionString;
+        async Task<string> RecoveryProfile(PostgresFixture fixture,string schema,string functions)
+        {
+            var credential=Guid.NewGuid().ToString("N");
+            await using var db=new NpgsqlConnection(fixture.AdminConnectionString); await db.OpenAsync();
+            await PostgresFixture.ExecuteAsync(db,$"""
+                CREATE ROLE fixture_fence_operator LOGIN PASSWORD '{credential}';
+                GRANT CONNECT ON DATABASE {PostgresFixture.Quote(fixture.DatabaseName)} TO fixture_fence_operator;
+                GRANT USAGE ON SCHEMA {schema} TO fixture_fence_operator;
+                GRANT EXECUTE ON FUNCTION {functions} TO fixture_fence_operator
+                """);
+            return new NpgsqlConnectionStringBuilder(fixture.ApplicationConnectionString){Username="fixture_fence_operator",Password=credential}.ConnectionString;
+        }
+        LocalRecovery=await RecoveryProfile(Local,"membership_cutover",
+            "membership_cutover.fence_revoke(uuid,bytea,uuid,bytea,bytea),membership_cutover.fenced_revoke_digest(uuid,bytea,uuid,bytea,bytea)");
+        WitnessRecovery=await RecoveryProfile(External,"membership_witness",
+            "membership_witness.cancellation_claim(uuid,uuid,uuid),membership_witness.cancel_revoke(uuid,uuid,uuid,bytea,bytea,bytea,bytea)");
         await using var seed=new NpgsqlCommand("""
             WITH t AS (INSERT INTO platform.tenants VALUES ($1,'Fixture','active',now()) RETURNING id)
             INSERT INTO platform.memberships

@@ -12,6 +12,36 @@ using System.Security.Cryptography;
 
 var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
+if (args.FirstOrDefault() == "--membership-cancel-revoke")
+{
+    try
+    {
+        if (args.Length!=4 || !Guid.TryParseExact(args[1],"D",out var stream) || !Guid.TryParseExact(args[2],"D",out var tenant) ||
+            !Guid.TryParseExact(args[3],"D",out var claim) || claim==Guid.Empty) throw new ArgumentException();
+        correlationId=claim.ToString("N");
+        var crm=new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform")).ConnectionString);
+        var witness=new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__MembershipWitness")).ConnectionString);
+        if (crm.SslMode!=SslMode.VerifyFull || witness.SslMode!=SslMode.VerifyFull ||
+            (string.Equals(crm.Host,witness.Host,StringComparison.OrdinalIgnoreCase) && crm.Port==witness.Port)) throw new ArgumentException();
+        var status=await MembershipRevokeCancellation.CancelAsync(crm.ConnectionString,witness.ConnectionString,stream,tenant,claim,default);
+        if (status==MembershipCancellationStatus.Cancelled)
+        {
+            ProcessDiagnostic.Write(Console.Out,"crm-migrate","membership_revoke_cancelled",correlationId,status:"cancelled");
+            return 0;
+        }
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","membership_revoke_cancel_unresolved",correlationId,
+            reasonToken:status switch {
+                MembershipCancellationStatus.ReceiptExists=>"MEMBERSHIP_REVOKE_RECEIPT_EXISTS",
+                MembershipCancellationStatus.WitnessConfirmed=>"MEMBERSHIP_REVOKE_ALREADY_CONFIRMED",
+                _=>"MEMBERSHIP_CANCEL_UNVERIFIED" });
+        return 1;
+    }
+    catch
+    {
+        ProcessDiagnostic.Write(Console.Error,"crm-migrate","membership_revoke_cancel_unresolved",correlationId,reasonToken:"MEMBERSHIP_CANCEL_UNVERIFIED");
+        return 1;
+    }
+}
 if (args.FirstOrDefault() == "--membership-baseline")
 {
     try
