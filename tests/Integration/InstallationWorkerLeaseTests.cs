@@ -71,6 +71,8 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
         return await command.ExecuteScalarAsync();
     }
+    private enum HealthInterruption { RevokeBeforeSpend, LoseAcknowledgement, ExpireAfterSpend }
+
     [Fact]
     public async Task Response_revocation_upgrade_requires_fresh_enrollment_for_existing_grants()
     {
@@ -3675,9 +3677,16 @@ print(r.stdout.strip())
         });
         await server.StartAsync();
         var origin=new Uri(server.Urls.Single()).GetLeftPart(UriPartial.Authority);
+        var signedHealthPath="/receiver-probe/"+Guid.NewGuid().ToString("N");
         const string secondOrigin="https://actions.example.net";
         var allowedOrigins=scenario is "multi-origin-preparation" or "bound-module-preparation" ? new[] { origin,secondOrigin } : new[] { origin };
         body=Encoding.UTF8.GetBytes(template.Replace("https://demo.example.net",origin,StringComparison.Ordinal));
+        if (receiverPreflight)
+        {
+            var manifest=JsonNode.Parse(body)!;
+            manifest["healthUrl"]=origin+signedHealthPath;
+            body=JsonSerializer.SerializeToUtf8Bytes(manifest);
+        }
         if (scenario is "multi-origin-preparation" or "bound-module-preparation")
         {
             var manifest=JsonNode.Parse(body)!; var extra=manifest["actions"]![0]!.DeepClone();
@@ -4288,15 +4297,16 @@ print(r.stdout.strip())
                                                     generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true,checkHealth:true);
                                                 Assert.NotNull(replacement);
                                                 var newChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>replacement.IssueAsync(executor,tls,[peerTls.Root],ct));
-                                                Task<bool> Health(ActivationChallengeDelegation grant,X509Certificate2 caller,IssuedInstallationChallenge presented) =>
+                                                Task<bool> Health(ActivationChallengeDelegation grant,X509Certificate2 caller,IssuedInstallationChallenge presented,NpgsqlConnection? session=null) =>
                                                     peerTls.ExchangeAsync(caller,peerTls.ServerFingerprint,async (tls,ct)=>
                                                     {
-                                                        await grant.CheckHealthAsync(executor,tls,[peerTls.Root],http,presented,ct);
+                                                        await grant.CheckHealthAsync(session ?? executor,tls,[peerTls.Root],http,presented,ct);
                                                         return true;
                                                     });
-                                                int HealthRequests() => File.ReadAllLines(postCounts).Count(line=>line=="health");
+                                                int HealthRequests() => File.ReadAllLines(postCounts).Count(line=>line=="GET "+signedHealthPath);
                                                 var beforeHealth=HealthRequests();
-                                                Assert.True(beforeHealth>0); // receiver readiness
+                                                var readinessGets=File.ReadAllLines(postCounts).Count(line=>line=="GET /health");
+                                                Assert.True(readinessGets>0);
                                                 var earlyHealth=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Client,newChallenge));
                                                 Assert.Equal("INSTALL_HEALTH_DENIED",earlyHealth.Reason);
                                                 var missingHealthScope=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(sendLost,peerTls.Client,lostChallenge));
@@ -4337,10 +4347,78 @@ print(r.stdout.strip())
                                                     "UPDATE platform.activation_challenge_delegations SET health_target_hash=sha256('different path'::bytea) WHERE issued=$1",newChallenge.ChallengeId));
                                                 Assert.Equal("delegated_health_regrant",retarget.ConstraintName);
                                                 Assert.Equal(beforeHealth,HealthRequests());
-                                                Assert.True(await Health(replacement,peerTls.Client,newChallenge));
+                                                const string revokeHealth="UPDATE platform.activation_challenge_delegations SET health_origin=NULL,health_target_hash=NULL WHERE issued=$1 RETURNING health_egress_permit IS NOT NULL";
+                                                var healthOptions=new NpgsqlConnectionStringBuilder(executor.ConnectionString) {SslMode=SslMode.Disable,Pooling=false};
+                                                await using (var proxy=await PostgresCommitDropProxy.StartAsync(healthOptions.Host!,healthOptions.Port))
+                                                {
+                                                    healthOptions.Host="127.0.0.1"; healthOptions.Port=proxy.Port;
+                                                    await using var paused=await executor.CloneWithAsync(healthOptions.ConnectionString);
+                                                    await paused.OpenAsync();
+                                                    proxy.PauseNextCommit();
+                                                    var checking=Health(replacement,peerTls.Client,newChallenge,paused);
+                                                    try
+                                                    {
+                                                        await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
+                                                        Assert.Equal(true,await Exec(owner,revokeHealth,newChallenge.ChallengeId));
+                                                        Assert.Equal(beforeHealth,HealthRequests());
+                                                    }
+                                                    finally { proxy.ReleaseResult(); }
+                                                    Assert.True(await checking);
+                                                }
                                                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(replacement,peerTls.Client,newChallenge));
                                                 Assert.Equal(beforeHealth+1,HealthRequests());
+                                                Assert.Equal(readinessGets,File.ReadAllLines(postCounts).Count(line=>line=="GET /health"));
                                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.health_egress_permit AND p.tenant_id=g.tenant_id WHERE g.issued=$1 AND p.kind='health' AND p.consumed_at IS NOT NULL",newChallenge.ChallengeId));
+                                                async Task CheckHealthFailure(HealthInterruption interruption)
+                                                {
+                                                    using var grant=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
+                                                        generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true,checkHealth:true);
+                                                    Assert.NotNull(grant);
+                                                    var challenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>grant.IssueAsync(executor,tls,[peerTls.Root],ct));
+                                                    using var answer=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>grant.SendChallengeAsync(executor,tls,[peerTls.Root],http,challenge,ct));
+                                                    var initial=HealthRequests();
+                                                    if (interruption!=HealthInterruption.RevokeBeforeSpend)
+                                                    {
+                                                        var options=new NpgsqlConnectionStringBuilder(executor.ConnectionString) {SslMode=SslMode.Disable,Pooling=false};
+                                                        await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port);
+                                                        options.Host="127.0.0.1"; options.Port=proxy.Port;
+                                                        await using var interrupted=await executor.CloneWithAsync(options.ConnectionString);
+                                                        await interrupted.OpenAsync();
+                                                        if (interruption==HealthInterruption.LoseAcknowledgement)
+                                                        {
+                                                            proxy.DropNextCommitAcknowledgement();
+                                                            var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(grant,peerTls.Client,challenge,interrupted));
+                                                            Assert.True(proxy.DroppedCommit);
+                                                            Assert.Equal("INSTALL_COMMIT_UNKNOWN",unknown.Reason);
+                                                            Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON (p.id,p.tenant_id)=(g.health_egress_permit,g.tenant_id) WHERE g.id=$1 AND g.issued=$2 AND p.kind='health' AND p.consumed_at IS NOT NULL",unknown.CorrelationId,challenge.ChallengeId));
+                                                        }
+                                                        else
+                                                        {
+                                                            proxy.PauseNextCommit();
+                                                            var checking=Health(grant,peerTls.Client,challenge,interrupted);
+                                                            try
+                                                            {
+                                                                await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
+                                                                Assert.Equal(true,await Exec(owner,revokeHealth,challenge.ChallengeId));
+                                                                await Task.Delay(TimeSpan.FromSeconds(5.1));
+                                                            }
+                                                            finally { proxy.ReleaseResult(); }
+                                                            var expired=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>checking);
+                                                            Assert.Equal("INSTALL_HEALTH_DENIED",expired.Reason);
+                                                        }
+                                                    }
+                                                    else Assert.Equal(false,await Exec(owner,revokeHealth,challenge.ChallengeId));
+                                                    Assert.Equal(initial,HealthRequests());
+                                                    var denied=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Health(grant,peerTls.Client,challenge));
+                                                    Assert.Equal("INSTALL_HEALTH_DENIED",denied.Reason);
+                                                    Assert.Equal(interruption!=HealthInterruption.RevokeBeforeSpend,await Exec(owner,"SELECT health_egress_permit IS NOT NULL FROM platform.activation_challenge_delegations WHERE issued=$1",challenge.ChallengeId));
+                                                    Assert.Equal(initial,HealthRequests());
+                                                    Assert.Equal(readinessGets,File.ReadAllLines(postCounts).Count(line=>line=="GET /health"));
+                                                }
+                                                await CheckHealthFailure(HealthInterruption.RevokeBeforeSpend);
+                                                await CheckHealthFailure(HealthInterruption.LoseAcknowledgement);
+                                                await CheckHealthFailure(HealthInterruption.ExpireAfterSpend);
                                                 using var scopedReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
                                                 Task<bool> Observe(NpgsqlConnection session) => peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,async (tls,ct)=>
                                                 {
@@ -4368,7 +4446,7 @@ print(r.stdout.strip())
                                                 Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND id=$2",tenant,newChallenge.ChallengeId));
                                                 using var action=await receiver.PostAsJsonAsync("api/v1/actions/echo",new { });
                                                 Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
-                                            },postCounts);
+                                            },postCounts,signedHealthPath);
                                             return;
                                         }
                                         var hold=Path.Combine(sshDirectory,"hold");

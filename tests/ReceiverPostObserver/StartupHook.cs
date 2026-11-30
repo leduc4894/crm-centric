@@ -22,10 +22,19 @@ public sealed class ReceiverPostObserver : IHostingStartup, IStartupFilter
     {
         var path=Environment.GetEnvironmentVariable("TEST_RECEIVER_POST_OBSERVATIONS") ??
             throw new InvalidOperationException("Missing observation file");
+        var healthPath=Environment.GetEnvironmentVariable("TEST_RECEIVER_HEALTH_PATH") ?? throw new InvalidOperationException("Missing fixture health path");
         app.Use(async (context,proceed)=>
         {
-            if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path=="/health")
-                await File.AppendAllTextAsync(path,"health"+Environment.NewLine,context.RequestAborted);
+            if (HttpMethods.IsGet(context.Request.Method))
+            {
+                var rawTarget=context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()?.RawTarget;
+                if (rawTarget==healthPath || rawTarget=="/health")
+                {
+                    await File.AppendAllTextAsync(path,"GET "+rawTarget+Environment.NewLine,context.RequestAborted);
+                    // Route the exact signed fixture alias to the independent module's own health handler.
+                    if (rawTarget==healthPath) context.Request.Path="/health";
+                }
+            }
             if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path=="/.well-known/crm-installation-challenge")
             {
                 context.Request.EnableBuffering(4096,4096);

@@ -216,7 +216,7 @@ public sealed class IndependentReceiverTests
     }
 
     internal static async Task WithHttpsReceiverAsync(string dll,string directory,Uri origin,X509Certificate2 certificate,Guid installation,
-        string hash,string keyPath,ReadOnlyMemory<byte> key,Func<HttpClient,Task> verify,string? observationFile=null)
+        string hash,string keyPath,ReadOnlyMemory<byte> key,Func<HttpClient,Task> verify,string? observationFile=null,string? signedHealthPath=null)
     {
         var password=Guid.NewGuid().ToString("N"); var certificatePath=Path.Combine(directory,"receiver.pfx");
         await File.WriteAllBytesAsync(certificatePath,certificate.Export(X509ContentType.Pfx,password));
@@ -233,6 +233,7 @@ public sealed class IndependentReceiverTests
             start.Environment["DOTNET_STARTUP_HOOKS"]=hook;
             start.Environment["ASPNETCORE_HOSTINGSTARTUPASSEMBLIES"]="ReceiverPostObserver";
             start.Environment["TEST_RECEIVER_POST_OBSERVATIONS"]=observationFile;
+            start.Environment["TEST_RECEIVER_HEALTH_PATH"]=signedHealthPath;
         }
         using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
         try
