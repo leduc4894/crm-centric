@@ -53,3 +53,17 @@ class WalConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertRegex(result.stderr, r'^WAL_[A-Z_]+ correlation=[0-9a-f-]{36}\n$')
             self.assertEqual(result.stdout, '')
+
+    def test_rejected_cli_config_reports_correlation_without_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = Path(tmp) / 'bad'
+            secret_file.write_text('private-fixture-value')
+            secret_file.chmod(0o600)
+            args = ['python3', str(SCRIPT), '--env', str(secret_file), '--key', str(secret_file),
+                    '--prefix', '/crm-stage', '--output', str(Path(tmp) / 'config')]
+            results = [subprocess.run(args, capture_output=True, text=True) for _ in range(2)]
+            for result in results:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertRegex(result.stderr, r'^WAL_CONFIG_REJECTED correlation=[0-9a-f-]{36}\n$')
+            self.assertNotEqual(results[0].stderr, results[1].stderr)

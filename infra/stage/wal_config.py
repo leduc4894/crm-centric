@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 
 def private_read(path):
@@ -68,8 +69,13 @@ def publish(path, content):
             os.unlink(temporary)
 
 
+class PrivateArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = PrivateArgumentParser(description=__doc__)
     for name in ('env', 'key', 'output'):
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--prefix', required=True)
@@ -92,4 +98,4 @@ if __name__ == '__main__':
     try:
         main()
     except (KeyError, OSError, ValueError):
-        sys.exit('WAL_CONFIG_REJECTED')
+        sys.exit(f'WAL_CONFIG_REJECTED correlation={uuid4()}')

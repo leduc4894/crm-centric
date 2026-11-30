@@ -5,5 +5,5 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/docker exec -u postgres crm-demo-crm-db-1 /usr/local/bin/pgbackrest-wal-operation %i
+ExecStart=/usr/bin/python3 /usr/local/libexec/crm-stage-wal-host.py %i
 TimeoutStartSec=65min
