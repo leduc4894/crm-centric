@@ -3061,6 +3061,13 @@ print(r.stdout.strip())
                                 await using var source=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
                                 var page=await InstallationIssuerScan.ReadPageAsync(restricted,issuerRole,db.ApplicationRole,null,100,default);
                                 Assert.Contains(tenant,page.Tenants);
+                                var freshnessChecks=0;
+                                var stale=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
+                                    KeycloakGateFixture.GateClientId,provider,issuerClient,actualIssuer.AdminToken,() => ++freshnessChecks==1,default));
+                                Assert.Equal("INSTALL_ISSUER_CONFIGURATION_INVALID",stale.Reason);
+                                Assert.Equal(true,await Exec(owner,"SELECT issuer_prepared_revision IS NULL FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+                                Assert.Equal("pending",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+                                await Exec(owner,"UPDATE platform.installation_work SET next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
                                 var processed=await InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
                                     KeycloakGateFixture.GateClientId,provider,issuerClient,actualIssuer.AdminToken,() => true,default);
                                 Assert.True(processed);
