@@ -140,12 +140,33 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var token = Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
         var request = IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
             workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
-        Task<IssuerProvisionOutcome> Prepare(X509Certificate2 caller) => tls.ExchangeAsync(caller,tls.ServerFingerprint,(stream,ct) =>
-            IssuerAuthorityPreparation.PrepareAsync(authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
-                "https://issuer.example","modules","module-gate",vault,keycloak,module.Token,ct));
+        Task<IssuerProvisionOutcome> Prepare(X509Certificate2 caller, KeycloakClientProvision? adapter=null, NpgsqlConnection? connection=null) => tls.ExchangeAsync(caller,tls.ServerFingerprint,(stream,ct) =>
+            IssuerAuthorityPreparation.PrepareAsync(connection ?? authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
+                "https://issuer.example","modules","module-gate",vault,adapter ?? keycloak,module.Token,ct));
         var denied = await Prepare(tls.Other);
         Assert.Equal(IssuerProvisionResult.GuardRejected,denied.Result);
         Assert.Equal(request.Correlation,denied.CorrelationId);
+        var responseHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lostResponse=KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint,new KeycloakModuleIdentityScope("modules","fixture",module.ScopeId),
+            async ct => { responseHeld.SetResult(); await release.Task.WaitAsync(ct); throw new IOException(); });
+        var interrupted=Prepare(tls.Client,lostResponse);
+        try
+        {
+            await responseHeld.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND revoked_at IS NULL RETURNING revoked_at IS NOT NULL",tenant) is true);
+        }
+        finally { release.TrySetResult(); }
+        Assert.Equal(IssuerProvisionResult.RemediationRequired,(await interrupted).Result);
+        Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
+        Assert.Equal(IssuerProvisionResult.GuardRejected,(await Prepare(tls.Client)).Result);
+        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,tls.Client.GetCertHash(HashAlgorithmName.SHA256));
+        await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        var newToken=Assert.IsType<long>(await Exec(claimant,"SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)",tenant));
+        Assert.True(newToken>token);
+        token=newToken;
+        request=IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new { tenantId=tenant, installationId=installation,
+            workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid() }));
         var prepared = await Prepare(tls.Client);
         Assert.Equal(IssuerProvisionResult.Disabled,prepared.Result);
         Assert.Equal(request.Correlation,prepared.CorrelationId);
@@ -164,7 +185,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Unauthorized,refused.StatusCode);
             Assert.False(await rows.ReadAsync());
         }
-        Assert.Equal(IssuerProvisionResult.Disabled,(await Prepare(tls.Client)).Result);
+        await using var concurrent=await authority.CloneWithAsync(authority.ConnectionString);
+        await concurrent.OpenAsync();
+        var replays=await Task.WhenAll(Prepare(tls.Client),Prepare(tls.Client,connection:concurrent));
+        Assert.All(replays,result=>Assert.Equal(IssuerProvisionResult.Disabled,result.Result));
         Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1 AND work_id=$2 AND claim_token=$3",tenant,work,token));
         Assert.Equal("activating",await Exec(owner,"SELECT phase FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(() =>
