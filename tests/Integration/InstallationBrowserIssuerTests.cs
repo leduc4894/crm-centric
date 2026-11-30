@@ -34,6 +34,9 @@ public sealed class InstallationBrowserIssuerTests
         var directory=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../infra/stage"));
         var realm=JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(directory,"crm-demo-realm.json"),ct))!.AsObject();
         realm["realm"]=Realm;
+        var browser=realm["clients"]!.AsArray().Single(c=>c!["clientId"]!.GetValue<string>()==Client)!;
+        var audienceMapper=browser["protocolMappers"]!.AsArray().Single(m=>m!["name"]!.GetValue<string>()=="crm-api-audience")!;
+        audienceMapper["config"]!["id.token.claim"]="true";
         realm["sslRequired"]="none";
         var password=Guid.NewGuid().ToString("N");
         var users=new JsonArray();
@@ -95,7 +98,8 @@ public sealed class InstallationBrowserIssuerTests
                 return info.RootElement.GetProperty("active").GetBoolean();
             }
             Assert.True(await ActiveAsync("access_token"));
-            Assert.False(await ActiveAsync("id_token"));
+            // Current activity also covers this native ID token with the overlapping audience.
+            Assert.True(await ActiveAsync("id_token"));
             using var logout=await admin.PostAsync(path+"/users/"+userId+"/logout",null,ct);
             Assert.True(logout.IsSuccessStatusCode);
             Assert.False(await ActiveAsync("access_token"));
@@ -156,6 +160,9 @@ public sealed class InstallationBrowserIssuerTests
         using var identity=await VerifyAsync("id_token",Client);
         var a=access.RootElement;
         var i=identity.RootElement;
+        var idAudience=i.GetProperty("aud");
+        Assert.True(idAudience.ValueKind==JsonValueKind.Array &&
+            idAudience.EnumerateArray().Any(audience=>audience.ValueEquals("crm-api")));
         Assert.True(a.GetProperty("typ").ValueEquals("Bearer"));
         Assert.True(!i.TryGetProperty("typ",out var purpose) || !purpose.ValueEquals("Bearer"));
         Assert.True(i.GetProperty("nonce").ValueEquals(nonce) && i.GetProperty("sub").GetString()==a.GetProperty("sub").GetString());
