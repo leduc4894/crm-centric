@@ -58,6 +58,14 @@ public sealed class IndependentReceiverGateTests
                 Assert.False(Platform.Api.Integration.IntegrationIntrospectionVerifier.Matches(await revoked.Content.ReadAsByteArrayAsync(),verified));
             }
             finally { CryptographicOperations.ZeroMemory(body); }
+            await issuer.SetFixtureClientLifetimeAsync(result.ClientUuid,2,default);
+            var shortToken=await issuer.IssueFixtureClientTokenAsync(result.ClientId,encoded,default);
+            var shortJwt=new JsonWebTokenHandler().ReadJsonWebToken(shortToken);
+            var untilExpiry=shortJwt.ValidTo-DateTime.UtcNow;
+            Assert.InRange(untilExpiry.TotalSeconds,-1,3);
+            if (untilExpiry>TimeSpan.Zero) await Task.Delay(untilExpiry+TimeSpan.FromSeconds(1));
+            Assert.Null(await Platform.Api.Integration.IntegrationActionTokenValidator.ValidateAsync(shortToken,KeycloakGateFixture.Issuer,"https://receiver.example",
+                [new RsaSecurityKey(issuer.PublicKey) { KeyId=issuer.KeyId }],[SecurityAlgorithms.RsaSha256]));
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
     }
