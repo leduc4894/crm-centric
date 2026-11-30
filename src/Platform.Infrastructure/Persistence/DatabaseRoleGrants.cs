@@ -52,7 +52,9 @@ public static class DatabaseRoleGrants
     private static readonly string[] IssuerFunctions =
     [
         "platform.issuer_lock_installation_trust()", "platform.lock_installation_activation_proof(uuid,uuid,text,text)",
-        "platform.get_installation_activation_approval(uuid,uuid,text,text)", "platform.claim_installation_activation_work(uuid)",
+        "platform.list_issuer_preparation_tenants(uuid,integer)", "platform.claim_issuer_preparation(uuid)",
+        "platform.finish_issuer_preparation(uuid,uuid,uuid,bigint,text,text,text[])", "platform.release_issuer_preparation(uuid,uuid,bigint)",
+        "platform.get_installation_activation_approval(uuid,uuid,text,text)",
         "platform.heartbeat_installation_activation_work(uuid,uuid,bigint)",
         "platform.get_installation_credential_intent(uuid,uuid,uuid,bigint,text,text)",
         "platform.create_installation_credential_intent(uuid,uuid,uuid,bigint,text,text,uuid,uuid,text,uuid)",
@@ -332,6 +334,11 @@ public static class DatabaseRoleGrants
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
                    ('create_installation_credential_intent','begin_installation_credential_write','finish_installation_credential_write')))
             ) AND (
+              (to_regprocedure('platform.list_issuer_preparation_tenants(uuid,integer)') IS NULL OR
+               (SELECT count(*)=4 AND bool_and(p.oid IN (to_regprocedure('platform.list_issuer_preparation_tenants(uuid,integer)'),to_regprocedure('platform.claim_issuer_preparation(uuid)'),
+                    to_regprocedure('platform.finish_issuer_preparation(uuid,uuid,uuid,bigint,text,text,text[])'),to_regprocedure('platform.release_issuer_preparation(uuid,uuid,bigint)'))
+                  AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
+                FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN ('list_issuer_preparation_tenants','claim_issuer_preparation','finish_issuer_preparation','release_issuer_preparation'))) AND (
               (to_regprocedure('platform.issuer_lock_installation_trust()') IS NULL OR
                (SELECT count(*)=1 AND bool_and(p.oid=to_regprocedure('platform.issuer_lock_installation_trust()') AND p.prosecdef AND
                    ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
@@ -348,7 +355,7 @@ public static class DatabaseRoleGrants
                   AND p.prosecdef AND ('search_path=pg_catalog'=ANY(p.proconfig)) IS TRUE
                   AND NOT has_function_privilege('public',p.oid,'EXECUTE') AND NOT has_function_privilege(@role,p.oid,'EXECUTE'))
                  FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform') AND p.proname IN
-                   ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent'))))
+                   ('get_installation_issuer_provision_intent','create_installation_issuer_provision_intent','advance_installation_issuer_provision_intent')))))
             ) AND (
               (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)') IS NULL AND to_regprocedure('platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)') IS NULL) OR
               (SELECT count(*)=2 AND bool_and(p.oid IN (to_regprocedure('platform.get_disable_issuer_secret(uuid,uuid,bigint)'),
