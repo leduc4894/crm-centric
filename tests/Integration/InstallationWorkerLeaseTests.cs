@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Integration.Fixtures;
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
@@ -223,6 +224,87 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var role="cancel_cleanup_"+Guid.NewGuid().ToString("N");
         await using var cleanupSession=cancelDuring is null ? null : await CreateAuthorityLoginAsync(role);
         if (cleanupSession is not null) await DatabaseRoleGrants.ApplyPreparationRetirementAsync(owner,role,db.ApplicationRole,default);
+        if (cancelDuring is "generation-vault-pin" or "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin")
+        {
+            using var mountAdmin=new HttpClient { BaseAddress=vaultServer.Endpoint };
+            mountAdmin.DefaultRequestHeaders.Add("X-Vault-Token",vaultServer.Token);
+            using var mounted=await mountAdmin.PostAsJsonAsync("v1/sys/mounts/second",new { type="kv",options=new { version="2" } });
+            Assert.Equal(HttpStatusCode.NoContent,mounted.StatusCode);
+            var wrongWrites=0;
+            using var wrong=new VaultKv2SecretStore(vaultServer.Endpoint,"second",vaultServer.Token,allowInsecureLoopback:true,
+                beforeFixtureCreate:_=>{ Interlocked.Increment(ref wrongWrites); return Task.CompletedTask; });
+            var audience=Assert.IsType<string>(await Exec(owner,"SELECT split_part(manifest_url,'/',1)||'//'||split_part(manifest_url,'/',3) FROM platform.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
+            async Task<IssuerProvisionOutcome> Write(NpgsqlConnection dbSession,VaultKv2SecretStore selected,Func<Task>? start=null)
+                => await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
+                {
+                    var peer=new IssuerAuthorityPeer(request,stream,[tls.Root]);
+                    var intent=Assert.IsType<IssuerProvisionIntent>(await InstallationIssuerIntentStore.PrepareAsync(dbSession,tenant,installation,work,token,
+                        "issuer","subject","https://issuer.example","modules","module-gate",request.Correlation,ct,audience,true,peer));
+                    if (start is not null) await start().WaitAsync(ct);
+                    return await InstallationIssuerProvisioner.ProvisionAsync(dbSession,tenant,installation,work,token,"issuer","subject",intent,selected,keycloak,
+                        module.Token,ct,true,peer);
+                });
+            if (cancelDuring is "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin")
+            {
+                // Persist metadata from the prior migration, without contacting a second provider.
+                var oldPin=await wrong.ReadProviderPinAsync(default);
+                var operation=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,async (stream,ct)=>
+                {
+                    var peer=new IssuerAuthorityPeer(request,stream,[tls.Root]);
+                    var intent=Assert.IsType<IssuerProvisionIntent>(await InstallationIssuerIntentStore.PrepareAsync(authority,tenant,installation,work,token,
+                        "issuer","subject","https://issuer.example","modules","module-gate",request.Correlation,ct,audience,true,peer));
+                    Assert.True(await InstallationIssuerIntentStore.AdvanceAsync(authority,tenant,installation,work,token,"issuer","subject",intent,
+                        "prepared","secret_writing",ct,true,peer,oldPin));
+                    return intent.OperationId;
+                });
+                await context.Database.MigrateAsync();
+                Assert.Equal(false,await Exec(owner,"SELECT platform.finish_issuer_preparation($1,$2,$3,$4,'issuer','subject',ARRAY[]::text[])",tenant,installation,work,token));
+                await CheckCancellation();
+                await Exec(owner,"INSERT INTO platform.preparation_retirement_enrollments(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",tenant,role);
+                foreach (var store in new[] { vault,wrong })
+                {
+                    var outcome=await InstallationPreparationRetirement.RunCoreAsync(cleanupSession!,role,db.ApplicationRole,tenant,installation,cancellingRevision,
+                        store,(_,_)=>throw new InvalidOperationException("unexpected issuer call"),()=>true,default);
+                    Assert.Equal("INSTALL_RETIREMENT_GENERATION_REMEDIATION",outcome.Reason);
+                    Assert.Equal(cancellationCorrelation,outcome.CorrelationId);
+                }
+                Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1",tenant));
+                var preserved=await Exec(owner,"SELECT vault_provider_pin FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND operation_id=$2",tenant,operation);
+                if (cancelDuring=="legacy-generation-vault-pin") Assert.Equal(oldPin,preserved);
+                else Assert.Equal(DBNull.Value,preserved);
+                Assert.Equal("pending",await Cancel());
+                return;
+            }
+            var wrongMount=await Write(authority,wrong);
+            Assert.Equal(IssuerProvisionResult.RemediationRequired,wrongMount.Result);
+            Assert.Equal("INSTALL_ISSUER_VAULT_GENERATION_REMEDIATION",wrongMount.Reason);
+            Assert.Equal(0,wrongWrites);
+            Assert.Equal(request.Correlation,wrongMount.CorrelationId);
+            Assert.Equal("prepared",await Exec(owner,"SELECT state FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+            await using (var lookup=new NpgsqlCommand("SELECT operation_id,generation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",owner))
+            {
+                lookup.Parameters.AddWithValue(tenant); lookup.Parameters.AddWithValue(installation);
+                await using var row=await lookup.ExecuteReaderAsync();
+                Assert.True(await row.ReadAsync());
+                using var absent=await mountAdmin.GetAsync($"v1/second/metadata/{row.GetGuid(0):N}/{row.GetGuid(1):N}/issuer-client");
+                Assert.Equal(HttpStatusCode.NotFound,absent.StatusCode);
+            }
+            var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clients=0;
+            Task Together()
+            {
+                if (Interlocked.Increment(ref clients)==2) ready.SetResult();
+                return ready.Task;
+            }
+            await using var competitor=await authority.CloneWithAsync(authority.ConnectionString);
+            await competitor.OpenAsync();
+            var results=await Task.WhenAll(Write(authority,vault,Together),Write(competitor,wrong,Together));
+            Assert.Equal(IssuerProvisionResult.Disabled,results[0].Result);
+            Assert.NotEqual(IssuerProvisionResult.Disabled,results[1].Result);
+            Assert.Equal(0,wrongWrites);
+            Assert.Equal(await vault.ReadProviderPinAsync(default),await Exec(owner,"SELECT vault_provider_pin FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+            return;
+        }
         if (cancelDuring=="cancel-fair-effects")
         {
             var origins=(string[])(await Exec(owner,"SELECT ARRAY(SELECT DISTINCT split_part(a->>'endpoint','/',1)||'//'||split_part(a->>'endpoint','/',3) FROM jsonb_array_elements(convert_from(manifest_bytes,'UTF8')::jsonb->'actions') a) FROM platform.installation_manifest_snapshots WHERE tenant_id=$1 AND installation_id=$2",tenant,installation))!;
@@ -3403,6 +3485,9 @@ print(r.stdout.strip())
     [InlineData("bound-module-no-actions")]
     [InlineData("cancel-vault-write")]
     [InlineData("cancel-fair-effects")]
+    [InlineData("generation-vault-pin")]
+    [InlineData("legacy-generation-vault-pin")]
+    [InlineData("legacy-missing-generation-vault-pin")]
     [InlineData("cancel-client-create")]
     [InlineData("write-missing")]
     [InlineData("write-recover")]
@@ -3438,7 +3523,9 @@ print(r.stdout.strip())
     [InlineData("activation-preflight-health-invalid")]
     public async Task Operator_configured_worker_fetches_and_approves_signed_manifest_over_real_https(string scenario)
     {
-        var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" ? scenario : null;
+        var cancelDuring=scenario is "cancel-vault-write" or "cancel-client-create" or "cancel-fair-effects" or "generation-vault-pin" or "legacy-generation-vault-pin" or "legacy-missing-generation-vault-pin" ? scenario : null;
+        if (cancelDuring=="legacy-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130900000_PinPreparationVault");
+        if (cancelDuring=="legacy-missing-generation-vault-pin") await context.GetService<IMigrator>().MigrateAsync("20261130890000_PreparationRetirementReceipts");
         if (cancelDuring is not null) scenario="bound-module-preparation";
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher");

@@ -76,6 +76,8 @@ internal static class InstallationIssuerProvisioner
             if (!await InstallationIssuerIntentStore.AdvanceAsync(connection,tenant,installation,work,token,issuer,subject,intent,"client_creating","client_disabled",ct,issuerWorker,authority,pin)) return Guard();
             return new(IssuerProvisionResult.Disabled,"INSTALL_ISSUER_DISABLED",correlation);
         }
+        catch (PostgresException error) when (error.SqlState==PostgresErrorCodes.CheckViolation && error.ConstraintName=="issuer_generation_vault_pin")
+        { return new(IssuerProvisionResult.RemediationRequired,"INSTALL_ISSUER_VAULT_GENERATION_REMEDIATION",correlation); }
         catch (VaultSecretException) { return Remediate(); }
         finally { if (generated is not null) CryptographicOperations.ZeroMemory(generated); }
     }

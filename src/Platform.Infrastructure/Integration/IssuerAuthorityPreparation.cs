@@ -75,6 +75,8 @@ internal static class IssuerAuthorityPreparation
                 potentialEffect=true;
                 var outcome=await InstallationIssuerProvisioner.ProvisionAsync(database,request.Tenant,request.Installation,request.Work,request.Lease,
                     plan.Binding.ActorIssuer,plan.Binding.ActorSubject,intent,vault,keycloak,adminToken,ct,issuerWorker:true,authority:peer);
+                if (outcome.Reason=="INSTALL_ISSUER_VAULT_GENERATION_REMEDIATION")
+                    return new(IssuerProvisionResult.RemediationRequired,outcome.Reason,request.Correlation);
                 if (outcome.Result!=IssuerProvisionResult.Disabled) return Unknown();
                 operations.Add(intent.OperationId);
             }

@@ -40,6 +40,7 @@ internal static class InstallationPreparationRetirement
                     if (!await reader.ReadAsync(ct)) return new("INSTALL_RETIREMENT_GUARD_REJECTED",correlation);
                     correlation=reader.GetGuid(1);
                     var observation=reader.GetString(6);
+                    if (observation=="generation_vault_remediation") return new("INSTALL_RETIREMENT_GENERATION_REMEDIATION",correlation);
                     if (observation!="observed") effect=new(reader.GetGuid(0),reader.GetGuid(2),
                         new(reader.GetGuid(3),reader.GetGuid(2),reader.GetString(4),reader.GetString(5)),observation,
                         reader.IsDBNull(7)?null:reader.GetString(7),reader.IsDBNull(8)?null:reader.GetString(8),reader.IsDBNull(9)?null:reader.GetString(9));
