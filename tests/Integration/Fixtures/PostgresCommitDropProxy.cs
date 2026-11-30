@@ -22,7 +22,12 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
     }
 
     internal static Task<PostgresCommitDropProxy> StartAsync(string host,int port) => Task.FromResult(new PostgresCommitDropProxy(host,port));
-    internal void DropNextCommitAcknowledgement() => Interlocked.Exchange(ref armed,1);
+    internal void DropNextCommitAcknowledgement() => DropCommitAcknowledgement(1);
+    internal void DropCommitAcknowledgement(int ordinal)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(ordinal,1);
+        Interlocked.Exchange(ref armed,ordinal);
+    }
     internal void DelayNextCommitAcknowledgement(int milliseconds) => Interlocked.Exchange(ref delayMilliseconds,milliseconds);
 
     private async Task ForwardAsync(string host,int port,CancellationToken ct)
@@ -46,7 +51,7 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
                     var delay=Interlocked.Exchange(ref delayMilliseconds,0);
                     if (delay>0) await Task.Delay(delay,ct);
                 }
-                if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8) && Interlocked.Exchange(ref armed,0)==1)
+                if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8) && Volatile.Read(ref armed)>0 && Interlocked.Decrement(ref armed)==0)
                 {
                     Interlocked.Exchange(ref dropped,1);
                     client.Close(); server.Close();

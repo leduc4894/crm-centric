@@ -151,6 +151,23 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             tls.Client.GetCertHash(HashAlgorithmName.SHA256),operations,Guid.NewGuid()));
         if (noActions)
         {
+            var options=new NpgsqlConnectionStringBuilder(authority.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+            await using (var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port))
+            {
+                options.Host="127.0.0.1";
+                options.Port=proxy.Port;
+                options.PersistSecurityInfo=false;
+                await using var interruptedConnection=await authority.CloneWithAsync(options.ConnectionString);
+                await interruptedConnection.OpenAsync();
+                // For an empty approved plan the second COMMIT records the receipt.
+                proxy.DropCommitAcknowledgement(2);
+                var uncertain=await Prepare(tls.Client,connection:interruptedConnection);
+                Assert.Equal(IssuerProvisionResult.RemediationRequired,uncertain.Result);
+                Assert.Equal("INSTALL_ISSUER_PREPARATION_UNKNOWN",uncertain.Reason);
+                Assert.Equal(request.Correlation,uncertain.CorrelationId);
+                Assert.True(proxy.DroppedCommit);
+            }
+            Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1 AND work_id=$2",tenant,work));
             var empty=await Prepare(tls.Client);
             Assert.Equal(IssuerProvisionResult.NotRequired,empty.Result);
             Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND work_id=$2",tenant,work));
