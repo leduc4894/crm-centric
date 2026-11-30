@@ -23,18 +23,49 @@ mkdir -p "$socket" /tmp/db
 case "$DEMO_INSTALLATION_ID" in
     *[!0-9a-f-]*|'') reason=DEMO_DB_INSTALLATION_INVALID; exit 1;;
 esac
-# Only the final server uses /tmp/db or TCP. A failed bootstrap never accepts remote clients.
-if [ ! -d "$cluster" ]; then
-    if [ -n "$(find "$root" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+case "$DEMO_DB_VOLUME" in
+    *[!a-zA-Z0-9_.-]*|'') reason=DEMO_DB_VOLUME_NAME_INVALID; exit 1;;
+esac
+witness=/run/provisioning
+record=$witness/binding
+system_id() {
+    LC_ALL=C pg_controldata "$1" | awk -F: '/^Database system identifier:/ { gsub(/[[:space:]]/,"",$2); print $2 }'
+}
+# Existing volume and independent witness are supplied separately by the operator.
+# The writable witness is available only to the one-time provisioning override.
+exec 9<"$witness"
+case "${1:-}" in
+initialize)
+    flock -nx 9 || { reason=DEMO_DB_PROVISIONING_BUSY; exit 1; }
+    [ ! -e "$record" ] || { reason=DEMO_DB_ALREADY_RESERVED; exit 1; }
+    witness_entry=$(find "$witness" -mindepth 1 -maxdepth 1 -print -quit) || { reason=DEMO_DB_WITNESS_INVALID; exit 1; }
+    [ -z "$witness_entry" ] || { reason=DEMO_DB_WITNESS_INVALID; exit 1; }
+    volume_entry=$(find "$root" -mindepth 1 -maxdepth 1 -print -quit) || { reason=DEMO_DB_VOLUME_UNRECOGNIZED; exit 1; }
+    if [ -n "$volume_entry" ]; then
         reason=DEMO_DB_VOLUME_UNRECOGNIZED
         exit 1
     fi
+    mkdir "$record"
+    printf '%s\n' "$DEMO_INSTALLATION_ID" > "$record/installation"
+    printf '%s\n' "$DEMO_DB_VOLUME" > "$record/volume-name"
+    sync -f "$witness"
     mkdir "$pending"
     initdb -D "$pending" --username=postgres --auth-local=peer --auth-host=reject >/dev/null
     data=$pending
-else
+    ;;
+serve)
+    flock -ns 9 || { reason=DEMO_DB_PROVISIONING_BUSY; exit 1; }
+    [ -f "$record/system-id" ] && [ -f "$record/installation" ] && [ -f "$record/volume-name" ] || { reason=DEMO_DB_WITNESS_REQUIRED; exit 1; }
+    [ "$(cat "$record/installation")" = "$DEMO_INSTALLATION_ID" ] || { reason=DEMO_DB_INSTALLATION_MISMATCH; exit 1; }
+    [ "$(cat "$record/volume-name")" = "$DEMO_DB_VOLUME" ] || { reason=DEMO_DB_VOLUME_MISMATCH; exit 1; }
+    [ -s "$cluster/PG_VERSION" ] || { reason=DEMO_DB_CLUSTER_MISSING; exit 1; }
+    expected=$(cat "$record/system-id")
+    case "$expected" in ''|*[!0-9]*) reason=DEMO_DB_WITNESS_INVALID; exit 1;; esac
+    [ "$(system_id "$cluster")" = "$expected" ] || { reason=DEMO_DB_CLUSTER_MISMATCH; exit 1; }
     data=$cluster
-fi
+    ;;
+*) reason=DEMO_DB_OPERATION_INVALID; exit 1;;
+esac
 pg_ctl -D "$data" -w -o "-c listen_addresses='' -c unix_socket_directories=$socket -c log_statement=none" -l /tmp/bootstrap.log start >/dev/null
 booting=true
 sql() { psql -X -q -v ON_ERROR_STOP=1 -h "$socket" -U postgres "$@"; }
@@ -69,6 +100,13 @@ booting=false
 if [ "$data" = "$pending" ]; then
     mv -T "$pending" "$cluster"
     sync -f "$root"
+    identifier=$(system_id "$cluster")
+    case "$identifier" in ''|*[!0-9]*) reason=DEMO_DB_WITNESS_INVALID; exit 1;; esac
+    printf '%s\n' "$identifier" > "$record/system-id.new"
+    sync -f "$witness"
+    mv "$record/system-id.new" "$record/system-id"
+    sync -f "$witness"
+    exit 0
 fi
 exec postgres -D "$cluster" -c listen_addresses='*' -c unix_socket_directories=/tmp/db \
     -c hba_file=/opt/deployment/pg_hba.conf -c ssl=on -c ssl_min_protocol_version=TLSv1.2 \

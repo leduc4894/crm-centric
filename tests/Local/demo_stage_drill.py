@@ -8,8 +8,12 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import sys
 import time
 import uuid
+
+if sys.flags.optimize:
+    raise SystemExit("DEMO_DRILL_OPTIMIZATION_UNSUPPORTED")
 
 ROOT = Path(__file__).resolve().parents[2]
 STACK = ROOT / 'infra/stage/demo-module'
@@ -42,7 +46,8 @@ def drill(image):
         root = Path(temp)
         profile = root / 'profile'
         receiver, db, generation = (profile / name for name in ('receiver', 'db', 'generation'))
-        for directory in (receiver, db, generation):
+        witness, alternate_witness = profile/"witness", profile/"alternate-witness"
+        for directory in (receiver, db, generation, witness, alternate_witness):
             directory.mkdir(parents=True, mode=0o700)
         for ca in ('dbca', 'webca'):
             run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -74,17 +79,52 @@ def drill(image):
             sock.bind(('127.0.0.1', 0))
             port = str(sock.getsockname()[1])
         installation = str(uuid.uuid4())
+        volume=project+'-data'
+        other_volume=project+'-other'
+        created=[]
         env = dict(os.environ, DEMO_PROFILE_DIR=str(profile), DEMO_MODULE_IMAGE=image,
+                   DEMO_DB_VOLUME=volume, DEMO_DB_WITNESS_DIR=str(witness),
                    DEMO_INSTALLATION_ID=installation, DEMO_MANIFEST_SHA256='a'*64, DEMO_HTTPS_PORT=port)
-        def compose(*args, check=True, override=None):
-            return run('docker', 'compose', '-p', project, '-f', str(STACK/'compose.yaml'), *args,
+        def compose(*args, check=True, override=None, first_install=False):
+            return run('docker', 'compose', '-p', project, '-f', str(STACK/'compose.yaml'),
+                       *(['-f',str(STACK/'first-install.yaml')] if first_install else []), *args,
                        env=env | (override or {}), check=check)
         def owner(*args):
             run('docker', 'run', '--rm', '--network', 'none', '-v', f'{profile}:/fixture',
                 '--entrypoint', 'chown', PG, '-R', *args)
         try:
-            owner('999:999', '/fixture/db')
+            owner('999:999', '/fixture/db','/fixture/witness','/fixture/alternate-witness')
             owner('10001:10001', '/fixture/receiver', '/fixture/generation')
+            absent=compose('run','--rm','--no-deps','module-db',check=False)
+            assert absent.returncode!=0 and run('docker','volume','inspect',volume,check=False).returncode!=0, 'missing external volume must stay missing'
+            for name in (volume,other_volume):
+                run('docker','volume','create','--label','fixture='+project,name)
+                created.append(name)
+            uninitialized=compose('run','--rm','--no-deps','module-db',check=False)
+            assert uninitialized.returncode!=0 and 'DEMO_DB_WITNESS_REQUIRED' in uninitialized.stderr+uninitialized.stdout
+            run('docker','run','--rm','--network','none','--user','999:999','-v',f'{witness}:/w',
+                '--entrypoint','touch',PG,'/w/unrecognized')
+            ambiguous=compose('run','--rm','--no-deps','module-db',first_install=True,check=False)
+            assert ambiguous.returncode!=0 and 'DEMO_DB_WITNESS_INVALID' in ambiguous.stderr+ambiguous.stdout
+            run('docker','run','--rm','--network','none','--user','999:999','-v',f'{witness}:/w',
+                '--entrypoint','rm',PG,'/w/unrecognized')
+            compose('run','--rm','--no-deps','module-db',first_install=True)
+            repeated=compose('run','--rm','--no-deps','module-db',first_install=True,check=False)
+            assert repeated.returncode!=0 and 'DEMO_DB_ALREADY_RESERVED' in repeated.stderr+repeated.stdout
+            swap={'DEMO_DB_VOLUME':other_volume}
+            wrong_name=compose('run','--rm','--no-deps','module-db',override=swap,check=False)
+            assert wrong_name.returncode!=0 and 'DEMO_DB_VOLUME_MISMATCH' in wrong_name.stderr+wrong_name.stdout
+            # Present the original logical name inside the container to simulate replacement
+            # under that name, while preserving the real fixture volume for the restart drill.
+            empty=compose('run','--rm','--no-deps','-e','DEMO_DB_VOLUME='+volume,'module-db',override=swap,check=False)
+            assert empty.returncode!=0 and 'DEMO_DB_CLUSTER_MISSING' in empty.stderr+empty.stdout
+            retry=compose('run','--rm','--no-deps','module-db',override=swap,first_install=True,check=False)
+            assert retry.returncode!=0 and 'DEMO_DB_ALREADY_RESERVED' in retry.stderr+retry.stdout
+            # Create a separate valid cluster for the same installation, with its own witness.
+            # The original witness must reject even that initialized volume.
+            compose('run','--rm','--no-deps','module-db',override=swap|{'DEMO_DB_WITNESS_DIR':str(alternate_witness)},first_install=True)
+            different=compose('run','--rm','--no-deps','-e','DEMO_DB_VOLUME='+volume,'module-db',override=swap,check=False)
+            assert different.returncode!=0 and 'DEMO_DB_CLUSTER_MISMATCH' in different.stderr+different.stdout
             compose('up', '-d', '--pull', 'never', '--wait', '--wait-timeout', '60')
             def web(path, *args):
                 return run('curl', '--noproxy', '*', '--silent', '--show-error', '--max-time', '3',
@@ -139,6 +179,13 @@ def drill(image):
                 time.sleep(.2)
             assert denied.stdout.endswith('\n401'), 'production action profile loaded and requires issuer token'
             assert local('SELECT count(*) FROM demo.echo_effects')=='0'
+            # Fixture-only DB continuity check after both HTTP denial assertions. Seed a
+            # member and one echo using the isolated module DB; this is no gate decision.
+            run_id=str(uuid.uuid4())
+            digest=secrets.token_hex(32)
+            local(f"INSERT INTO demo.members(installation_id,external_id) VALUES('{installation}','fixture-member')")
+            echo=f"SELECT outcome FROM demo.apply_echo('{installation}','{run_id}','{digest}','fixture-member','fixture message')"
+            assert sql(echo).stdout.strip()=='created', 'fixture effect creation'
             compose('stop', 'receiver', 'module-db')
             mismatch = compose('up','-d','--wait','--wait-timeout','25','module-db',
                                override={'DEMO_INSTALLATION_ID':str(uuid.uuid4())},check=False)
@@ -153,10 +200,13 @@ def drill(image):
                         print('fixture restart diagnostic:',reason)
                 raise RuntimeError('original database binding did not restart')
             assert local('SELECT id FROM demo.installation')==installation
-            assert local('SELECT count(*) FROM demo.echo_effects')=='0'
-            print('PASS local production HTTPS, unavailable action, loaded gated profile denies unauthenticated action, certificate-only VerifyFull DB, restricted role, zero effects, wrong installation and restart')
+            assert sql(echo).stdout.strip()=='replayed', 'durable effect replay after restart'
+            assert local('SELECT count(*) FROM demo.echo_effects')=='1'
+            print('PASS local production HTTPS, unavailable action, loaded gated profile denies unauthenticated action, certificate-only VerifyFull DB, restricted role, zero unauthorized effects, fixture replay preserved, rejected missing/empty/foreign volumes, initialize-once, wrong installation and restart')
         finally:
             compose('down', '-v', '--remove-orphans')
+            for name in created:
+                run('docker','volume','rm',name)
             owner(f'{os.getuid()}:{os.getgid()}', '/fixture')
 
 

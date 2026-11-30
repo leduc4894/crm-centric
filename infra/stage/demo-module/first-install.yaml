@@ -1,0 +1,10 @@
+# One-time operator command: use with 'run --rm --no-deps module-db'.
+services:
+  module-db:
+    command: ["initialize"]
+    volumes:
+      - type: bind
+        source: ${DEMO_DB_WITNESS_DIR:?independently retained provisioning directory required}
+        target: /run/provisioning
+        read_only: false
+        bind: {create_host_path: false}

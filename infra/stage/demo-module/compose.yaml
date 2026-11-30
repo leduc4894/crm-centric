@@ -14,11 +14,14 @@ services:
     ulimits: {core: 0}
     environment:
       DEMO_INSTALLATION_ID: ${DEMO_INSTALLATION_ID:?approved installation UUID required}
+      DEMO_DB_VOLUME: ${DEMO_DB_VOLUME:?existing dedicated external volume required}
     entrypoint: ["/bin/sh", "/opt/deployment/start-db.sh"]
+    command: ["serve"]
     tmpfs: ["/tmp:uid=999,gid=999,mode=0700"]
     networks: [storage]
     volumes:
       - data:/var/lib/postgresql
+      - {<<: *readonly, source: "${DEMO_DB_WITNESS_DIR:?independently retained provisioning directory required}", target: /run/provisioning}
       - {<<: *readonly, source: ., target: /opt/deployment}
       - {<<: *readonly, source: ../../../examples/demo-module/schema.sql, target: /opt/schema.sql}
       - {<<: *readonly, source: "${DEMO_PROFILE_DIR:?absolute operator profile required}/db", target: /run/db-tls}
@@ -57,7 +60,9 @@ services:
       - {<<: *readonly, source: "${DEMO_PROFILE_DIR}/generation", target: /run/generation}
 
 volumes:
-  data: {}
+  data:
+    external: true
+    name: ${DEMO_DB_VOLUME:?existing dedicated external volume required}
 networks:
   storage: {internal: true}
   outbound: {}

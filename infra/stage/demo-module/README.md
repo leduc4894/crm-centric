@@ -1,6 +1,6 @@
 # Independent DemoModule stage profile
 
-This standalone Compose project owns a PostgreSQL cluster, volume, database network and receiver. Its only host listener is HTTPS on loopback (default port 9443). The receiver can reach its issuer/gate through its outbound network. PostgreSQL has no published port and accepts remote connections only through TLS with a trusted client certificate for `demo_runtime`. The CRM services, network and volumes are separate. The intended HTTPS name is `moduledemo.ducinvest.com`.
+This standalone Compose project uses a dedicated external PostgreSQL volume, database network and receiver. Its only host listener is HTTPS on loopback (default port 9443). The receiver can reach its issuer/gate through its outbound network. PostgreSQL has no published port and accepts remote connections only through TLS with a trusted client certificate for `demo_runtime`. The CRM services, network and volumes are separate. The intended HTTPS name is `moduledemo.ducinvest.com`.
 
 ## Inputs
 
@@ -29,11 +29,19 @@ Only after independent issuer, gate and recovery checks, prepare `receiver/appse
 
 ## Database bootstrap and restart
 
-The pinned PostgreSQL image runs as UID 999. Before exposing TCP it starts a Unix-peer-only bootstrap server. For an empty project volume it creates an unpublished cluster, an installation-specific binding, a NOLOGIN schema owner and a limited runtime login with no password. It applies the independently shipped module schema, revokes public privileges and grants the runtime login only database CONNECT, schema USAGE and function EXECUTE. The member table starts empty. The operator provisions only members owned by this installation. The final server enforces certificate authentication, fsync, full-page writes and disabled parameter logging. Startup checks the single stored installation UUID. A changed UUID leaves the listener closed.
+Normal startup requires an existing external Docker volume named by `DEMO_DB_VOLUME` and a read-only provisioning record at the absolute host directory `DEMO_DB_WITNESS_DIR`. Keep that directory on independently managed durable storage outside the database volume, with its own custody, retention and recovery procedure. The DB container reads it as UID 999. Store the installation UUID, external volume name and PostgreSQL system identifier in independently retained operator inventory as well. A missing volume is never created by Compose. Missing/incomplete records, empty clusters, a different installation or a newly initialized cluster with the same installation UUID keep the DB listener closed.
 
-A bootstrap failure can leave `initializing-demo-cluster` in the dedicated volume. Inspect and reconcile it offline before retrying. An existing initialized cluster is preserved. An operational rollback stops the receiver/DB and retains this project's volume and host secrets. An image downgrade must be compatible with this schema and the PG major version. Keep the module backup and restoration procedure independent of CRM.
+For a genuinely new installation, verify the signed UUID and the intended, unused volume and witness names against operator inventory. No previous binding, data or reservation may exist. Create the dedicated empty external volume and a dedicated empty witness directory (UID 999, mode 0700) on the independently retained mount. The one-time bootstrap command is separate from normal startup:
 
-Validate a prepared configuration with `docker compose -f infra/stage/demo-module/compose.yaml config --quiet`. The local drill takes a locally built receiver image and creates uniquely named disposable containers, volume and TLS material. It verifies the receiver's HTTPS hostname, DB hostname and client identity, denial without the action profile, denied table reads, zero effects and restart binding checks.
+```sh
+docker compose -f infra/stage/demo-module/compose.yaml -f infra/stage/demo-module/first-install.yaml run --rm --no-deps module-db
+```
+
+Only the first-install override mounts the witness writable. Under an exclusive lock it durably reserves the installation before initdb. It creates the cluster using Unix peer authentication with no TCP listener, applies the module schema under a dedicated NOLOGIN owner, grants the cert-authenticated runtime login CONNECT, schema USAGE and function EXECUTE, and leaves the member table empty. After clean shutdown and volume sync it publishes and syncs the system identifier in the witness, then exits. Normal `serve` takes a shared witness lock, verifies the selected volume name, compares that identifier with the selected volume before any postmaster starts and checks the stored installation UUID before enabling TLS. A bootstrap crash may leave an incomplete witness or cluster. Preserve both for reconciliation. Repeating first-install against an existing reservation is refused.
+
+A matching system identifier identifies the original PostgreSQL cluster lineage. A physical clone or older backup can carry the same identifier. Independent restore and security-history reconciliation remain necessary. If a volume or witness is missing after provisioning, recover/check the original inputs. Creating fresh inputs under the old installation would discard effects and replay history. Stop the receiver/DB while retaining the external volume, witness and operator files for rollback. Any image downgrade needs compatibility with the schema and PostgreSQL major version.
+
+Validate a prepared configuration with `docker compose -f infra/stage/demo-module/compose.yaml config --quiet`. The local drill takes a locally built receiver image and creates uniquely named disposable containers, volume and TLS material. It verifies the receiver's HTTPS hostname, DB hostname and client identity, denied actions with zero effects, rejection of missing/empty/foreign volumes, and preservation of an explicitly fixture-seeded idempotency record across restart. Python optimization mode is rejected before the drill starts.
 
 ```sh
 docker build -f infra/docker/DemoModule.Dockerfile -t crm-demo-receiver:drill .
@@ -41,3 +49,5 @@ python3 tests/Local/demo_stage_drill.py --image crm-demo-receiver:drill
 ```
 
 The Compose file does not install a proxy route, issue a certificate, change DNS, publish a database endpoint or start any production worker. Before a separate approved rollout, verify the actual receiver server certificate chain/SAN from the proxy, the gate and issuer trust/revocation configuration, backup/restore and independent security history. Public DNS resolution alone does not establish any of these controls.
+
+External readiness also requires PostgreSQL client certificate revocation evidence, a positive decision from the real gate, a receiver health probe beyond Compose service-start ordering and verified TLS/SNI plus the approved Host header on the actual proxy hop. The local drill checks its HTTPS hostname directly.
