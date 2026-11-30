@@ -186,6 +186,16 @@ def drill(image):
             local(f"INSERT INTO demo.members(installation_id,external_id) VALUES('{installation}','fixture-member')")
             echo=f"SELECT outcome FROM demo.apply_echo('{installation}','{run_id}','{digest}','fixture-member','fixture message')"
             assert sql(echo).stdout.strip()=='created', 'fixture effect creation'
+            # Probe the live volume without starting a second postmaster on unguarded data.
+            locked=run('docker','run','--rm','--network','none','--user','999:999',
+                       '-v',volume+':/var/lib/postgresql','--entrypoint','flock',PG,
+                       '-nx','-E','73','/var/lib/postgresql','true',check=False)
+            assert locked.returncode==73, 'live postmaster must hold the exclusive volume lock'
+            started=local('SELECT pg_postmaster_start_time()')
+            contender=compose('run','--rm','--no-deps','module-db',check=False)
+            assert contender.returncode!=0 and 'DEMO_DB_VOLUME_BUSY ' in contender.stderr+contender.stdout
+            assert local('SELECT pg_postmaster_start_time()')==started, 'original postmaster remained running'
+            assert sql(echo).stdout.strip()=='replayed' and local('SELECT count(*) FROM demo.echo_effects')=='1'
             compose('stop', 'receiver', 'module-db')
             mismatch = compose('up','-d','--wait','--wait-timeout','25','module-db',
                                override={'DEMO_INSTALLATION_ID':str(uuid.uuid4())},check=False)

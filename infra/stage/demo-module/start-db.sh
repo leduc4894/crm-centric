@@ -33,6 +33,10 @@ system_id() {
 }
 # Existing volume and independent witness are supplied separately by the operator.
 # The writable witness is available only to the one-time provisioning override.
+# Lock the shared volume inode, independent of project name, PID namespace, or
+# witness path. Keep fd 8 open across the final exec for the postmaster lifetime.
+exec 8<"$root"
+flock -nx 8 || { reason=DEMO_DB_VOLUME_BUSY; exit 1; }
 exec 9<"$witness"
 case "${1:-}" in
 initialize)
