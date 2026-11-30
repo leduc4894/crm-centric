@@ -210,8 +210,41 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await PostgresFixture.ExecuteAsync(restoreAdmin,"CREATE TEMP TABLE original_owner AS SELECT * FROM platform.integration_receiver_client_owners WHERE client_id='historic-client'");
         await PostgresFixture.ExecuteAsync(restoreAdmin,"DELETE FROM platform.integration_receiver_client_owners WHERE client_id='historic-client'");
         Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        var unsafeMatches=new List<string>();
+        async Task CheckUnsafe(string name)
+        {
+            if ((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success) unsafeMatches.Add(name);
+        }
+        // The comparing owner sees both revisions. The definer would see only revision 2,
+        // which omits the historical client whose permanent owner was just deleted.
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"""
+            ALTER TABLE platform.integration_receiver_trust_history ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY fixture_filtered_history ON platform.integration_receiver_trust_history
+                FOR SELECT TO crm_trust_ownership_reader USING(revision=2)
+            """);
+        await CheckUnsafe("filtered history and missing historic owner");
+        await PostgresFixture.ExecuteAsync(restoreAdmin,"""
+            DROP POLICY fixture_filtered_history ON platform.integration_receiver_trust_history;
+            ALTER TABLE platform.integration_receiver_trust_history DISABLE ROW LEVEL SECURITY
+            """);
         await PostgresFixture.ExecuteAsync(restoreAdmin,"INSERT INTO platform.integration_receiver_client_owners SELECT * FROM original_owner");
         Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        const string owners="platform.integration_receiver_client_owners";
+        const string policy="integration_receiver_client_owners_tenant";
+        const string tenantFilter="tenant_id=NULLIF(current_setting('crm.tenant_id',true),'')::uuid";
+        foreach (var (label,alter,reset) in new[] {
+            ("RLS disabled",$"ALTER TABLE {owners} DISABLE ROW LEVEL SECURITY",$"ALTER TABLE {owners} ENABLE ROW LEVEL SECURITY"),
+            ("RLS not forced",$"ALTER TABLE {owners} NO FORCE ROW LEVEL SECURITY",$"ALTER TABLE {owners} FORCE ROW LEVEL SECURITY"),
+            ("unrestricted USING",$"ALTER POLICY {policy} ON {owners} USING(true)",$"ALTER POLICY {policy} ON {owners} USING({tenantFilter})"),
+            ("unrestricted WITH CHECK",$"ALTER POLICY {policy} ON {owners} WITH CHECK(true)",$"ALTER POLICY {policy} ON {owners} WITH CHECK({tenantFilter})"),
+            ("extra permissive write policy",$"CREATE POLICY fixture_insert ON {owners} FOR INSERT WITH CHECK(true)",$"DROP POLICY fixture_insert ON {owners}") })
+        {
+            await PostgresFixture.ExecuteAsync(restoreAdmin,alter);
+            await CheckUnsafe(label);
+            await PostgresFixture.ExecuteAsync(restoreAdmin,reset);
+            Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        }
+        Assert.Empty(unsafeMatches);
         await PostgresFixture.ExecuteAsync(restoreAdmin,"UPDATE platform.integration_receiver_client_owners SET generation_id=gen_random_uuid() WHERE client_id='historic-client'");
         Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
         await PostgresFixture.ExecuteAsync(restoreAdmin,"UPDATE platform.integration_receiver_client_owners o SET generation_id=b.generation_id FROM original_owner b WHERE o.identity_hash=b.identity_hash");
