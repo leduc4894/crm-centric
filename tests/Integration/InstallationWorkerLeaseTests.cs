@@ -118,6 +118,20 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await current.RollbackAsync();
     }
 
+    private sealed class VaultWriteHold
+    {
+        internal readonly TaskCompletionSource Entered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int calls;
+        internal int Calls => Volatile.Read(ref calls);
+        internal async Task BeforeCreateAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref calls);
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(ct);
+        }
+    }
+
     private async Task CheckBoundModulePreparationAsync(Guid installation,long activationToken,VaultKv2SecretStore vault,VaultFixture vaultServer,bool noActions)
     {
         var credential = await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,
@@ -213,16 +227,22 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             if (Interlocked.Increment(ref entrants)==2) bothReady.SetResult();
             return bothReady.Task;
         }
-        var vaultHeld=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseVault=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vaultHold=new VaultWriteHold();
+        // Verify the fixture itself can hold two writers without manufacturing a failure.
+        var control=new VaultWriteHold();
+        var firstControl=control.BeforeCreateAsync(default);
+        var secondControl=control.BeforeCreateAsync(default);
+        control.Release.TrySetResult();
+        await Task.WhenAll(firstControl,secondControl);
+        Assert.Equal(2,control.Calls);
         using var delayedVault=new VaultKv2SecretStore(vaultServer.Endpoint,"fixture",vaultServer.Token,allowInsecureLoopback:true,
-            beforeFixtureCreate:async ct=>{ vaultHeld.SetResult(); await releaseVault.Task.WaitAsync(ct); });
+            beforeFixtureCreate:vaultHold.BeforeCreateAsync);
         var initial=new[] { Prepare(tls.Client,store:delayedVault,beforeStart:StartTogether),
             Prepare(tls.Client,connection:concurrent,store:delayedVault,beforeStart:StartTogether) };
         VaultSecretBinding lateBinding;
         try
         {
-            await vaultHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await vaultHold.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var competing=await Task.WhenAny(initial).WaitAsync(TimeSpan.FromSeconds(8));
             Assert.Equal(IssuerProvisionResult.RemediationRequired,(await competing).Result);
             lateBinding=await ReadWritingIntent();
@@ -233,8 +253,9 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.NotFound,absent.StatusCode);
             await Revoke();
         }
-        finally { releaseVault.TrySetResult(); }
+        finally { vaultHold.Release.TrySetResult(); }
         Assert.All(await Task.WhenAll(initial),result=>Assert.Equal(IssuerProvisionResult.RemediationRequired,result.Result));
+        Assert.Equal(1,vaultHold.Calls);
         using (await vault.ReadExactAsync(lateBinding,1,default)) { }
         Assert.Equal(lateBinding,await ReadWritingIntent());
         Assert.Equal(0L,await Exec(owner,"SELECT count(*) FROM platform.issuer_authority_prepared_receipts WHERE tenant_id=$1",tenant));
