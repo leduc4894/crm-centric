@@ -29,6 +29,12 @@
 !src/Platform.InstallationWorker/**/*.cs
 !src/Platform.InstallationWorker/*.csproj
 !src/Platform.InstallationWorker/packages.lock.json
+!examples/
+!examples/demo-module/
+!examples/demo-module/*.cs
+!examples/demo-module/*.csproj
+!examples/demo-module/Directory.Packages.props
+!examples/demo-module/packages.lock.json
 !infra/
 !infra/keycloak/
 !infra/keycloak/crm-local-realm.json
