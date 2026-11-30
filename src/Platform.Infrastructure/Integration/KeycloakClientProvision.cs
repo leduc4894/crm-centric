@@ -25,14 +25,16 @@ internal sealed class KeycloakClientProvision : IDisposable
 {
     private readonly HttpClient client;
     private readonly bool loopbackFixture;
-    private KeycloakClientProvision(HttpClient client,bool loopbackFixture=false) { this.client=client; this.loopbackFixture=loopbackFixture; }
+    private readonly KeycloakModuleIdentityScope? identityScope;
+    private KeycloakClientProvision(HttpClient client,bool loopbackFixture=false,KeycloakModuleIdentityScope? identityScope=null)
+    { this.client=client; this.loopbackFixture=loopbackFixture; this.identityScope=identityScope; }
     internal bool MatchesOrigin(string expected) => loopbackFixture || client.BaseAddress is not null &&
         string.Equals(client.BaseAddress.GetLeftPart(UriPartial.Authority),expected,StringComparison.Ordinal);
     internal static string ClientIdFor(Guid installation,Guid generation,string audience) =>
         $"crm-install-{installation:N}-{generation:N}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(audience)))}";
 
     internal static KeycloakClientProvision Create(Uri origin,IReadOnlyCollection<string> allowedOrigins,IReadOnlyCollection<IPNetwork> privateNetworks,
-        Func<string,CancellationToken,Task<IPAddress[]>> resolve,X509Certificate2? fixtureRoot=null)
+        Func<string,CancellationToken,Task<IPAddress[]>> resolve,X509Certificate2? fixtureRoot=null,KeycloakModuleIdentityScope? identityScope=null)
     {
         if ((!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) || origin is null || allowedOrigins is null || privateNetworks is null || resolve is null ||
             !origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttps || origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0 ||
@@ -55,16 +57,16 @@ internal sealed class KeycloakClientProvision : IDisposable
                 try { await socket.ConnectAsync(new IPEndPoint(addresses[0],origin.Port),ct); return new NetworkStream(socket,ownsSocket:true); }
                 catch { socket.Dispose(); throw; }
             } };
-        return new(new HttpClient(handler) { BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan });
+        return new(new HttpClient(handler) { BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },identityScope:identityScope);
     }
 
     // Test-only seam for an isolated Keycloak on numeric loopback.
-    internal static KeycloakClientProvision CreateLoopbackFixture(Uri origin)
+    internal static KeycloakClientProvision CreateLoopbackFixture(Uri origin,KeycloakModuleIdentityScope? identityScope=null)
     {
         if (!origin.IsAbsoluteUri || origin.Scheme!=Uri.UriSchemeHttp || !IPAddress.TryParse(origin.Host,out var ip) || !IPAddress.IsLoopback(ip) ||
             origin.UserInfo.Length!=0 || origin.AbsolutePath!="/" || origin.Query.Length!=0 || origin.Fragment.Length!=0) throw new ArgumentException();
         return new(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,ActivityHeadersPropagator=null,MaxResponseHeadersLength=16,PooledConnectionLifetime=TimeSpan.Zero }) {
-            BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },loopbackFixture:true);
+            BaseAddress=origin,Timeout=Timeout.InfiniteTimeSpan },loopbackFixture:true,identityScope:identityScope);
     }
 
     // Unregistered primitive: the caller must first authorize the exact client,
@@ -134,7 +136,7 @@ internal sealed class KeycloakClientProvision : IDisposable
         string audience,string gateAudience,IReadOnlyCollection<string> scopes,ReadOnlyMemory<byte> secret,Guid correlation,CancellationToken ct)
     {
         if (correlation==Guid.Empty) correlation=Guid.NewGuid();
-        if (installation==Guid.Empty || generation==Guid.Empty || operation==Guid.Empty || secret.Length!=32 ||
+        if (!ValidPreparationRealm(realm,scopes) || installation==Guid.Empty || generation==Guid.Empty || operation==Guid.Empty || secret.Length!=32 ||
             realm is "." or ".." || !Regex.IsMatch(realm ?? "","\\A[a-zA-Z0-9._-]{1,128}\\z",RegexOptions.CultureInvariant) ||
             string.IsNullOrWhiteSpace(adminToken) || adminToken.Length>16384 || adminToken.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) ||
             string.IsNullOrWhiteSpace(audience) || audience.Length>2048 || audience.Any(char.IsControl) ||
@@ -143,19 +145,23 @@ internal sealed class KeycloakClientProvision : IDisposable
             throw new KeycloakClientProvisionException("INSTALL_ISSUER_CONFIGURATION_INVALID",correlation);
         var clientId=ClientIdFor(installation,generation,audience);
         var encoded=Base64Url.EncodeToString(secret.Span);
+        var mappers = new List<object> {
+                new { name="crm-receiver-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=audience,["access.token.claim"]="true",["id.token.claim"]="false" } },
+                new { name="crm-gate-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=gateAudience,["access.token.claim"]="true",["id.token.claim"]="false" } }
+        };
+        if (identityScope is null)
+            mappers.Add(new { name="crm-client-identity",protocol="openid-connect",protocolMapper="oidc-hardcoded-claim-mapper",consentRequired=false,config=new Dictionary<string,string> { ["claim.name"]="client_id",["claim.value"]=clientId,["jsonType.label"]="String",["access.token.claim"]="true",["id.token.claim"]="false",["userinfo.token.claim"]="false",["introspection.token.claim"]="true" } });
         var body=JsonSerializer.SerializeToUtf8Bytes(new {
             id=operation.ToString("D"),clientId,secret=encoded,enabled=false,protocol="openid-connect",publicClient=false,serviceAccountsEnabled=true,
             standardFlowEnabled=false,directAccessGrantsEnabled=false,implicitFlowEnabled=false,fullScopeAllowed=false,
-            defaultClientScopes=scopes,optionalClientScopes=Array.Empty<string>(),attributes=new Dictionary<string,string> { ["access.token.lifespan"]="300" },
-            protocolMappers=new object[] {
-                new { name="crm-client-identity",protocol="openid-connect",protocolMapper="oidc-hardcoded-claim-mapper",consentRequired=false,config=new Dictionary<string,string> { ["claim.name"]="client_id",["claim.value"]=clientId,["jsonType.label"]="String",["access.token.claim"]="true",["id.token.claim"]="false",["userinfo.token.claim"]="false",["introspection.token.claim"]="true" } },
-                new { name="crm-receiver-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=audience,["access.token.claim"]="true",["id.token.claim"]="false" } },
-                new { name="crm-gate-audience",protocol="openid-connect",protocolMapper="oidc-audience-mapper",consentRequired=false,config=new Dictionary<string,string> { ["included.custom.audience"]=gateAudience,["access.token.claim"]="true",["id.token.claim"]="false" } }
-            }
+            defaultClientScopes=ExpectedDefaults(scopes),optionalClientScopes=Array.Empty<string>(),attributes=new Dictionary<string,string> { ["access.token.lifespan"]="300" },
+            protocolMappers=mappers
         });
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
+            if (!await MatchesIdentityScopeAsync(adminToken, deadline.Token))
+                throw new KeycloakClientProvisionException("INSTALL_ISSUER_IDENTITY_SCOPE_INVALID",correlation);
             using var request=new HttpRequestMessage(HttpMethod.Post,$"admin/realms/{realm}/clients");
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
             request.Content=new ByteArrayContent(body); request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
@@ -187,7 +193,7 @@ internal sealed class KeycloakClientProvision : IDisposable
                     root.GetProperty("serviceAccountsEnabled").ValueKind!=JsonValueKind.True || root.GetProperty("fullScopeAllowed").ValueKind!=JsonValueKind.False ||
                     root.GetProperty("standardFlowEnabled").ValueKind!=JsonValueKind.False || root.GetProperty("directAccessGrantsEnabled").ValueKind!=JsonValueKind.False)
                     throw new InvalidDataException();
-                if (!await RemoveExtraScopesAsync(adminToken,realm,operation,scopes,deadline.Token)) throw new InvalidDataException();
+                if (!await RemoveExtraScopesAsync(adminToken,realm,operation,ExpectedDefaults(scopes),deadline.Token)) throw new InvalidDataException();
                 return new(operation,clientId);
             }
             finally { CryptographicOperations.ZeroMemory(bytes); if (buffer.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
@@ -202,7 +208,7 @@ internal sealed class KeycloakClientProvision : IDisposable
     internal async Task<bool> ReconcileDisabledAsync(string adminToken,string realm,Guid installation,Guid generation,Guid operation,string audience,
         string gateAudience,IReadOnlyCollection<string> scopes,ReadOnlyMemory<byte> secret,Guid correlation,CancellationToken ct)
     {
-        if (operation==Guid.Empty || installation==Guid.Empty || generation==Guid.Empty || secret.Length!=32 || correlation==Guid.Empty ||
+        if (!ValidPreparationRealm(realm,scopes) || operation==Guid.Empty || installation==Guid.Empty || generation==Guid.Empty || secret.Length!=32 || correlation==Guid.Empty ||
             realm is "." or ".." || !Regex.IsMatch(realm ?? "","\\A[a-zA-Z0-9._-]{1,128}\\z",RegexOptions.CultureInvariant) ||
             string.IsNullOrWhiteSpace(adminToken) || adminToken.Length>16384 || adminToken.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) ||
             string.IsNullOrWhiteSpace(audience) || string.IsNullOrWhiteSpace(gateAudience) || scopes is null || scopes.Count>128)
@@ -211,25 +217,9 @@ internal sealed class KeycloakClientProvision : IDisposable
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            async Task<bool> Check(string suffix,Func<JsonElement,bool> validate)
-            {
-                using var request=new HttpRequestMessage(HttpMethod.Get,path+suffix);
-                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
-                using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
-                if (response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentLength>65536 ||
-                    !string.Equals(response.Content.Headers.ContentType?.MediaType,"application/json",StringComparison.OrdinalIgnoreCase)) return false;
-                await using var stream=await response.Content.ReadAsStreamAsync(deadline.Token);
-                using var buffer=new MemoryStream(); var chunk=new byte[4096];
-                try
-                {
-                    int count;
-                    while ((count=await stream.ReadAsync(chunk,deadline.Token))!=0) { if (buffer.Length+count>65536) return false; buffer.Write(chunk,0,count); }
-                    if (!buffer.TryGetBuffer(out var bytes)) return false;
-                    using var document=JsonDocument.Parse(bytes.AsMemory(0,(int)buffer.Length),new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=20 });
-                    return validate(document.RootElement);
-                }
-                finally { CryptographicOperations.ZeroMemory(chunk); if (buffer.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
-            }
+            Task<bool> Check(string suffix,Func<JsonElement,bool> validate) =>
+                CheckJsonAsync(adminToken,path+suffix,validate,deadline.Token);
+            if (!await MatchesIdentityScopeAsync(adminToken,deadline.Token)) return false;
             if (!await Check("",root => root.GetProperty("id").GetString()==operation.ToString("D") && root.GetProperty("clientId").GetString()==clientId &&
                 root.GetProperty("enabled").ValueKind==JsonValueKind.False && root.GetProperty("publicClient").ValueKind==JsonValueKind.False &&
                 root.GetProperty("serviceAccountsEnabled").ValueKind==JsonValueKind.True && root.GetProperty("fullScopeAllowed").ValueKind==JsonValueKind.False &&
@@ -241,12 +231,14 @@ internal sealed class KeycloakClientProvision : IDisposable
                 try { return CryptographicOperations.FixedTimeEquals(actual,expected); }
                 finally { CryptographicOperations.ZeroMemory(actual); CryptographicOperations.ZeroMemory(expected); }
             })) return false;
-            if (!await RemoveExtraScopesAsync(adminToken,realm,operation,scopes,deadline.Token)) return false;
+            if (!await RemoveExtraScopesAsync(adminToken,realm,operation,ExpectedDefaults(scopes),deadline.Token)) return false;
             if (!await Check("/default-client-scopes",root => root.ValueKind==JsonValueKind.Array &&
-                root.EnumerateArray().Select(item => item.GetProperty("name").GetString()).Order(StringComparer.Ordinal).SequenceEqual(scopes.Order(StringComparer.Ordinal),StringComparer.Ordinal))) return false;
+                root.EnumerateArray().All(item => identityScope is null || item.GetProperty("name").GetString() != KeycloakModuleIdentityScope.ScopeName ||
+                    item.GetProperty("id").GetGuid() == identityScope.ScopeId) &&
+                root.EnumerateArray().Select(item => item.GetProperty("name").GetString()).Order(StringComparer.Ordinal).SequenceEqual(ExpectedDefaults(scopes).Order(StringComparer.Ordinal),StringComparer.Ordinal))) return false;
             if (!await Check("/optional-client-scopes",root => root.ValueKind==JsonValueKind.Array && root.GetArrayLength()==0)) return false;
             return await Check("/protocol-mappers/models",root => {
-                if (root.ValueKind!=JsonValueKind.Array || root.GetArrayLength()!=3) return false;
+                if (root.ValueKind!=JsonValueKind.Array || root.GetArrayLength()!=(identityScope is null ? 3 : 2)) return false;
                 var mappers=root.EnumerateArray().ToDictionary(item => item.GetProperty("name").GetString() ?? "",StringComparer.Ordinal);
                 bool Mapper(string name,string type,string field,string value)
                 {
@@ -256,15 +248,46 @@ internal sealed class KeycloakClientProvision : IDisposable
                     return config.GetProperty(field).GetString()==value && config.GetProperty("access.token.claim").GetString()=="true" &&
                         config.GetProperty("id.token.claim").GetString()=="false";
                 }
-                return Mapper("crm-client-identity","oidc-hardcoded-claim-mapper","claim.value",clientId) &&
+                return (identityScope is not null || Mapper("crm-client-identity","oidc-hardcoded-claim-mapper","claim.value",clientId) &&
                     mappers["crm-client-identity"].GetProperty("config").GetProperty("claim.name").GetString()=="client_id" &&
-                    mappers["crm-client-identity"].GetProperty("config").GetProperty("introspection.token.claim").GetString()=="true" &&
+                    mappers["crm-client-identity"].GetProperty("config").GetProperty("introspection.token.claim").GetString()=="true") &&
                     Mapper("crm-receiver-audience","oidc-audience-mapper","included.custom.audience",audience) &&
                     Mapper("crm-gate-audience","oidc-audience-mapper","included.custom.audience",gateAudience);
             });
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         { return false; }
+    }
+
+    private bool ValidPreparationRealm(string realm,IReadOnlyCollection<string>? scopes) =>
+        identityScope is null ? loopbackFixture : realm == identityScope.Realm && scopes is not null &&
+            !scopes.Contains(KeycloakModuleIdentityScope.ScopeName,StringComparer.Ordinal);
+
+    private IReadOnlyCollection<string> ExpectedDefaults(IReadOnlyCollection<string> granted) =>
+        identityScope is null ? granted : [.. granted,KeycloakModuleIdentityScope.ScopeName];
+
+    private Task<bool> MatchesIdentityScopeAsync(string token,CancellationToken ct) =>
+        identityScope is null ? Task.FromResult(loopbackFixture) :
+            CheckJsonAsync(token,$"admin/realms/{identityScope.Realm}/client-scopes/{identityScope.ScopeId:D}",identityScope.Matches,ct);
+
+    private async Task<bool> CheckJsonAsync(string adminToken,string path,Func<JsonElement,bool> validate,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,path);
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",adminToken);
+        using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+        if (response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentLength>65536 ||
+            !string.Equals(response.Content.Headers.ContentType?.MediaType,"application/json",StringComparison.OrdinalIgnoreCase)) return false;
+        await using var stream=await response.Content.ReadAsStreamAsync(ct);
+        using var buffer=new MemoryStream(); var chunk=new byte[4096];
+        try
+        {
+            int count;
+            while ((count=await stream.ReadAsync(chunk,ct))!=0) { if (buffer.Length+count>65536) return false; buffer.Write(chunk,0,count); }
+            if (!buffer.TryGetBuffer(out var bytes)) return false;
+            using var document=JsonDocument.Parse(bytes.AsMemory(0,(int)buffer.Length),new JsonDocumentOptions { AllowDuplicateProperties=false,MaxDepth=20 });
+            return validate(document.RootElement);
+        }
+        finally { CryptographicOperations.ZeroMemory(chunk); if (buffer.TryGetBuffer(out var held)) CryptographicOperations.ZeroMemory(held.AsSpan()); }
     }
 
     private async Task<bool> RemoveExtraScopesAsync(string token,string realm,Guid operation,IReadOnlyCollection<string> expected,CancellationToken ct)

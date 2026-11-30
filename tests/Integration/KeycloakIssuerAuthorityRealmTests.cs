@@ -130,6 +130,15 @@ public sealed class KeycloakIssuerAuthorityRealmTests
         Assert.Equal(serviceScopeUuid, definition.GetProperty("id").GetGuid());
         Assert.Equal("openid-connect", definition.GetProperty("protocol").GetString());
         Assert.Equal("false", definition.GetProperty("attributes").GetProperty("include.in.token.scope").GetString());
+        var pin = new KeycloakModuleIdentityScope(realm, "fixture", serviceScopeUuid);
+        Assert.True(pin.Matches(definition));
+        Assert.Throws<ArgumentException>(() => new KeycloakModuleIdentityScope("fixture", "fixture", serviceScopeUuid));
+        Assert.Throws<ArgumentException>(() => new KeycloakModuleIdentityScope("master", "fixture", serviceScopeUuid));
+        Assert.False(new KeycloakModuleIdentityScope(realm, "fixture", Guid.NewGuid()).Matches(definition));
+        var drifted = System.Text.Json.Nodes.JsonNode.Parse(definition.GetRawText())!;
+        drifted["protocolMappers"]![0]!["config"]!["unexpected"] = "fixture";
+        using var changedDefinition = JsonDocument.Parse(drifted.ToJsonString());
+        Assert.False(pin.Matches(changedDefinition.RootElement));
         var builtins = definition.GetProperty("protocolMappers").EnumerateArray().ToArray();
         Assert.Equal(new[] { "clientAddress", "clientHost", "client_id" }, builtins
             .Select(m => m.GetProperty("config").GetProperty("claim.name").GetString()).Order(StringComparer.Ordinal));
@@ -173,5 +182,24 @@ public sealed class KeycloakIssuerAuthorityRealmTests
         Assert.Contains(expectedAudience, jwt.Audiences);
         Assert.True(jwt.TryGetClaim("client_id", out var nativeClient) && nativeClient.Value == probeId,
             "Access token did not contain the native client_id required by the existing receiver contract.");
+
+        using var pinned = KeycloakClientProvision.CreateLoopbackFixture(issuer.Endpoint, pin);
+        var nativeSecret = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            var installation = Guid.NewGuid();
+            var generation = Guid.NewGuid();
+            var operation = Guid.NewGuid();
+            var native = await pinned.CreateDisabledAsync(token, realm, installation, generation, operation,
+                expectedAudience, "module-gate", [], nativeSecret, correlation, default);
+            Assert.NotNull(native);
+            Assert.True(await pinned.ReconcileDisabledAsync(token, realm, installation, generation, operation,
+                expectedAudience, "module-gate", [], nativeSecret, correlation, default));
+            var wrongRealm = await Assert.ThrowsAsync<KeycloakClientProvisionException>(() =>
+                pinned.CreateDisabledAsync(token, "fixture", installation, generation, Guid.NewGuid(),
+                    expectedAudience, "module-gate", [], nativeSecret, correlation, default));
+            Assert.Equal("INSTALL_ISSUER_CONFIGURATION_INVALID", wrongRealm.Reason);
+        }
+        finally { CryptographicOperations.ZeroMemory(nativeSecret); }
     }
 }
