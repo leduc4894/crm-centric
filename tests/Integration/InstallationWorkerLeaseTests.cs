@@ -122,8 +122,10 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     {
         const string claimSql = "SELECT claim_token FROM platform.claim_bound_issuer_preparation($1)";
         const string readSql = "SELECT actor_subject FROM platform.resolve_issuer_authority_lease($1,$2,$3,$4,$5)";
-        var peer = RandomNumberGenerator.GetBytes(32);
-        var otherPeer = RandomNumberGenerator.GetBytes(32);
+        await using var tls = await IssuerAuthorityTlsFixture.StartAsync();
+        tls.PrimeCurrentCrl();
+        var peer = tls.Client.GetCertHash(HashAlgorithmName.SHA256);
+        var otherPeer = tls.Other.GetCertHash(HashAlgorithmName.SHA256);
         var peerRole = "issuer_peer_" + Guid.NewGuid().ToString("N");
         var authorityRole = "issuer_auth_" + Guid.NewGuid().ToString("N");
         async Task<NpgsqlConnection> Login(string role)
@@ -151,7 +153,32 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
         Assert.Null(await Exec(claimant,claimSql,tenant));
         await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,peer);
+        long uncommitted;
+        await using (var pending = await claimant.BeginTransactionAsync())
+        {
+            uncommitted = Assert.IsType<long>(await Exec(claimant,claimSql,tenant));
+            await using var change = await owner.BeginTransactionAsync();
+            await Exec(owner,"SET LOCAL lock_timeout='1500ms'");
+            Assert.Equal(true,await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND login_name=$2 RETURNING revoked_at IS NOT NULL",tenant,peerRole));
+            await change.CommitAsync();
+            await pending.CommitAsync();
+        }
+        Assert.Null(await Exec(authority,readSql,tenant,installation,work,uncommitted,peer));
+        await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+        await Exec(owner,"INSERT INTO platform.issuer_authority_enrollments(tenant_id,login_oid,login_name,cert_sha256) SELECT $1,oid,rolname,$3 FROM pg_roles WHERE rolname=$2",tenant,peerRole,peer);
         var token = Assert.IsType<long>(await Exec(claimant,claimSql,tenant));
+        var request = IssuerAuthorityRequest.Parse(JsonSerializer.SerializeToUtf8Bytes(new {
+            tenantId=tenant, installationId=installation, workId=work, leaseToken=token, operation="prepare", correlationId=Guid.NewGuid()
+        }));
+        Task<IssuerAuthorityLeaseEvidence> Lookup(X509Certificate2 client) => tls.ExchangeAsync(client,tls.ServerFingerprint,
+            (stream,ct) => IssuerAuthorityLeaseReader.ResolveAsync(authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],ct));
+        var evidence = await Lookup(tls.Client);
+        Assert.Equal("issuer",evidence.ActorIssuer);
+        Assert.Equal("subject",evidence.ActorSubject);
+        Assert.NotEqual(Guid.Empty,evidence.ClaimCorrelation);
+        var wrongIdentity = await Assert.ThrowsAsync<BootstrapProcessingException>(() => Lookup(tls.Other));
+        Assert.Equal("INSTALL_ISSUER_LEASE_INVALID",wrongIdentity.Reason);
+        Assert.Equal(request.Correlation,wrongIdentity.CorrelationId);
         Assert.Null(await Exec(claimant,claimSql,tenant));
         Assert.Null(await Exec(claimant,claimSql,other));
         Assert.Equal("subject",await Exec(authority,readSql,tenant,installation,work,token,peer));
@@ -178,7 +205,7 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         Assert.Equal(baselineTrust+1,await Exec(owner,"UPDATE platform.installation_trust_head SET revision=revision+1 WHERE singleton RETURNING revision"));
         Assert.Null(await Exec(authority,readSql,tenant,installation,work,fresh,peer));
         Assert.Equal(baselineTrust,await Exec(owner,"UPDATE platform.installation_trust_head SET revision=$1 WHERE singleton RETURNING revision",baselineTrust));
-        await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND login_name=$2",tenant,peerRole);
+        await Exec(owner,"UPDATE platform.issuer_authority_enrollments SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND login_name=$2 AND revoked_at IS NULL",tenant,peerRole);
         Assert.Null(await Exec(authority,readSql,tenant,installation,work,fresh,peer));
     }
 

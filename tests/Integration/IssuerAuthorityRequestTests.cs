@@ -50,6 +50,25 @@ public sealed class IssuerAuthorityRequestTests
         Assert.Equal(request.Correlation, error.CorrelationId);
     }
 
+    [Fact]
+    public async Task Mutual_tls_verifies_the_current_crl_peer_and_pinned_server()
+    {
+        await using var tls = await Integration.Fixtures.IssuerAuthorityTlsFixture.StartAsync();
+        Assert.Null(IntegrationReceiverCertificateVerifier.VerifyChain(tls.Client,[tls.Root],DateTimeOffset.UtcNow));
+        var unavailable = await Record.ExceptionAsync(() => tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,(_,_) => Task.FromResult(true)));
+        Assert.True(unavailable is System.Security.Authentication.AuthenticationException or IOException);
+        tls.PrimeCurrentCrl();
+        Assert.NotNull(IntegrationReceiverCertificateVerifier.VerifyChain(tls.Client,[tls.Root],DateTimeOffset.UtcNow));
+        Assert.Null(IntegrationReceiverCertificateVerifier.VerifyChain(tls.Revoked,[tls.Root],DateTimeOffset.UtcNow));
+        var revoked = await Record.ExceptionAsync(() => tls.ExchangeAsync(tls.Revoked,tls.ServerFingerprint,(_,_) => Task.FromResult(true)));
+        Assert.True(revoked is System.Security.Authentication.AuthenticationException or IOException);
+        var observed = await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,
+            (stream, _) => Task.FromResult(stream.RemoteCertificate!.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)));
+        Assert.Equal(tls.Client.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256), observed);
+        await Assert.ThrowsAnyAsync<System.Security.Authentication.AuthenticationException>(() =>
+            tls.ExchangeAsync(tls.Client,new byte[32],(_,_) => Task.FromResult(true)));
+    }
+
     private static Dictionary<string,object> Request() => new() {
         ["tenantId"]=Guid.NewGuid(), ["installationId"]=Guid.NewGuid(), ["workId"]=Guid.NewGuid(),
         ["leaseToken"]=1L, ["operation"]="prepare", ["correlationId"]=Guid.NewGuid()
