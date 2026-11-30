@@ -345,6 +345,13 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Readiness_rejects_missing_primary_issuer_binding_index()
+    {
+        await Execute("DROP INDEX platform.installation_issuer_primary");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
     public async Task Readiness_rejects_unsafe_or_missing_manifest_summary_function()
     {
         await Execute("GRANT EXECUTE ON FUNCTION platform.installation_disable_pending(uuid,uuid) TO PUBLIC");

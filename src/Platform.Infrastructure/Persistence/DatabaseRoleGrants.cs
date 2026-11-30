@@ -446,7 +446,12 @@ public static class DatabaseRoleGrants
               (to_regprocedure('platform.register_installation_issuer_binding(uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,uuid,uuid)') IS NOT NULL AND EXISTS (
                 SELECT FROM pg_class c WHERE c.oid=to_regclass('platform.installation_issuer_bindings') AND c.relrowsecurity AND c.relforcerowsecurity)
                AND EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid=to_regclass('platform.installation_issuer_bindings') AND t.tgname='prevent_installation_issuer_binding_mutation'
-                 AND NOT t.tgisinternal AND t.tgenabled='A' AND t.tgfoid=to_regprocedure('platform.prevent_installation_issuer_binding_mutation()')))
+                 AND NOT t.tgisinternal AND t.tgenabled='A' AND t.tgfoid=to_regprocedure('platform.prevent_installation_issuer_binding_mutation()'))
+               AND ((NOT @require_contact_schema AND NOT EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid=to_regclass('platform.installation_issuer_bindings') AND a.attname='primary_binding' AND NOT a.attisdropped)) OR
+                 EXISTS (SELECT FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attname='primary_binding' AND a.attnotnull AND NOT a.attisdropped
+                   WHERE i.indrelid=to_regclass('platform.installation_issuer_bindings') AND i.indexrelid=to_regclass('platform.installation_issuer_primary')
+                     AND i.indisunique AND i.indisvalid AND pg_get_expr(i.indpred,i.indrelid)='primary_binding'
+                     AND pg_get_indexdef(i.indexrelid) LIKE '%(tenant_id, installation_id, generation_id) WHERE primary_binding')))
             ) AND (
               (NOT @require_contact_schema AND to_regprocedure('platform.begin_installation_disable(uuid,uuid,text,text,bigint,uuid)') IS NULL) OR
               (to_regprocedure('platform.begin_installation_disable(uuid,uuid,text,text,bigint,uuid)') IS NOT NULL AND EXISTS (

@@ -3082,6 +3082,30 @@ print(r.stdout.strip())
                                 "https://issuer.example","fixture",KeycloakGateFixture.GateClientId,Guid.NewGuid(),provider,issuerClient,actualIssuer.AdminToken,default);
                             Assert.Equal(IssuerProvisionResult.Disabled,retry.Result);
                             Assert.Equal(scenario=="multi-origin-preparation" ? 2L : 1L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                            if (scenario=="multi-origin-preparation")
+                            {
+                                var receiver=Guid.NewGuid(); const string issuerUrl="https://issuer.example/realms/fixture";
+                                var client1=KeycloakClientProvision.ClientIdFor(installation,generation,origin);
+                                var client2=KeycloakClientProvision.ClientIdFor(installation,generation,secondOrigin);
+                                var snapshot=JsonSerializer.SerializeToUtf8Bytes(new {
+                                    receivers=new[] { new { id=receiver,certificateSha256=new string('a',64),status="active" } },
+                                    bindings=new[] {
+                                        new { issuer=issuerUrl,clientId=client1,audience=origin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { "demo.actions.invoke" },status="active" },
+                                        new { issuer=issuerUrl,clientId=client2,audience=secondOrigin,receiverId=receiver,tenantId=tenant,installationId=installation,generationId=generation,scopes=new[] { "demo.actions.invoke" },status="active" }
+                                    }
+                                });
+                                Assert.Equal(1L,await IntegrationReceiverTrustStore.ReplaceAsync(owner,snapshot,0,Guid.NewGuid(),default));
+                                var uuid1=(Guid)(await Exec(owner,"SELECT operation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND audience=$3",tenant,installation,origin))!;
+                                var uuid2=(Guid)(await Exec(owner,"SELECT operation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND audience=$3",tenant,installation,secondOrigin))!;
+                                Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,issuerUrl,client1,origin,"https://issuer.example","fixture",uuid1,Guid.NewGuid(),default));
+                                Assert.Equal(false,await Exec(owner,"SELECT platform.register_installation_issuer_binding($1,$2,$3,$4,1,$5,$6,$7,'https://issuer.example','fixture',$8,$9)",tenant,installation,generation,receiver,issuerUrl,client2,secondOrigin,Guid.NewGuid(),Guid.NewGuid()));
+                                Assert.Equal(false,await Exec(owner,"SELECT platform.register_installation_issuer_binding($1,$2,$3,$4,1,$5,$6,$7,'https://issuer.example','fixture',$8,$9)",tenant,installation,generation,receiver,issuerUrl,client2+"-wrong",secondOrigin,uuid2,Guid.NewGuid()));
+                                Assert.True(await InstallationIssuerBinding.RegisterAsync(owner,tenant,installation,generation,issuerUrl,client2,secondOrigin,"https://issuer.example","fixture",uuid2,Guid.NewGuid(),default));
+                                await using var migrationContext=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+                                    p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+                                await Assert.ThrowsAsync<PostgresException>(() => migrationContext.GetService<IMigrator>().MigrateAsync("20261128820000_InstallationIssuerPreparationQueue"));
+                                Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_bindings WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
+                            }
                             await Exec(owner,"UPDATE platform.installation_work SET state='pending',lease_until=NULL,next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
                             Assert.Null(await InstallationIssuerQueue.ClaimAsync(restricted,other,default));
                             await using var contender=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
@@ -3103,6 +3127,29 @@ print(r.stdout.strip())
                             Assert.False(await InstallationIssuerQueue.ReleaseAsync(restricted,tenant,queued,default));
                             Assert.Null(await InstallationIssuerQueue.ClaimAsync(restricted,tenant,default));
                             Assert.Equal("pending",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+                            if (scenario=="multi-origin-preparation")
+                            {
+                                var issuerOperations=new[] {
+                                    (Guid)(await Exec(owner,"SELECT operation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND audience=$3",tenant,installation,origin))!,
+                                    (Guid)(await Exec(owner,"SELECT operation_id FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND audience=$3",tenant,installation,secondOrigin))!
+                                };
+                                await Exec(owner,"UPDATE platform.installations SET phase='active',revision=6,active_generation_id=$3,last_health_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,installation,generation);
+                                Assert.Equal("pending",await Exec(owner,"SELECT platform.begin_installation_disable($1,$2,'issuer','subject',6,$3)",tenant,installation,Guid.NewGuid()));
+                                using var retirement=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateRetirementWorkerAsync(),allowInsecureLoopback:true);
+                                using var disableClient=KeycloakClientDisable.CreateLoopbackFixture(actualIssuer.Endpoint);
+                                var disabled=new List<Guid>();
+                                Task<bool> Disable(InstallationDisableIssuer target,CancellationToken ct) { disabled.Add(target.ClientUuid); return disableClient.DisableAsync(actualIssuer.AdminToken,target.Realm,target.ClientUuid,target.ClientId,target.CorrelationId,ct); }
+                                var finished=false;
+                                for (var attempt=0; attempt<4 && !finished; attempt++)
+                                {
+                                    try { finished=await InstallationDisableWorker.RunAsync(owner,tenant,installation,6,Disable,retirement,default); }
+                                    catch (VaultSecretException error) when (error.Reason=="VAULT_RETIRE_UNKNOWN") { }
+                                    if (!finished) { await Task.Delay(1200); await Exec(owner,"UPDATE platform.installation_disable_intents SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2 AND state='revoking'",tenant,installation); }
+                                }
+                                Assert.True(finished);
+                                Assert.All(issuerOperations,id => Assert.Contains(id,disabled));
+                                Assert.Equal(2L,await Exec(owner,"SELECT count(*) FROM platform.installation_issuer_provision_intents WHERE tenant_id=$1 AND installation_id=$2 AND retirement_state='retired'",tenant,installation));
+                            }
                             return;
                         }
                         byte[]? priorKey=null;
