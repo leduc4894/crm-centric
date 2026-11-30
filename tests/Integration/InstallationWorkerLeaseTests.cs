@@ -3061,6 +3061,54 @@ print(r.stdout.strip())
                                 await using var source=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=issuerRole,Password=issuerPassword,Pooling=false }.ConnectionString);
                                 var page=await InstallationIssuerScan.ReadPageAsync(restricted,issuerRole,db.ApplicationRole,null,100,default);
                                 Assert.Contains(tenant,page.Tenants);
+                                var entered=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                                var slowBuilder=WebApplication.CreateBuilder(); slowBuilder.Logging.ClearProviders();
+                                slowBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback,0));
+                                await using (var slow=slowBuilder.Build())
+                                {
+                                    slow.Run(async context =>
+                                    {
+                                        if (context.Request.Method != "POST" || context.Request.Path != "/admin/realms/fixture/clients")
+                                        {
+                                            context.Response.StatusCode = 404;
+                                            return;
+                                        }
+                                        using var buffer = new MemoryStream();
+                                        await context.Request.Body.CopyToAsync(buffer);
+                                        entered.TrySetResult(buffer.ToArray());
+                                        CryptographicOperations.ZeroMemory(buffer.GetBuffer());
+                                        try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
+                                        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
+                                    });
+                                    await slow.StartAsync();
+                                    using var slowIssuer=KeycloakClientProvision.CreateLoopbackFixture(new Uri(slow.Urls.Single()+"/"));
+                                    var running=InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
+                                        KeycloakGateFixture.GateClientId,provider,slowIssuer,actualIssuer.AdminToken,() => true,default,TimeSpan.FromMilliseconds(200));
+                                    var captured = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                                    await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
+                                    await Exec(owner, "UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
+                                    var lost=await Assert.ThrowsAsync<BootstrapProcessingException>(() => running);
+                                    Assert.Equal("INSTALL_LEASE_LOST",lost.Reason);
+                                    // Deliver the exact POST only after PostgreSQL invalidates the lease
+                                    // and actor membership, and the originating worker has observed cancellation.
+                                    try
+                                    {
+                                        using var delayed = new HttpClient { BaseAddress = actualIssuer.Endpoint };
+                                        delayed.DefaultRequestHeaders.Authorization = new("Bearer", actualIssuer.AdminToken);
+                                        using var delayedBody = new ByteArrayContent(captured);
+                                        delayedBody.Headers.ContentType = new("application/json");
+                                        using var created = await delayed.PostAsync("admin/realms/fixture/clients", delayedBody);
+                                        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+                                        using var payload = JsonDocument.Parse(captured);
+                                        var clientId = payload.RootElement.GetProperty("clientId").GetString()!;
+                                        var secret = payload.RootElement.GetProperty("secret").GetString()!;
+                                        Assert.Equal(HttpStatusCode.Unauthorized, await actualIssuer.TryClientTokenAsync(clientId, secret, default));
+                                    }
+                                    finally { CryptographicOperations.ZeroMemory(captured); }
+                                    Assert.Equal(true,await Exec(owner,"SELECT issuer_prepared_revision IS NULL FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
+                                }
+                                // Reauthorize the fixture actor for the existing fresh-lease recovery case.
+                                await Exec(owner, "UPDATE platform.memberships SET status='active' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant);
                                 var freshnessChecks=0;
                                 var stale=await Assert.ThrowsAsync<BootstrapProcessingException>(() => InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
                                     KeycloakGateFixture.GateClientId,provider,issuerClient,actualIssuer.AdminToken,() => ++freshnessChecks==1,default));
@@ -3068,22 +3116,6 @@ print(r.stdout.strip())
                                 Assert.Equal(true,await Exec(owner,"SELECT issuer_prepared_revision IS NULL FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
                                 Assert.Equal("pending",await Exec(owner,"SELECT state FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
                                 await Exec(owner,"UPDATE platform.installation_work SET next_attempt_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",tenant,work);
-                                var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                                var slowBuilder=WebApplication.CreateBuilder(); slowBuilder.Logging.ClearProviders();
-                                slowBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback,0));
-                                await using (var slow=slowBuilder.Build())
-                                {
-                                    slow.Run(async context => { entered.TrySetResult(); try { await Task.Delay(Timeout.InfiniteTimeSpan,context.RequestAborted); } catch (OperationCanceledException) { } });
-                                    await slow.StartAsync();
-                                    using var slowIssuer=KeycloakClientProvision.CreateLoopbackFixture(new Uri(slow.Urls.Single()+"/"));
-                                    var running=InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
-                                        KeycloakGateFixture.GateClientId,provider,slowIssuer,actualIssuer.AdminToken,() => true,default,TimeSpan.FromMilliseconds(200));
-                                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                                    await Exec(owner,"UPDATE platform.installation_work SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",tenant,work);
-                                    var lost=await Assert.ThrowsAsync<BootstrapProcessingException>(() => running);
-                                    Assert.Equal("INSTALL_LEASE_LOST",lost.Reason);
-                                    Assert.Equal(true,await Exec(owner,"SELECT issuer_prepared_revision IS NULL FROM platform.installation_work WHERE tenant_id=$1 AND id=$2",tenant,work));
-                                }
                                 var processed=await InstallationIssuerWorker.ProcessTenantAsync(source,issuerRole,db.ApplicationRole,tenant,"https://issuer.example","fixture",
                                     KeycloakGateFixture.GateClientId,provider,issuerClient,actualIssuer.AdminToken,() => true,default);
                                 Assert.True(processed);
