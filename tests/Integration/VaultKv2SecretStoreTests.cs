@@ -11,6 +11,37 @@ namespace Integration;
 public sealed class VaultKv2SecretStoreTests
 {
     [Fact]
+    public async Task Credential_export_is_private_create_only_and_binding_checked()
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        await using var vault=new VaultFixture(); await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        var directory=Path.Combine(Path.GetTempPath(),"crm-credential-export-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+        var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"challenge",new string('a',64));
+        var key=RandomNumberGenerator.GetBytes(32); var path=Path.Combine(directory,"challenge.key");
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,key,default));
+            await Assert.ThrowsAsync<VaultSecretException>(() => InstallationCredentialExport.WriteAsync(store,binding with { Fingerprint=new string('b',64) },path,default));
+            Assert.False(File.Exists(path));
+            await InstallationCredentialExport.WriteAsync(store,binding,path,default);
+            Assert.Equal(UnixFileMode.UserRead|UnixFileMode.UserWrite,File.GetUnixFileMode(path));
+            var bytes=await File.ReadAllBytesAsync(path);
+            try { Assert.True(CryptographicOperations.FixedTimeEquals(key,bytes)); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+            await Assert.ThrowsAsync<IOException>(() => InstallationCredentialExport.WriteAsync(store,binding,path,default));
+            var link=Path.Combine(directory,"link");
+            File.CreateSymbolicLink(link,path);
+            await Assert.ThrowsAsync<IOException>(() => InstallationCredentialExport.WriteAsync(store,binding,link,default));
+            File.SetUnixFileMode(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute|UnixFileMode.GroupRead);
+            await Assert.ThrowsAsync<ArgumentException>(() => InstallationCredentialExport.WriteAsync(store,binding,Path.Combine(directory,"unsafe.key"),default));
+            Assert.False(File.Exists(Path.Combine(directory,"unsafe.key")));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); Directory.Delete(directory,true); }
+    }
+
+    [Fact]
     public async Task Recovery_controller_blocks_only_expected_epoch_and_version_once()
     {
         await using var vault=new VaultFixture(); await vault.StartAsync(); var epoch=Guid.NewGuid();

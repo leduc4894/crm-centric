@@ -3044,13 +3044,47 @@ print(r.stdout.strip())
                             using var recovered=await provider.ReadExactAsync(binding,1,default); Assert.Equal(32,recovered.Bytes.Length);
                             if (priorKey is not null) { Assert.True(CryptographicOperations.FixedTimeEquals(priorKey,recovered.Bytes.Span)); CryptographicOperations.ZeroMemory(priorKey); }
                             Assert.Equal(CredentialProvisionResult.Stored,(await InstallationCredentialProvisioner.ProvisionAsync(owner,tenant,installation,work,activationToken,"issuer","subject",Guid.NewGuid(),provider,default)).Result);
-                            // Local fixture models an operator who delivered the key; this is not external delivery evidence.
+                            if (scenario=="provision" && OperatingSystem.IsLinux())
+                            {
+                                var dir=Path.Combine(Path.GetTempPath(),"crm-export-guard-"+Guid.NewGuid().ToString("N"));
+                                Directory.CreateDirectory(dir,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+                                var path=Path.Combine(dir,"challenge.key");
+                                try
+                                {
+                                    Assert.False(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,other,installation,work,activationToken,"issuer","subject",provider,path,default));
+                                    Assert.False(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken+1,"issuer","subject",provider,path,default));
+                                    Assert.False(File.Exists(path));
+                                    Assert.True(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken,"issuer","subject",provider,path,default));
+                                    var exported=await File.ReadAllBytesAsync(path);
+                                    try { Assert.True(CryptographicOperations.FixedTimeEquals(recovered.Bytes.Span,exported)); }
+                                    finally { CryptographicOperations.ZeroMemory(exported); }
+                                    await Exec(owner,"UPDATE platform.memberships SET status='inactive' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                    var revokedPath=Path.Combine(dir,"revoked.key");
+                                    Assert.False(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken,"issuer","subject",provider,revokedPath,default));
+                                    Assert.False(File.Exists(revokedPath));
+                                }
+                                finally { Directory.Delete(dir,true); }
+                            }
+                            if (scenario=="activation-preflight")
+                            {
+                                var dir=Path.Combine(Path.GetTempPath(),"crm-delivery-fixture-"+Guid.NewGuid().ToString("N"));
+                                Directory.CreateDirectory(dir,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+                                var path=Path.Combine(dir,"challenge.key");
+                                try
+                                {
+                                    Assert.True(await InstallationCredentialExport.ExportForCurrentInstallationAsync(owner,tenant,installation,work,activationToken,"issuer","subject",provider,path,default));
+                                    challengeKey=await File.ReadAllBytesAsync(path);
+                                }
+                                finally { Directory.Delete(dir,true); }
+                            }
+                            // Fixture operator transfers the exported file to its local receiver;
+                            // this is not proof of delivery to an independent deployment.
                             if (scenario=="retire" || scenario.StartsWith("activation-preflight",StringComparison.Ordinal) || scenario.StartsWith("activation-permit",StringComparison.Ordinal) || scenario.StartsWith("activation-connector",StringComparison.Ordinal) || scenario.StartsWith("activation-http",StringComparison.Ordinal))
                                 Assert.True(await InstallationCredentialDelivery.ConfirmAsync(owner,tenant,installation,work,activationToken,"issuer","subject",operation,generation,1,Guid.NewGuid(),default));
                             if (scenario.StartsWith("activation-preflight",StringComparison.Ordinal))
                             {
                                 await Exec(admin,"SET log_parameter_max_length=0; SET log_parameter_max_length_on_error=0");
-                                challengeKey=recovered.Bytes.ToArray();
+                                challengeKey ??=recovered.Bytes.ToArray();
                                 try
                                 {
                                     var activationOptions=new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Pooling=false,Options="-c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0" };
