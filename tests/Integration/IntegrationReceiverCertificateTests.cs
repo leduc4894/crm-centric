@@ -50,14 +50,14 @@ public sealed class IntegrationReceiverCertificateTests
         missing.DefaultRequestHeaders.Add("X-Forwarded-Client-Cert","forged");
         await Assert.ThrowsAnyAsync<HttpRequestException>(() => missing.GetAsync(target));
     }
-    private static X509Certificate2 Authority(RSA key)
+    internal static X509Certificate2 Authority(RSA key)
     {
         var request=new CertificateRequest("CN=fixture-root",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign|X509KeyUsageFlags.CrlSign,true));
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1),DateTimeOffset.UtcNow.AddDays(2));
     }
-    private static X509Certificate2 Client(X509Certificate2 root,RSA key,bool clientAuth)
+    internal static X509Certificate2 Client(X509Certificate2 root,RSA key,bool clientAuth)
     {
         var request=new CertificateRequest("CN=receiver",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));

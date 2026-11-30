@@ -1,0 +1,107 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Tokens;
+using Platform.Api.Identity;
+using Platform.Infrastructure.Integration;
+using Xunit;
+
+namespace Integration.Fixtures;
+
+internal static class MembershipAuthorityListenerFixture
+{
+    internal static async Task CheckAsync(string issuer, Func<Task<ICollection<SecurityKey>>> keys, Func<string,Task<bool>> active,
+        Func<Task> logout, string user, string peer, string wrongAudience, string subject, CancellationToken ct)
+    {
+        string? reason=null;
+        var initial=await MembershipAuthorityToken.VerifyAsync(user,issuer,await keys(),failure=>reason=failure);
+        Assert.True(initial is not null,"expected verified live issuer JWT ("+reason+")");
+        Assert.True(await active(user),"expected active issuer introspection for target client");
+        using var rootKey = RSA.Create(2048);
+        using var clientKey = RSA.Create(2048);
+        using var otherKey = RSA.Create(2048);
+        using var serverKey = RSA.Create(2048);
+        using var root = IntegrationReceiverCertificateTests.Authority(rootKey);
+        using var clientCertificate = IntegrationReceiverCertificateTests.Client(root,clientKey,true);
+        using var otherCertificate = IntegrationReceiverCertificateTests.Client(root,otherKey,true);
+        using var serverCertificate = IntegrationReceiverCertificateTests.Client(root,serverKey,false);
+        var thumbprint = clientCertificate.GetCertHash(HashAlgorithmName.SHA256);
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server=>server.Listen(IPAddress.Loopback,0,endpoint=>endpoint.UseHttps(https=>{
+            https.ServerCertificate=serverCertificate;
+            https.ClientCertificateMode=ClientCertificateMode.RequireCertificate;
+            https.ClientCertificateValidation=(leaf,_,_)=>
+                IntegrationReceiverCertificateVerifier.VerifyFixtureChain(leaf,[root],DateTimeOffset.UtcNow) is not null;
+        })));
+        await using var app = builder.Build();
+        MembershipAuthorityChallenge? pending=null;
+        app.Run(async context=>{
+            var leaf=await context.Connection.GetClientCertificateAsync(ct);
+            var auth=context.Request.Headers.Authorization;
+            context.Response.StatusCode=403;
+            context.Response.Headers["X-Correlation-Id"]=Guid.NewGuid().ToString("N");
+            context.Response.Headers["X-Reason"]="MEMBERSHIP_AUTHORITY_DENIED";
+            if (context.Request.Method!="POST" || context.Request.ContentLength is null or <1 or >1024) return;
+            if (leaf is null || !CryptographicOperations.FixedTimeEquals(leaf.GetCertHash(HashAlgorithmName.SHA256),thumbprint) ||
+                DateTimeOffset.UtcNow >= leaf.NotAfter.ToUniversalTime() || auth.Count!=1 ||
+                !AuthenticationHeaderValue.TryParse(auth[0],out var header) || header.Scheme!="Bearer" || header.Parameter is not { } value) return;
+            var identity=await MembershipAuthorityToken.VerifyAsync(value,issuer,await keys());
+            if (identity is null || !await active(value) || identity.ExpiresAt<=DateTimeOffset.UtcNow) return;
+            Assert.Equal(subject,identity.Subject);
+            using var body = new MemoryStream();
+            await context.Request.Body.CopyToAsync(body,ct);
+            var operation=SHA256.HashData(body.ToArray());
+            if (context.Request.Path=="/challenge")
+            {
+                var next=new MembershipAuthorityChallenge(identity,thumbprint,operation,leaf.NotAfter.ToUniversalTime());
+                Volatile.Write(ref pending,next);
+                context.Response.Headers["X-Challenge"]=next.Challenge;
+            }
+            else if (context.Request.Path!="/authenticate" || Volatile.Read(ref pending) is not { } issued ||
+                !issued.Consume(context.Request.Headers["X-Challenge"].ToString(),identity,thumbprint,operation)) return;
+            context.Response.Headers.Remove("X-Reason");
+            context.Response.StatusCode=204;
+        });
+        await app.StartAsync(ct);
+        HttpClient Client(X509Certificate2? leaf)
+        {
+            var handler=new HttpClientHandler {ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert is not null &&
+                cert.GetCertHashString(HashAlgorithmName.SHA256)==serverCertificate.GetCertHashString(HashAlgorithmName.SHA256)};
+            if (leaf is not null) handler.ClientCertificates.Add(leaf);
+            return new(handler){BaseAddress=new Uri(app.Urls.Single())};
+        }
+        string? challenge=null;
+        async Task<HttpStatusCode> Send(HttpClient client,string token,string path="/authenticate",string body="tenant-a/revoke/v1")
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,path){Content=new StringContent(body)};
+            if (challenge is not null) request.Headers.Add("X-Challenge",challenge);
+            request.Headers.Authorization=new("Bearer",token);
+            using var result=await client.SendAsync(request,ct);
+            if (result.Headers.TryGetValues("X-Challenge",out var values)) challenge=values.Single();
+            return result.StatusCode;
+        }
+        using var trusted=Client(clientCertificate);
+        using var different=Client(otherCertificate);
+        using var missing=Client(null);
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user,body:"tenant-b/revoke/v1"));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,peer));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,wrongAudience));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(different,user));
+        await Assert.ThrowsAnyAsync<HttpRequestException>(()=>Send(missing,user));
+        var competing=await Task.WhenAll(Send(trusted,user),Send(trusted,user));
+        Assert.Equal(new[]{HttpStatusCode.NoContent,HttpStatusCode.Forbidden},competing.Order().ToArray());
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
+        await logout();
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
+    }
+}

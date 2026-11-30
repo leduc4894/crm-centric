@@ -125,12 +125,13 @@ public sealed class InstallationBrowserIssuerTests
         realm["users"]=JsonSerializer.SerializeToNode(new[]{new {username="fixture",firstName="Test",lastName="User",
             email="test@example.invalid",emailVerified=true,enabled=true,credentials=new[]{new {type="password",value=password,temporary=false}}}});
         var secret = Guid.NewGuid().ToString("N");
+        var authoritySecret=Guid.NewGuid().ToString("N");
         var profiles = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(ContainerImages.Root,
             "infra/recovery/membership-authority-clients.json"),ct))!.AsArray();
         foreach (var profile in profiles)
         {
             var client = profile!.DeepClone();
-            client["secret"]=client["clientId"]!.GetValue<string>()=="crm-api" ? secret : Guid.NewGuid().ToString("N");
+            client["secret"]=client["clientId"]!.GetValue<string>()=="crm-api" ? secret : authoritySecret;
             realm["clients"]!.AsArray().Add(client);
         }
         const string peer = "fixture-peer";
@@ -219,6 +220,24 @@ public sealed class InstallationBrowserIssuerTests
             Assert.False(exchanged.TryGetClaim("cnf",out _));
             Assert.Equal("crm-api",exchanged.GetClaim("azp").Value);
             Assert.Equal("Bearer",exchanged.GetClaim("typ").Value);
+            var signed=envelope.RootElement.GetProperty("access_token").GetString()!;
+            async Task<bool> Active(string candidate)
+            {
+                using var response=await issuer.PostAsync(oidc+"token/introspect",new FormUrlEncodedContent(new Dictionary<string,string>{
+                    ["client_id"]=authority,["client_secret"]=authoritySecret,["token"]=candidate}),ct);
+                if (!response.IsSuccessStatusCode) return false;
+                using var status=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                return status.RootElement.GetProperty("active").GetBoolean();
+            }
+            async Task Logout()
+            {
+                using var result=await admin.PostAsync($"admin/realms/{Realm}/users/{source.Subject}/logout",null,ct);
+                Assert.True(result.IsSuccessStatusCode);
+            }
+            await MembershipAuthorityListenerFixture.CheckAsync(Issuer,
+                async ()=>new JsonWebKeySet(await issuer.GetStringAsync(oidc+"certs",ct)).Keys
+                    .Where(k=>k.Use=="sig" && k.Kty=="RSA" && k.Alg=="RS256").Cast<SecurityKey>().ToArray(),
+                Active,Logout,signed,machineToken,original,source.Subject,ct);
         });
     }
 
