@@ -42,6 +42,7 @@ internal static class MembershipAuthorityListenerFixture
         })));
         await using var app = builder.Build();
         MembershipAuthorityChallenge? pending=null;
+        TaskCompletionSource? awaitingBody=null;
         app.Run(async context=>{
             var leaf=await context.Connection.GetClientCertificateAsync(ct);
             var auth=context.Request.Headers.Authorization;
@@ -53,11 +54,14 @@ internal static class MembershipAuthorityListenerFixture
                 DateTimeOffset.UtcNow >= leaf.NotAfter.ToUniversalTime() || auth.Count!=1 ||
                 !AuthenticationHeaderValue.TryParse(auth[0],out var header) || header.Scheme!="Bearer" || header.Parameter is not { } value) return;
             var identity=await MembershipAuthorityToken.VerifyAsync(value,issuer,await keys());
-            if (identity is null || !await active(value) || identity.ExpiresAt<=DateTimeOffset.UtcNow) return;
+            if (identity is null) return;
             Assert.Equal(subject,identity.Subject);
             using var body = new MemoryStream();
+            Volatile.Read(ref awaitingBody)?.TrySetResult();
             await context.Request.Body.CopyToAsync(body,ct);
             var operation=SHA256.HashData(body.ToArray());
+            if (!await active(value) || identity.ExpiresAt<=DateTimeOffset.UtcNow ||
+                leaf.NotAfter.ToUniversalTime()<=DateTimeOffset.UtcNow) return;
             if (context.Request.Path=="/challenge")
             {
                 var next=new MembershipAuthorityChallenge(identity,thumbprint,operation,leaf.NotAfter.ToUniversalTime());
@@ -101,7 +105,38 @@ internal static class MembershipAuthorityListenerFixture
         Assert.Equal(new[]{HttpStatusCode.NoContent,HttpStatusCode.Forbidden},competing.Order().ToArray());
         Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
-        await logout();
-        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
+        var payload="tenant-a/revoke/v1"u8.ToArray();
+        var finishBody=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref awaitingBody,reading);
+        using var slow=new HttpRequestMessage(HttpMethod.Post,"/authenticate"){Content=new PausedContent(payload,finishBody.Task,ct)};
+        slow.Headers.Authorization=new("Bearer",user);
+        slow.Headers.Add("X-Challenge",challenge);
+        var response=trusted.SendAsync(slow,ct);
+        try
+        {
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(5),ct);
+            Assert.True(await active(user));
+            await logout();
+            Assert.False(await active(user));
+            Assert.Equal(initial,await MembershipAuthorityToken.VerifyAsync(user,issuer,await keys()));
+        }
+        finally { finishBody.TrySetResult(); }
+        using var denied=await response;
+        Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+        // A direct test-only consumption proves this exact lease was neither expired nor spent.
+        Assert.True(pending!.Consume(challenge!,initial!,thumbprint,SHA256.HashData(payload)));
+    }
+
+    private sealed class PausedContent(byte[] payload,Task release,CancellationToken cancellation) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length) { length=payload.Length; return true; }
+        protected override async Task SerializeToStreamAsync(Stream stream,TransportContext? context)
+        {
+            await stream.WriteAsync(payload.AsMemory(0,1),cancellation);
+            await stream.FlushAsync(cancellation);
+            await release.WaitAsync(cancellation);
+            await stream.WriteAsync(payload.AsMemory(1),cancellation);
+        }
     }
 }
