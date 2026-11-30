@@ -53,8 +53,11 @@ internal sealed record IssuerAuthorityLeaseEvidence(string ActorIssuer,string Ac
 internal static class IssuerAuthorityLeaseReader
 {
     internal static IntegrationReceiverCertificateEvidence VerifyPeer(IssuerAuthorityRequest request,SslStream server,IReadOnlyCollection<X509Certificate2> trustedRoots)
+        => VerifyPeer(request.Correlation,server,trustedRoots);
+
+    internal static IntegrationReceiverCertificateEvidence VerifyPeer(Guid correlation,SslStream server,IReadOnlyCollection<X509Certificate2> trustedRoots)
     {
-        BootstrapProcessingException Denied(string reason) => new(reason,request.Correlation,new InvalidOperationException());
+        BootstrapProcessingException Denied(string reason) => new(reason,correlation,new InvalidOperationException());
         if (!server.IsAuthenticated || !server.IsServer || !server.IsMutuallyAuthenticated ||
             server.SslProtocol is not (SslProtocols.Tls12 or SslProtocols.Tls13) || server.RemoteCertificate is not X509Certificate2 peer)
             throw Denied("INSTALL_ISSUER_PEER_INVALID");

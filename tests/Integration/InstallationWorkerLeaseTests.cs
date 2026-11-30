@@ -4037,6 +4037,7 @@ print(r.stdout.strip())
                                             var delivered=Path.Combine(sshDirectory,"challenge.key");
                                             Assert.True(File.Exists(delivered));
                                             Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.installation_credential_deliveries WHERE tenant_id=$1 AND operation_id=$2",tenant,operation));
+                                            Assert.Equal(true,await Exec(owner,"SELECT to_regprocedure('platform.issue_delegated_installation_challenge(uuid,bytea,bytea,uuid,bytea)') IS NOT NULL"));
                                             // The module owns the signed HTTPS origin after manifest download.
                                             // No fixture handler can answer the production preflight requests.
                                             await server.StopAsync();
@@ -4054,6 +4055,55 @@ print(r.stdout.strip())
                                                 Assert.Equal(true,await Exec(operatorSession,"SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname=current_user"));
                                                 await using var connector=new InstallationActivationCapabilityClient(connection.ConnectionString,Dns.GetHostAddressesAsync);
                                                 using var http=new InstallationActivationHttpClient(certificate);
+                                                var challengeRole="challenge_"+Guid.NewGuid().ToString("N");
+                                                await using var executor=await CreateAuthorityLoginAsync(challengeRole);
+                                                await DatabaseRoleGrants.ApplyChallengeAuthorityAsync(owner,challengeRole,db.ApplicationRole,default);
+                                                await Exec(admin,$"ALTER ROLE {PostgresFixture.Quote(challengeRole)} SET log_parameter_max_length=0; ALTER ROLE {PostgresFixture.Quote(challengeRole)} SET log_parameter_max_length_on_error=0");
+                                                await executor.CloseAsync(); await executor.OpenAsync();
+                                                await using var peerTls=await IssuerAuthorityTlsFixture.StartAsync();
+                                                peerTls.PrimeCurrentCrl();
+                                                var peer=peerTls.Client.GetCertHash(HashAlgorithmName.SHA256);
+                                                Assert.Null(await ActivationChallengeDelegation.EnrollAsync(operatorSession,other,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default));
+                                                Assert.Null(await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken+1,generation,challengeRole,db.ApplicationRole,peer,default));
+                                                using var authorization=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
+                                                    generation,challengeRole,db.ApplicationRole,peer,default);
+                                                Assert.NotNull(authorization);
+                                                Assert.Equal(false,await Exec(executor,"SELECT has_function_privilege(current_user,'platform.issue_installation_challenge(uuid,uuid,uuid,bigint,text,text,bigint,bigint,uuid,uuid,bytea)','EXECUTE')"));
+                                                Assert.Equal(false,await Exec(executor,"SELECT has_table_privilege(current_user,'platform.activation_challenge_delegations','SELECT')"));
+                                                Task<IssuedInstallationChallenge> Request(X509Certificate2 cert,NpgsqlConnection dbSession) =>
+                                                    peerTls.ExchangeAsync(cert,peerTls.ServerFingerprint,(tls,ct)=>authorization.IssueAsync(dbSession,tls,[peerTls.Root],ct));
+                                                var wrongPeer=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Request(peerTls.Other,executor));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",wrongPeer.Reason);
+                                                Assert.NotEqual(Guid.Empty,wrongPeer.CorrelationId);
+                                                const string countChallenges="SELECT count(*) FROM platform.installation_challenges WHERE tenant_id=$1 AND installation_id=$2";
+                                                await Exec(owner,"UPDATE platform.memberships SET status='inactive',version=version+1 WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                                var revoked=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Request(peerTls.Client,executor));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",revoked.Reason);
+                                                Assert.Equal(0L,await Exec(owner,countChallenges,tenant,installation));
+                                                await Exec(owner,"UPDATE platform.memberships SET status='active',version=version+1 WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",(await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Request(peerTls.Client,executor))).Reason);
+                                                // Mint fresh consent after the fixture operator restores the actor.
+                                                using var fresh=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default);
+                                                Assert.NotNull(fresh);
+                                                await using var competitor=await executor.CloneWithAsync(executor.ConnectionString);
+                                                await competitor.OpenAsync();
+                                                async Task<IssuedInstallationChallenge?> Race(NpgsqlConnection session)
+                                                {
+                                                    try { return await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>fresh.IssueAsync(session,tls,[peerTls.Root],ct)); }
+                                                    catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_CHALLENGE_DELEGATION_DENIED") { return null; }
+                                                }
+                                                var outcomes=await Task.WhenAll(Race(executor),Race(competitor));
+                                                var delegated=Assert.Single(outcomes.Where(o=>o is not null))!;
+                                                Assert.Equal(1L,await Exec(owner,countChallenges,tenant,installation));
+                                                Assert.Null(await Race(executor));
+                                                using (var capability=await connector.IssueAsync(tenant,installation,work,activationToken,"issuer","subject","challenge",Guid.NewGuid(),default))
+                                                using (var answer=await http.ChallengeAsync(connector,capability,delegated,default))
+                                                await using (var tx=await operatorSession.BeginTransactionAsync())
+                                                {
+                                                    Assert.True(await InstallationChallengeConsumer.VerifyAndConsumeAsync(operatorSession,tx,tenant,installation,work,activationToken,
+                                                        "issuer","subject",generation,delegated,answer.Bytes,recovered.Bytes,default));
+                                                    await tx.CommitAsync();
+                                                }
                                                 using var evidence=await InstallationActivationPreflight.RunAsync(operatorSession,tenant,installation,work,activationToken,
                                                     "issuer","subject",provider,connector,http,default);
                                                 var preflightContext=new InstallationActivationContext(tenant,installation,work,activationToken,"issuer","subject",generation);
