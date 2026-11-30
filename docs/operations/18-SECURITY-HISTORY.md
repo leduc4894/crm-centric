@@ -39,3 +39,20 @@ The test uses two PostgreSQL server processes and independent data volumes under
 For wider coverage, one option is a physically separate synchronous PostgreSQL witness/standby with independently administered storage, authenticated identity and an externally verified durable replay endpoint. Enforce the commit policy for every writer, including maintenance and direct SQL; demonstrate cancellation/unknown acknowledgement, timeline continuity, restore through the exact independently known endpoint and both tenants' security state. This still needs a separate protocol for Vault, Keycloak and receivers.
 
 An alternative is an independently controlled append-only claim/confirmation service shared by all security writers. A service could implement this state machine over an object store only after proving conditional updates, immutable retention, isolation of delete/overwrite permissions, ordering and independent restore. The current R2 backup credentials, archive and monitoring bucket do not enforce publication at CRM commit or HTTP acknowledgement. The stage currently has neither an independently operated witness database nor a mandatory all-writer service. Fail closed during witness outage or ambiguity. The existing [receiver trust recovery barrier](13-RECEIVER-TRUST.md) and [WAL runbook](16-STAGE-WAL.md) continue to apply.
+
+## Freeze an existing tenant for a membership baseline
+
+The optional [membership cutover SQL](../../infra/recovery/membership-cutover-freeze.sql) lets a trusted migration operator fence writes before taking a baseline. Installation creates a private schema and two functions. Activation requires a separate, explicit call per existing tenant. Both steps are offline preparation for a future witnessed writer. The demo has not activated this fence.
+
+Install the script once as the table owner with psql error-stop enabled. For activation, set the psql variable `tenant` to the reviewed UUID. In a dedicated connection run:
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+SELECT membership_cutover.freeze(:'tenant'::uuid);
+COMMIT;
+```
+
+Activation briefly locks both tables across tenants while installing the triggers. On lock timeout, abort the transaction and retry during a quieter window. A repeated activation raises a duplicate-trigger error; inspect both table triggers before proceeding. After commit, writes involving that tenant in `platform.memberships` or `platform.invites` roll back, including writes through the old SECURITY DEFINER functions. Other tenants can resume writes. The app retains its existing read and execute privileges. An operation that makes no row change may still succeed. The operator role controls DDL and TRUNCATE and must stay isolated from all runtime roles.
+
+Keep the tenant frozen until the complete tenant baseline has an independently confirmed identity and digest and all successor writers can validate it. A restore from before activation can lack both triggers. Recovery must independently verify the freeze or the successor writer boundary before admitting traffic. During an abandoned cutover, a trusted operator may return to legacy behavior by dropping only the two triggers named `membership_cutover_<tenant UUID without hyphens>` from `platform.memberships` and `platform.invites` in one transaction. This explicitly abandons baseline continuity; take a fresh baseline for the next attempt.

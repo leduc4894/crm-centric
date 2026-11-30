@@ -46,6 +46,34 @@ public sealed class MembershipEndpointsTests(ITestOutputHelper output) : IAsyncL
         Assert.Equal(code,response.StatusCode); Assert.Equal("application/problem+json",response.Content.Headers.ContentType!.MediaType);
         using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync()); Assert.Equal(reason,json.RootElement.GetProperty("reasonToken").GetString()); Assert.Equal(response.Headers.GetValues("X-Correlation-Id").Single(),json.RootElement.GetProperty("correlationId").GetString());
     }
+    [Fact]
+    public async Task Membership_cutover_freeze_blocks_legacy_http_writes_for_selected_tenant()
+    {
+        await Execute(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/recovery/membership-cutover-freeze.sql")));
+        await Execute($"SELECT membership_cutover.freeze('{tenant}')");
+        using var denied = await Send(HttpMethod.Patch, $"/api/v1/memberships/{agent}", body:"{\"status\":\"active\"}", match:"\"v1\"");
+        await Problem(denied, HttpStatusCode.ServiceUnavailable, "IDENTITY_STORE_UNAVAILABLE");
+        Assert.Equal(1L, await Scalar($"SELECT version FROM platform.memberships WHERE id='{agent}'"));
+        Assert.Equal(0L, await Scalar("SELECT count(*) FROM audit.entries"));
+        var frozenInvite = await Assert.ThrowsAsync<PostgresException>(() => Execute($"""
+            INSERT INTO platform.invites(tenant_id,id,token_hash,email,normalized_email,role,created_at,expires_at)
+            VALUES ('{tenant}',gen_random_uuid(),decode(repeat('01',32),'hex'),'a@example.test','a@example.test','agent',now(),now()+interval '24 hours')
+            """));
+        Assert.Equal("MEMBERSHIP_CUTOVER_FROZEN", frozenInvite.MessageText);
+        var frozenDelete = await Assert.ThrowsAsync<PostgresException>(() => Execute($"DELETE FROM platform.memberships WHERE tenant_id='{tenant}'"));
+        Assert.Equal("MEMBERSHIP_CUTOVER_FROZEN", frozenDelete.MessageText);
+        Assert.Equal(0L, await Scalar($"""
+            SELECT count(*) FROM pg_roles WHERE rolname='{db.ApplicationRole}' AND
+              (has_schema_privilege(oid,'membership_cutover','USAGE') OR
+               has_function_privilege(oid,'membership_cutover.freeze(uuid)','EXECUTE') OR
+               has_table_privilege(oid,'platform.memberships','TRUNCATE') OR
+               has_table_privilege(oid,'platform.invites','TRUNCATE'))
+            """));
+        var newMember = Guid.NewGuid();
+        await Execute($"INSERT INTO platform.memberships VALUES ('{otherTenant}','{newMember}','{issuer.Issuer.AbsoluteUri}','new','agent','active',1)");
+        Assert.Equal(1L, await Scalar($"SELECT count(*) FROM platform.memberships WHERE id='{newMember}'"));
+    }
+
     [Theory]
     [InlineData("tenant-list")]
     [InlineData("membership-list")]
