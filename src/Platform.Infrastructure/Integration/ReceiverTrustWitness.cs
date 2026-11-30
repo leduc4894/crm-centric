@@ -169,7 +169,7 @@ internal static class ReceiverTrustWitness
 
     private static async Task RequireDurableReadbackAsync(NpgsqlConnection connection,NpgsqlTransaction observation,CancellationToken ct)
     {
-        const string safe="current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND NOT pg_is_in_recovery()";
+        const string safe="current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND current_setting('transaction_read_only')='off' AND NOT pg_is_in_recovery()";
         // Sample after consuming the committed rows. Even an asynchronous commit observed above precedes this position.
         await using var sample=new NpgsqlCommand($"SELECT CASE WHEN {safe} THEN pg_current_wal_insert_lsn()::text END",connection,observation);
         if (await sample.ExecuteScalarAsync(ct) is not string position) throw new DurabilityUnverifiedException();

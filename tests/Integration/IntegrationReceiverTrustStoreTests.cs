@@ -168,6 +168,22 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
                 finally { await SetDurability(setting,"on"); }
             }
         }
+        foreach (var (session,label) in new[] { (owner,"crm"),(witness,"witness") })
+        {
+            // Flush the tail before switching mode: an optional WAL marker cannot establish writability.
+            await PostgresFixture.ExecuteAsync(session,"SELECT pg_logical_emit_message(false,'fixture_trust_flush',''::text,true)");
+            await PostgresFixture.ExecuteAsync(session,"SET default_transaction_read_only=on");
+            try
+            {
+                await using var readOnly=new NpgsqlCommand("SELECT current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery() AND pg_current_wal_flush_lsn()>=pg_current_wal_insert_lsn()",session);
+                Assert.Equal(true,await readOnly.ExecuteScalarAsync());
+                var result=await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default);
+                if (result.Success || result.Reason!="RECEIVER_TRUST_WITNESS_DURABILITY_UNVERIFIED" || result.CorrelationId==Guid.Empty)
+                    unsafeTrustMatches.Add(label+" read-only observation");
+            }
+            finally { await PostgresFixture.ExecuteAsync(session,"RESET default_transaction_read_only"); }
+            Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        }
         Assert.Empty(unsafeTrustMatches);
         await using (var older=await witness.BeginTransactionAsync(IsolationLevel.RepeatableRead))
         {
