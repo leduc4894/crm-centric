@@ -106,6 +106,76 @@ public sealed class InstallationBrowserIssuerTests
         })).InstallScope);
     }
 
+    [Fact]
+    public async Task Membership_authority_exchange_preserves_browser_subject_and_narrows_audience()
+    {
+        const string authority = "membership-authority";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var ct = timeout.Token;
+        await using var keycloak = new KeycloakGateFixture();
+        await keycloak.StartAsync("crm-api",ct);
+        using var admin = new HttpClient { BaseAddress=keycloak.Endpoint };
+        admin.DefaultRequestHeaders.Authorization=new("Bearer",keycloak.AdminToken);
+        var realm = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(ContainerImages.Root,"infra/stage/crm-demo-realm.json"),ct))!.AsObject();
+        realm["realm"]=Realm;
+        realm["sslRequired"]="none";
+        var browser = realm["clients"]!.AsArray().Single(c=>c!["clientId"]!.GetValue<string>()==Client)!;
+        browser["protocolMappers"]!.AsArray().Single(m=>m!["name"]!.GetValue<string>()=="crm-api-audience")!["config"]!["id.token.claim"]="true";
+        var password = Guid.NewGuid().ToString("N");
+        realm["users"]=JsonSerializer.SerializeToNode(new[]{new {username="fixture",firstName="Test",lastName="User",
+            email="test@example.invalid",emailVerified=true,enabled=true,credentials=new[]{new {type="password",value=password,temporary=false}}}});
+        var secret = Guid.NewGuid().ToString("N");
+        var profiles = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(ContainerImages.Root,
+            "infra/recovery/membership-authority-clients.json"),ct))!.AsArray();
+        foreach (var profile in profiles)
+        {
+            var client = profile!.DeepClone();
+            client["secret"]=client["clientId"]!.GetValue<string>()=="crm-api" ? secret : Guid.NewGuid().ToString("N");
+            realm["clients"]!.AsArray().Add(client);
+        }
+        using var created = await admin.PostAsJsonAsync("admin/realms",realm,ct);
+        Assert.Equal(HttpStatusCode.Created,created.StatusCode);
+        using var issuer = new HttpClient { BaseAddress=keycloak.Endpoint };
+        var oidc = "realms/"+Realm+"/protocol/openid-connect/";
+        var keys = new JsonWebKeySet(await issuer.GetStringAsync(oidc+"certs",ct)).GetSigningKeys();
+        await IssueAsync(keycloak.Endpoint,"fixture",password,false,ct,async tokens =>
+        {
+            async Task<HttpResponseMessage> Exchange(string token,string audience,string credential) =>
+                await issuer.PostAsync(oidc+"token",new FormUrlEncodedContent(new Dictionary<string,string> {
+                    ["grant_type"]="urn:ietf:params:oauth:grant-type:token-exchange",
+                    ["subject_token_type"]="urn:ietf:params:oauth:token-type:access_token",["subject_token"]=token,
+                    ["requested_token_type"]="urn:ietf:params:oauth:token-type:access_token",["audience"]=audience,
+                    ["client_id"]="crm-api",["client_secret"]=credential
+                }),ct);
+            var original=tokens.GetProperty("access_token").GetString()!;
+            using var deniedSecret=await Exchange(original,authority,Guid.NewGuid().ToString("N"));
+            Assert.False(deniedSecret.IsSuccessStatusCode);
+            using var deniedAudience=await Exchange(original,"unassigned-target",secret);
+            Assert.False(deniedAudience.IsSuccessStatusCode);
+            using var deniedIdentity=await Exchange(tokens.GetProperty("id_token").GetString()!,authority,secret);
+            Assert.False(deniedIdentity.IsSuccessStatusCode);
+            using var result=await Exchange(original,authority,secret);
+            Assert.Equal(HttpStatusCode.OK,result.StatusCode);
+            using var envelope=JsonDocument.Parse(await result.Content.ReadAsByteArrayAsync(ct));
+            Assert.False(envelope.RootElement.TryGetProperty("refresh_token",out _));
+            var handler=new JsonWebTokenHandler();
+            var verified=await handler.ValidateTokenAsync(envelope.RootElement.GetProperty("access_token").GetString(),new TokenValidationParameters {
+                ValidateIssuer=true,ValidIssuer=Issuer,ValidateAudience=true,ValidAudience=authority,
+                ValidateIssuerSigningKey=true,IssuerSigningKeys=keys,ValidAlgorithms=[SecurityAlgorithms.RsaSha256],
+                RequireSignedTokens=true,RequireExpirationTime=true,ValidateLifetime=true,ClockSkew=TimeSpan.Zero});
+            Assert.True(verified.IsValid);
+            var exchanged=(JsonWebToken)verified.SecurityToken;
+            var source=handler.ReadJsonWebToken(original); // IssueAsync verified this exact source token.
+            Assert.Equal(new[]{authority},exchanged.Audiences.ToArray());
+            Assert.Equal(source.Subject,exchanged.Subject);
+            Assert.True(exchanged.TryGetClaim("sid",out var session) && session.Value==source.GetClaim("sid").Value);
+            Assert.InRange((exchanged.ValidTo-exchanged.IssuedAt).TotalSeconds,1,60);
+            Assert.False(exchanged.TryGetClaim("cnf",out _));
+            Assert.Equal("crm-api",exchanged.GetClaim("azp").Value);
+            Assert.Equal("Bearer",exchanged.GetClaim("typ").Value);
+        });
+    }
+
     private sealed record Issuance(bool InstallScope);
 
     private static async Task<Issuance> IssueAsync(Uri local,string username,string password,bool requestScope,CancellationToken ct,Func<JsonElement,Task>? inspect=null)

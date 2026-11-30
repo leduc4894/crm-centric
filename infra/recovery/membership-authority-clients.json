@@ -1,0 +1,34 @@
+[
+  {
+    "clientId": "crm-api",
+    "protocol": "openid-connect",
+    "publicClient": false,
+    "standardFlowEnabled": false,
+    "directAccessGrantsEnabled": false,
+    "serviceAccountsEnabled": false,
+    "attributes": {
+      "standard.token.exchange.enabled": "true",
+      "access.token.lifespan": "60"
+    },
+    "protocolMappers": [
+      {
+        "name": "membership-authority-access",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "config": {
+          "included.client.audience": "membership-authority",
+          "access.token.claim": "true",
+          "id.token.claim": "false"
+        }
+      }
+    ]
+  },
+  {
+    "clientId": "membership-authority",
+    "protocol": "openid-connect",
+    "publicClient": false,
+    "standardFlowEnabled": false,
+    "directAccessGrantsEnabled": false,
+    "serviceAccountsEnabled": false
+  }
+]
