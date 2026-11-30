@@ -4104,6 +4104,56 @@ print(r.stdout.strip())
                                                         "issuer","subject",generation,delegated,answer.Bytes,recovered.Bytes,default));
                                                     await tx.CommitAsync();
                                                 }
+                                                async Task<ActivationChallengeDelegation> Enroll() => Assert.IsType<ActivationChallengeDelegation>(
+                                                    await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,generation,challengeRole,db.ApplicationRole,peer,default));
+                                                async Task<Guid> GrantId(ActivationChallengeDelegation grant) =>
+                                                    (await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Other,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>grant.IssueAsync(executor,tls,[peerTls.Root],ct)))).CorrelationId;
+                                                using var lostAck=await Enroll();
+                                                var lostId=await GrantId(lostAck);
+                                                var options=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                                await using (var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port))
+                                                {
+                                                    options.Host="127.0.0.1"; options.Port=proxy.Port;
+                                                    await using var interrupted=await executor.CloneWithAsync(options.ConnectionString);
+                                                    await interrupted.OpenAsync();
+                                                    proxy.DropNextCommitAcknowledgement();
+                                                    var uncertain=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>lostAck.IssueAsync(interrupted,tls,[peerTls.Root],ct)));
+                                                    Assert.True(proxy.DroppedCommit);
+                                                    Assert.Equal("INSTALL_COMMIT_UNKNOWN",uncertain.Reason);
+                                                    Assert.Equal(lostId,uncertain.CorrelationId);
+                                                }
+                                                Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_challenges c ON (g.tenant_id,g.installation_id,g.issued)=(c.tenant_id,c.installation_id,c.id) WHERE g.id=$1",lostId));
+                                                var retried=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                    (tls,ct)=>lostAck.IssueAsync(executor,tls,[peerTls.Root],ct)));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",retried.Reason);
+                                                Assert.Equal(lostId,retried.CorrelationId);
+                                                Assert.Equal(2L,await Exec(owner,countChallenges,tenant,installation));
+
+                                                using var expiring=await Enroll();
+                                                var expiresId=await GrantId(expiring);
+                                                options=new NpgsqlConnectionStringBuilder(executor.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                                                await using (var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port))
+                                                {
+                                                    options.Host="127.0.0.1"; options.Port=proxy.Port;
+                                                    await using var delayed=await executor.CloneWithAsync(options.ConnectionString);
+                                                    await delayed.OpenAsync();
+                                                    await Exec(owner,"UPDATE platform.activation_challenge_delegations SET expires_at=clock_timestamp()+interval '4 seconds' WHERE id=$1",expiresId);
+                                                    proxy.PauseChallengeResult();
+                                                    var pending=peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>expiring.IssueAsync(delayed,tls,[peerTls.Root],ct));
+                                                    try
+                                                    {
+                                                        await proxy.ChallengeResultReached.WaitAsync(TimeSpan.FromSeconds(3));
+                                                        await Exec(owner,"SELECT pg_sleep(greatest(0,extract(epoch FROM expires_at-clock_timestamp())+0.1)) FROM platform.activation_challenge_delegations WHERE id=$1",expiresId);
+                                                    }
+                                                    finally { proxy.ReleaseChallengeResult(); }
+                                                    var expired=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>pending);
+                                                    Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",expired.Reason);
+                                                    Assert.Equal(expiresId,expired.CorrelationId);
+                                                }
+                                                Assert.Equal(true,await Exec(owner,"SELECT issued IS NULL FROM platform.activation_challenge_delegations WHERE id=$1",expiresId));
+                                                Assert.Equal(2L,await Exec(owner,countChallenges,tenant,installation));
                                                 using var evidence=await InstallationActivationPreflight.RunAsync(operatorSession,tenant,installation,work,activationToken,
                                                     "issuer","subject",provider,connector,http,default);
                                                 var preflightContext=new InstallationActivationContext(tenant,installation,work,activationToken,"issuer","subject",generation);

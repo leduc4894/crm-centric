@@ -12,6 +12,13 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
     private readonly CancellationTokenSource cancellation=new();
     private readonly Task forwarding;
     private int armed,dropped,delayMilliseconds;
+    private readonly TaskCompletionSource challengeResult=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource releaseChallenge=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int pauseChallenge;
+    internal Task ChallengeResultReached => challengeResult.Task;
+    internal void PauseChallengeResult() => Volatile.Write(ref pauseChallenge,1);
+    internal void ReleaseChallengeResult() => releaseChallenge.TrySetResult();
+
     internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     internal bool DroppedCommit => Volatile.Read(ref dropped)==1;
 
@@ -40,12 +47,22 @@ internal sealed class PostgresCommitDropProxy : IAsyncDisposable
         try
         {
             var header=new byte[5];
+            var challengeRows=false;
             while (true)
             {
                 await output.ReadExactlyAsync(header,ct);
                 var length=BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1));
                 if (length is <4 or >16*1024*1024) throw new InvalidDataException("invalid test proxy frame");
                 var body=new byte[length-4]; await output.ReadExactlyAsync(body,ct);
+                // Match field names in RowDescription, never read or retain nonce values.
+                if (Volatile.Read(ref pauseChallenge)==1 && header[0]=='T')
+                    challengeRows=body.Length>=9 && BinaryPrimitives.ReadInt16BigEndian(body)==5 && body.AsSpan(2).StartsWith("module\0"u8);
+                if (challengeRows && header[0]=='C' && body.AsSpan().SequenceEqual("SELECT 1\0"u8))
+                {
+                    challengeResult.TrySetResult();
+                    await releaseChallenge.Task.WaitAsync(ct);
+                    challengeRows=false;
+                }
                 if (header[0]=='C' && body.AsSpan().SequenceEqual("COMMIT\0"u8))
                 {
                     var delay=Interlocked.Exchange(ref delayMilliseconds,0);

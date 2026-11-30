@@ -97,10 +97,15 @@ internal sealed class ActivationChallengeDelegation : IDisposable
             }
             var current=IssuerAuthorityLeaseReader.VerifyPeer(id,server,roots);
             if (current.CertificateSha256!=peer.CertificateSha256 || current.ExpiresAt<=DateTimeOffset.UtcNow) throw Denied();
+            // Fire the database deadline check after offline peer revalidation.
+            await using (var check=new NpgsqlCommand("SET CONSTRAINTS platform.activation_challenge_fresh IMMEDIATE",executor,tx))
+                await check.ExecuteNonQueryAsync(ct);
+            if (current.ExpiresAt<=DateTimeOffset.UtcNow) throw Denied();
             try { await tx.CommitAsync(ct); }
             catch (Exception error) { throw new BootstrapProcessingException("INSTALL_COMMIT_UNKNOWN",id,error); }
             return result;
         }
+        catch (PostgresException error) when (error.SqlState==PostgresErrorCodes.CheckViolation && error.ConstraintName=="activation_challenge_fresh") { throw Denied(); }
         catch (BootstrapProcessingException error) when (error.Reason=="INSTALL_ISSUER_PEER_INVALID") { throw Denied(); }
         catch (Exception error) when (error is NpgsqlException or InvalidOperationException or TimeoutException)
         { throw new BootstrapProcessingException("INSTALL_CHALLENGE_AUTHORITY_UNAVAILABLE",id,error); }
