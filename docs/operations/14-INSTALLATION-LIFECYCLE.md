@@ -74,3 +74,9 @@ The local preflight consumer requires its caller to supply the intended tenant, 
 Before CRM commits `active` in production, verify credential delivery to the intended recipient and exercise a protected action on the independently deployed receiver. Confirm from the receiver's durable effect records that it creates no new effect in each of three cases: the gate denies the request, the gate is unavailable, and the credential belongs to the wrong generation. The guarded activation commit must require current evidence for that installation and generation.
 
 Keep production activation closed while this evidence is outstanding. Isolated fixtures can exercise two fresh generations through their consumers, including rejection at the exact cutoff, immediate denial after compromise, concurrent rotation and disable, and recovery after a lost acknowledgement.
+
+### Delegated activation challenge egress
+
+The local authority spends one activation challenge permit in PostgreSQL. The COMMIT is the authorization point for one attempt with a maximum five-second budget. A committed revocation ordered before authorization blocks the attempt. A revocation ordered after authorization can precede DNS, connection and POST, and the authorized attempt can still reach the receiver. The executor checks the resolved addresses against the committed policy and dials a literal allowed address. Challenge delivery does not activate an installation.
+
+On `INSTALL_COMMIT_UNKNOWN`, the executor withholds dispatch. Check the spent permit and use the grant correlation ID for reconciliation. A spent permit alone does not prove that the receiver saw a POST. Repeating the grant cannot resend it. Health, recovery admission and coordinated key retirement remain prerequisites for production activation. The bootstrap connector has its own DNS and consumption ordering in [ADR-023](../architecture/13-ADR-023-INSTALLATION-CONTRACT.md).

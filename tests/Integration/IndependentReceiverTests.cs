@@ -216,7 +216,7 @@ public sealed class IndependentReceiverTests
     }
 
     internal static async Task WithHttpsReceiverAsync(string dll,string directory,Uri origin,X509Certificate2 certificate,Guid installation,
-        string hash,string keyPath,ReadOnlyMemory<byte> key,Func<HttpClient,Task> verify)
+        string hash,string keyPath,ReadOnlyMemory<byte> key,Func<HttpClient,Task> verify,string? observationFile=null)
     {
         var password=Guid.NewGuid().ToString("N"); var certificatePath=Path.Combine(directory,"receiver.pfx");
         await File.WriteAllBytesAsync(certificatePath,certificate.Export(X509ContentType.Pfx,password));
@@ -226,6 +226,14 @@ public sealed class IndependentReceiverTests
         start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Path"]=certificatePath; start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Password"]=password;
         start.Environment["DemoModule__ModuleId"]="com.example.demo"; start.Environment["DemoModule__InstallationId"]=installation.ToString("D");
         start.Environment["DemoModule__ManifestHash"]=hash; start.Environment["DemoModule__ChallengeKeyFile"]=keyPath;
+        if (observationFile is not null)
+        {
+            var hook=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../ReceiverPostObserver/bin/Release/net10.0/ReceiverPostObserver.dll"));
+            Assert.True(File.Exists(hook));
+            start.Environment["DOTNET_STARTUP_HOOKS"]=hook;
+            start.Environment["ASPNETCORE_HOSTINGSTARTUPASSEMBLIES"]="ReceiverPostObserver";
+            start.Environment["TEST_RECEIVER_POST_OBSERVATIONS"]=observationFile;
+        }
         using var process=Process.Start(start)!; var output=process.StandardOutput.ReadToEndAsync(); var error=process.StandardError.ReadToEndAsync();
         try
         {

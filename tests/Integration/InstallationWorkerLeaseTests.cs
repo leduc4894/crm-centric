@@ -4064,6 +4064,9 @@ print(r.stdout.strip())
                                             await server.StopAsync();
                                             var dll=Path.Combine(root.FullName,"examples/demo-module/bin/Release/net10.0/DemoModule.dll");
                                             var hash=Convert.ToHexStringLower(SHA256.HashData(body));
+                                            var postCounts=Path.Combine(sshDirectory,"receiver-post-observations");
+                                            await File.WriteAllTextAsync(postCounts,"");
+                                            int Posts(Guid challenge) => File.ReadAllLines(postCounts).Count(line=>line==challenge.ToString("D"));
                                             await IndependentReceiverTests.WithHttpsReceiverAsync(dll,sshDirectory,new Uri(origin),certificate,
                                                 installation,hash,delivered,recovered.Bytes,async receiver =>
                                             {
@@ -4265,9 +4268,21 @@ print(r.stdout.strip())
                                                     Assert.Equal("INSTALL_COMMIT_UNKNOWN",uncertain.Reason);
                                                     Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.challenge_egress_permit AND p.tenant_id=g.tenant_id WHERE g.id=$1 AND p.consumed_at IS NOT NULL",uncertain.CorrelationId));
                                                 }
+                                                Assert.Equal(0,Posts(lostChallenge.ChallengeId));
                                                 var spent=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
                                                     (tls,ct)=>sendLost.SendChallengeAsync(executor,tls,[peerTls.Root],http,lostChallenge,ct)));
                                                 Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",spent.Reason);
+                                                Assert.Equal(0,Posts(lostChallenge.ChallengeId));
+                                                using var revokedBefore=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
+                                                    generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true);
+                                                Assert.NotNull(revokedBefore);
+                                                var refusedChallenge=await peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,(tls,ct)=>revokedBefore.IssueAsync(executor,tls,[peerTls.Root],ct));
+                                                await Exec(owner,"UPDATE platform.activation_challenge_delegations SET send_challenge=false WHERE issued=$1",refusedChallenge.ChallengeId);
+                                                var refused=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                    (tls,ct)=>revokedBefore.SendChallengeAsync(executor,tls,[peerTls.Root],http,refusedChallenge,ct)));
+                                                Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",refused.Reason);
+                                                Assert.Equal(true,await Exec(owner,"SELECT challenge_egress_permit IS NULL FROM platform.activation_challenge_delegations WHERE issued=$1",refusedChallenge.ChallengeId));
+                                                Assert.Equal(0,Posts(refusedChallenge.ChallengeId));
                                                 // A fresh operator enrollment is required after permanent response revocation.
                                                 using var replacement=await ActivationChallengeDelegation.EnrollAsync(operatorSession,tenant,installation,work,activationToken,
                                                     generation,challengeRole,db.ApplicationRole,peer,default,verifyResponse:true,sendChallenge:true);
@@ -4279,8 +4294,29 @@ print(r.stdout.strip())
                                                     (tls,ct)=>replacement.SendChallengeAsync(executor,tls,[peerTls.Root],http,newChallenge,ct)));
                                                 Assert.Equal("INSTALL_CHALLENGE_DELEGATION_DENIED",otherPeer.Reason);
                                                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Send(newChallenge with {ModuleId="wrong"}));
-                                                using var newAnswer=await Send(newChallenge);
+                                                async Task<InstallationActivationResponse> SendAfterRevocation()
+                                                {
+                                                    var options=new NpgsqlConnectionStringBuilder(executor.ConnectionString) {SslMode=SslMode.Disable,Pooling=false};
+                                                    await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port);
+                                                    options.Host="127.0.0.1"; options.Port=proxy.Port;
+                                                    await using var paused=await executor.CloneWithAsync(options.ConnectionString);
+                                                    await paused.OpenAsync();
+                                                    proxy.PauseNextCommit();
+                                                    var sending=peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,
+                                                        (tls,ct)=>replacement.SendChallengeAsync(paused,tls,[peerTls.Root],http,newChallenge,ct));
+                                                    try
+                                                    {
+                                                        await proxy.ResultPaused.WaitAsync(TimeSpan.FromSeconds(3));
+                                                        Assert.Equal(0,Posts(newChallenge.ChallengeId));
+                                                        Assert.Equal(true,await Exec(owner,"UPDATE platform.activation_challenge_delegations SET send_challenge=false WHERE issued=$1 RETURNING challenge_egress_permit IS NOT NULL",newChallenge.ChallengeId));
+                                                    }
+                                                    finally { proxy.ReleaseResult(); }
+                                                    return await sending;
+                                                }
+                                                using var newAnswer=await SendAfterRevocation();
+                                                Assert.Equal(1,Posts(newChallenge.ChallengeId));
                                                 await Assert.ThrowsAsync<BootstrapProcessingException>(()=>Send(newChallenge));
+                                                Assert.Equal(1,Posts(newChallenge.ChallengeId));
                                                 Assert.Equal(1L,await Exec(owner,"SELECT count(*) FROM platform.activation_challenge_delegations g JOIN platform.installation_activation_permits p ON p.id=g.challenge_egress_permit AND p.tenant_id=g.tenant_id WHERE g.issued=$1 AND p.consumed_at IS NOT NULL",newChallenge.ChallengeId));
                                                 using var scopedReader=new VaultKv2SecretStore(vault.Endpoint,"fixture",await vault.CreateChallengeReaderAsync(operation,generation),allowInsecureLoopback:true);
                                                 Task<bool> Observe(NpgsqlConnection session) => peerTls.ExchangeAsync(peerTls.Client,peerTls.ServerFingerprint,async (tls,ct)=>
@@ -4309,7 +4345,7 @@ print(r.stdout.strip())
                                                 Assert.Equal(true,await Exec(owner,"SELECT consumed_at IS NULL FROM platform.installation_challenges WHERE tenant_id=$1 AND id=$2",tenant,newChallenge.ChallengeId));
                                                 using var action=await receiver.PostAsJsonAsync("api/v1/actions/echo",new { });
                                                 Assert.Equal(HttpStatusCode.ServiceUnavailable,action.StatusCode);
-                                            });
+                                            },postCounts);
                                             return;
                                         }
                                         var hold=Path.Combine(sshDirectory,"hold");
