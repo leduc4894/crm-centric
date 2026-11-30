@@ -36,6 +36,7 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await external.InitializeAsync();
         await using var installer=new NpgsqlConnection(external.MigrationConnectionString); await installer.OpenAsync();
         await PostgresFixture.ExecuteAsync(installer,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-witness.sql")));
+        await PostgresFixture.ExecuteAsync(owner,await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/recovery/receiver-trust-local-fence.sql")));
         var role=PostgresFixture.Quote(external.ApplicationRole);
         await PostgresFixture.ExecuteAsync(installer,$"GRANT USAGE ON SCHEMA trust_witness TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA trust_witness TO {role}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA trust_witness TO {role}");
         await using var witness=new NpgsqlConnection(external.ApplicationConnectionString); await witness.OpenAsync();
@@ -57,6 +58,8 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         }
         await RequireDurable(installer,witness,"trust_witness","claims");
         await RequireDurable(owner,owner,"platform","integration_receiver_trust_history");
+        await PostgresFixture.ExecuteAsync(installer,"CREATE CONSTRAINT TRIGGER witness_confirmation_flush AFTER INSERT ON trust_witness.confirmations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION trust_witness.fixture_check_flush()");
+
         var initial=JsonNode.Parse(Snapshot())!.AsObject();
         var second=JsonNode.Parse(Snapshot())!.AsObject();
         second["receivers"]![0]!["certificateSha256"]=new string('b',64);
@@ -64,8 +67,63 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         initial["receivers"]!.AsArray().Add(second["receivers"]![0]!.DeepClone());
         initial["bindings"]!.AsArray().Add(second["bindings"]![0]!.DeepClone());
         var initialBytes=JsonSerializer.SerializeToUtf8Bytes(initial);
-        Assert.True((await ReceiverTrustWitness.PublishAsync(owner,witness,stream,0,Guid.NewGuid(),initialBytes,default)).Success);
+        // Hold the external stream until both publishers are actually waiting at the database.
+        await using var guard=await installer.BeginTransactionAsync();
+        await using (var hold=new NpgsqlCommand("LOCK TABLE trust_witness.claims IN ACCESS EXCLUSIVE MODE",installer,guard))
+            await hold.ExecuteNonQueryAsync();
+        var competingIds=new[]{Guid.NewGuid(),Guid.NewGuid()};
+        async Task<ReceiverTrustWitnessResult> Contend(Guid op)
+        {
+            await using var crmSession=new NpgsqlConnection(db.MigrationConnectionString); await crmSession.OpenAsync();
+            await using var remote=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(external.ApplicationConnectionString){ApplicationName="trust-contender"}.ConnectionString);
+            await remote.OpenAsync();
+            await PostgresFixture.ExecuteAsync(remote,"SET synchronous_commit=off");
+            return await ReceiverTrustWitness.PublishAsync(crmSession,remote,stream,0,op,initialBytes,default);
+        }
+        var contenders=competingIds.Select(Contend).ToArray();
+        await using var observer=new NpgsqlConnection(external.AdminConnectionString); await observer.OpenAsync();
+        await using var waiters=new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE application_name='trust-contender' AND wait_event_type='Lock'",observer);
+        using var waitTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (!Equals(2L,await waiters.ExecuteScalarAsync(waitTimeout.Token))) await Task.Delay(30,waitTimeout.Token);
+        await guard.CommitAsync();
+        var outcomes=await Task.WhenAll(contenders);
+        var winner=Assert.Single(outcomes,x=>x.Success);
+        var loser=Assert.Single(outcomes,x=>!x.Success);
+        Assert.Equal("RECEIVER_TRUST_WITNESS_CLAIM_CONFLICT",loser.Reason);
+        await using var raceSummary=new NpgsqlCommand("SELECT c.operation FROM trust_witness.claims c JOIN trust_witness.confirmations f USING(revision,operation) WHERE c.revision=1",witness);
+        Assert.Equal(winner.CorrelationId,await raceSummary.ExecuteScalarAsync());
+        await using var raceCounts=new NpgsqlCommand("SELECT (SELECT count(*) FROM trust_witness.claims WHERE revision=1)=1 AND (SELECT count(*) FROM trust_witness.confirmations WHERE revision=1)=1",witness);
+        Assert.Equal(true,await raceCounts.ExecuteScalarAsync());
+        await using var localWinner=new NpgsqlCommand("SELECT correlation_id FROM platform.integration_receiver_trust_history WHERE revision=1",owner);
+        Assert.Equal(winner.CorrelationId,await localWinner.ExecuteScalarAsync());
+
         Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+
+        var reassigned=initial.DeepClone();
+        reassigned["bindings"]![0]!["tenantId"]=Guid.NewGuid().ToString("D");
+        var invalidOp=Guid.NewGuid();
+        var invalidBytes=JsonSerializer.SerializeToUtf8Bytes(reassigned);
+        async Task DropRejection(string connectionString,bool dropWitness,int ordinal)
+        {
+            var options=new NpgsqlConnectionStringBuilder(connectionString){SslMode=SslMode.Disable,Pooling=false};
+            await using var proxy=await PostgresCommitDropProxy.StartAsync(options.Host,options.Port);
+            options.Host="127.0.0.1"; options.Port=proxy.Port;
+            await using var lost=new NpgsqlConnection(options.ConnectionString); await lost.OpenAsync();
+            proxy.DropCommitAcknowledgement(ordinal);
+            var unknown=await Assert.ThrowsAsync<BootstrapProcessingException>(()=>ReceiverTrustWitness.PublishAsync(
+                dropWitness ? owner : lost,dropWitness ? lost : witness,stream,1,invalidOp,invalidBytes,default));
+            Assert.True(proxy.DroppedCommit); Assert.Equal(invalidOp,unknown.CorrelationId);
+        }
+        await DropRejection(db.MigrationConnectionString,false,1);
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        Assert.False((await ReceiverTrustWitness.PublishAsync(owner,witness,stream,1,Guid.NewGuid(),initialBytes,default)).Success);
+        await DropRejection(external.ApplicationConnectionString,true,2);
+        var invalid=await ReceiverTrustWitness.PublishAsync(owner,witness,stream,1,invalidOp,invalidBytes,default);
+        Assert.False(invalid.Success);
+        Assert.Equal("RECEIVER_TRUST_WITNESS_POLICY_REJECTED",invalid.Reason);
+        Assert.Equal(invalidOp,invalid.CorrelationId);
+        Assert.True((await ReceiverTrustWitness.MatchesAsync(owner,witness,stream,default)).Success);
+        Assert.Equal(1,(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!.Revision);
 
         // Preserve an actual pre-revocation logical dump without copying witness state.
         const string file="/tmp/receiver-trust-checkpoint.dump";
@@ -98,6 +156,13 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         var head=(await IntegrationReceiverTrustStore.ReadCandidateAsync(owner,default))!;
         Assert.False(head.Snapshot.Receivers[0].Active); Assert.True(head.Snapshot.Receivers[1].Active);
         Assert.NotEqual(head.Snapshot.Bindings[0].TenantId,head.Snapshot.Bindings[1].TenantId);
+        await using (var rows=new NpgsqlCommand("SELECT count(*) FROM trust_witness.claims c JOIN trust_witness.rejections r USING(operation) WHERE c.revision=2",witness))
+            Assert.Equal(1L,await rows.ExecuteScalarAsync());
+        await using (var late=new NpgsqlCommand("SELECT trust_witness_local.apply(@s,2,@op,@bytes)",owner))
+        {
+            late.Parameters.AddWithValue("s",stream); late.Parameters.AddWithValue("op",invalidOp); late.Parameters.AddWithValue("bytes",invalidBytes);
+            Assert.Equal(3,await late.ExecuteScalarAsync());
+        }
         var denied=await Assert.ThrowsAsync<PostgresException>(()=>PostgresFixture.ExecuteAsync(witness,"DELETE FROM trust_witness.claims"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
 
@@ -125,6 +190,9 @@ public sealed class IntegrationReceiverTrustStoreTests : IAsyncLifetime
         await prior.OpenAsync();
         Assert.True((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
         Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,Guid.NewGuid(),default)).Success);
+        await PostgresFixture.ExecuteAsync(prior,"DELETE FROM trust_witness_local.rejections");
+        Assert.False((await ReceiverTrustWitness.MatchesAsync(prior,witness,stream,default)).Success);
+        Assert.Equal(2,(await IntegrationReceiverTrustStore.ReadCandidateAsync(prior,default))!.Revision);
 
         await external.Container.StopAsync();
         var outageOp=Guid.NewGuid();
