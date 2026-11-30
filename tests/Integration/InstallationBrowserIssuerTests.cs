@@ -162,6 +162,10 @@ public sealed class InstallationBrowserIssuerTests
                 Assert.Equal(expected,scopes.RootElement.EnumerateArray().Select(scope=>scope.GetProperty("name").GetString()).ToArray());
             }
         }
+        using var fixtureUsers=JsonDocument.Parse(await admin.GetByteArrayAsync($"admin/realms/{Realm}/users?exact=true&username=fixture",ct));
+        var actor=Assert.Single(fixtureUsers.RootElement.EnumerateArray()).GetProperty("id").GetString()!;
+        await using var publication=new MembershipPublicationFixture();
+        await publication.InitializeAsync(Issuer,actor);
         await IssueAsync(keycloak.Endpoint,"fixture",password,false,ct,async tokens =>
         {
             async Task<HttpResponseMessage> Exchange(string token,string audience,string credential,string requester="crm-api") =>
@@ -241,7 +245,7 @@ public sealed class InstallationBrowserIssuerTests
             await MembershipAuthorityListenerFixture.CheckAsync(Issuer,
                 async ()=>new JsonWebKeySet(await issuer.GetStringAsync(oidc+"certs",ct)).Keys
                     .Where(k=>k.Use=="sig" && k.Kty=="RSA" && k.Alg=="RS256").Cast<SecurityKey>().ToArray(),
-                Active,Logout,signed,machineToken,original,source.Subject,ct);
+                Active,Logout,signed,machineToken,original,source.Subject,publication,ct);
         });
     }
 

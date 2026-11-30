@@ -17,7 +17,7 @@ namespace Integration.Fixtures;
 internal static class MembershipAuthorityListenerFixture
 {
     internal static async Task CheckAsync(string issuer, Func<Task<ICollection<SecurityKey>>> keys, Func<string,Task<bool>> active,
-        Func<Task> logout, string user, string peer, string wrongAudience, string subject, CancellationToken ct)
+        Func<Task> logout, string user, string peer, string wrongAudience, string subject, MembershipPublicationFixture publication, CancellationToken ct)
     {
         string? reason=null;
         var initial=await MembershipAuthorityToken.VerifyAsync(user,issuer,await keys(),failure=>reason=failure);
@@ -42,6 +42,7 @@ internal static class MembershipAuthorityListenerFixture
         })));
         await using var app = builder.Build();
         MembershipAuthorityChallenge? pending=null;
+        var revoke=new MembershipRevokeRequest(publication.Tenant,publication.Target,1);
         TaskCompletionSource? awaitingBody=null;
         app.Run(async context=>{
             var leaf=await context.Connection.GetClientCertificateAsync(ct);
@@ -67,6 +68,12 @@ internal static class MembershipAuthorityListenerFixture
                 var next=new MembershipAuthorityChallenge(identity,thumbprint,operation,leaf.NotAfter.ToUniversalTime());
                 Volatile.Write(ref pending,next);
                 context.Response.Headers["X-Challenge"]=next.Challenge;
+            }
+            else if (context.Request.Path=="/fixture/revoke")
+            {
+                if (!operation.AsSpan().SequenceEqual(revoke.Digest()) || Volatile.Read(ref pending) is not { } claim ||
+                    !await MembershipRevokePublication.PublishAsync(publication.Registrar,publication.Writer,publication.Witness,publication.Stream,revoke,
+                        identity,thumbprint,claim,context.Request.Headers["X-Challenge"].ToString(),ct)) return;
             }
             else if (context.Request.Path!="/authenticate" || Volatile.Read(ref pending) is not { } issued ||
                 !issued.Consume(context.Request.Headers["X-Challenge"].ToString(),identity,thumbprint,operation)) return;
@@ -104,6 +111,13 @@ internal static class MembershipAuthorityListenerFixture
         var competing=await Task.WhenAll(Send(trusted,user),Send(trusted,user));
         Assert.Equal(new[]{HttpStatusCode.NoContent,HttpStatusCode.Forbidden},competing.Order().ToArray());
         Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
+        var revokeBody=System.Text.Encoding.UTF8.GetString(revoke.Content());
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",revokeBody));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/fixture/revoke",revokeBody));
+        Assert.Equal(HttpStatusCode.Forbidden,await Send(trusted,user,"/fixture/revoke",revokeBody));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge",revokeBody));
+        Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/fixture/revoke",revokeBody));
         Assert.Equal(HttpStatusCode.NoContent,await Send(trusted,user,"/challenge"));
         var payload="tenant-a/revoke/v1"u8.ToArray();
         var finishBody=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

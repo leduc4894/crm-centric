@@ -1,0 +1,98 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Platform.Api.Identity;
+
+internal sealed record MembershipRevokeRequest(Guid Tenant, Guid Target, long Version)
+{
+    internal byte[] Content() => JsonSerializer.SerializeToUtf8Bytes(new { action="membership.revoke.other.v1", Tenant, Target, Version });
+    internal byte[] Digest() => SHA256.HashData(Content());
+}
+
+// Called only by a trusted authority after independent user and TLS authentication.
+// An indeterminate claim with no CRM receipt requires independent recovery.
+internal static class MembershipRevokePublication
+{
+    private sealed record State(byte[] Digest,bool Eligible,Guid? Claim,byte[]? Prior,byte[]? After);
+
+    internal static async Task<bool> PublishAsync(string registrar,string writer,string witness,Guid stream,MembershipRevokeRequest request,
+        MembershipAuthorityUser user,byte[] peer,MembershipAuthorityChallenge lease,string challenge,CancellationToken ct)
+    {
+        if (stream==Guid.Empty || request.Tenant==Guid.Empty || request.Target==Guid.Empty || request.Version<1 ||
+            !lease.Consume(challenge,user,peer,request.Digest())) return false;
+        var op=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
+            action="membership.revoke.other.v1",stream,request.Tenant,request.Target,request.Version,user.Issuer,user.Subject
+        }));
+
+        async Task<State?> ReadLocal()
+        {
+            await using var connection=new NpgsqlConnection(registrar);
+            await connection.OpenAsync(ct);
+            await using var read=new NpgsqlCommand("SELECT * FROM membership_cutover.revoke_state($1,$2,$3,$4,$5,$6)",connection);
+            Bind(read,request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op);
+            await using var rows=await read.ExecuteReaderAsync(ct);
+            if (!await rows.ReadAsync(ct) || rows.IsDBNull(0)) return null;
+            return new(rows.GetFieldValue<byte[]>(0),rows.GetBoolean(1),rows.IsDBNull(2)?null:rows.GetGuid(2),
+                rows.IsDBNull(3)?null:rows.GetFieldValue<byte[]>(3),rows.IsDBNull(4)?null:rows.GetFieldValue<byte[]>(4));
+        }
+
+        async Task<object?> Call(string profile,bool mutation,string sql,params object?[] values)
+        {
+            await using var connection=new NpgsqlConnection(profile);
+            await connection.OpenAsync(ct);
+            await using var tx=mutation ? await connection.BeginTransactionAsync(ct) : null;
+            await using var command=new NpgsqlCommand(sql,connection,tx);
+            Bind(command,values);
+            var result=await command.ExecuteScalarAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+            return result;
+        }
+
+        async Task<bool> Observed(Guid id,byte[] prior,byte[]? after) =>
+            await Call(witness,false,"SELECT membership_witness.revoke_observed($1,$2,$3,$4,$5,$6)",
+                stream,request.Tenant,op,id,prior,after) is true;
+
+        try
+        {
+            var state=await ReadLocal();
+            if (state is null) return false;
+            if (state.Claim is null)
+            {
+                if (!state.Eligible || await Call(witness,true,"SELECT membership_witness.claim_revoke($1,$2,$3,$4)",
+                    stream,request.Tenant,op,state.Digest) is not Guid fresh ||
+                    !await Observed(fresh,state.Digest,null)) return false;
+                await Call(registrar,true,"SELECT membership_cutover.install_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                    request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op,fresh,state.Digest,lease.ValidUntil);
+                await Call(writer,true,"SELECT membership_cutover.apply_revoke($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                    request.Tenant,request.Target,request.Version,user.Issuer,user.Subject,op,fresh,state.Digest,lease.ValidUntil);
+                state=await ReadLocal();
+            }
+            if (state?.Claim is not Guid claim || state.Prior is null || state.After is null ||
+                !state.Digest.AsSpan().SequenceEqual(state.After) ||
+                await Call(registrar,false,"SELECT membership_cutover.revoke_observed($1,$2,$3,$4)",request.Tenant,op,claim,state.After) is not true)
+                return false;
+
+            if (!await Observed(claim,state.Prior,state.After))
+            {
+                if (!await Observed(claim,state.Prior,null)) return false;
+                await Call(witness,true,"SELECT membership_witness.confirm_revoke($1,$2,$3,$4,$5,$6)",
+                    stream,request.Tenant,op,claim,state.Prior,state.After);
+                if (!await Observed(claim,state.Prior,state.After)) return false;
+            }
+            var final=await ReadLocal();
+            return final?.Claim==claim && final.Digest.AsSpan().SequenceEqual(state.After) &&
+                user.ExpiresAt>DateTimeOffset.UtcNow;
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException) { return false; }
+    }
+
+    private static void Bind(NpgsqlCommand command,params object?[] values)
+    {
+        foreach (var value in values)
+            command.Parameters.Add(value is null
+                ? new NpgsqlParameter{NpgsqlDbType=NpgsqlDbType.Bytea,Value=DBNull.Value}
+                : new NpgsqlParameter{Value=value});
+    }
+}

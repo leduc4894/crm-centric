@@ -21,6 +21,7 @@ internal sealed class MembershipAuthorityChallenge
         deadline=new[]{DateTimeOffset.UtcNow.AddSeconds(10),user.ExpiresAt,peerExpires}.Min();
     }
 
+    internal DateTimeOffset ValidUntil => deadline;
     internal string Challenge => Convert.ToHexString(nonce);
 
     internal bool Consume(string candidate, MembershipAuthorityUser current, byte[] currentPeer, byte[] requestDigest)
