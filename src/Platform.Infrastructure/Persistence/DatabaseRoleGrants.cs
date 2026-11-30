@@ -49,6 +49,15 @@ public static class DatabaseRoleGrants
         "platform.get_disable_issuer_secret(uuid,uuid,bigint)", "platform.advance_disable_issuer_secret(uuid,uuid,bigint,uuid,text,text)",
         "platform.finish_installation_disable(uuid,uuid,bigint)"
     ];
+    private static readonly string[] PreparationRetirementFunctions = [
+        "platform.next_preparation_retirement(uuid,uuid,bigint)",
+        "platform.record_preparation_retirement(uuid,uuid,bigint,uuid,uuid,uuid,text,text,text)"
+    ];
+    internal static Task ApplyPreparationRetirementAsync(NpgsqlConnection connection,string role,string appRole,CancellationToken ct) =>
+        ApplyInstallationRuntimeCoreAsync(connection,role,appRole,null,ct,PreparationRetirementFunctions);
+    internal static Task ValidatePreparationRetirementAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,string role,string appRole,CancellationToken ct) =>
+        ValidateInstallationWorkerCoreAsync(connection,transaction,role,appRole,true,true,PreparationRetirementFunctions,ct);
+
     private static readonly string[] IssuerClaimantFunctions = ["platform.claim_bound_issuer_preparation(uuid)"];
     private static readonly string[] IssuerAuthorityReaderFunctions = ["platform.resolve_issuer_authority_lease(uuid,uuid,uuid,bigint,bytea)"];
 
@@ -226,7 +235,7 @@ public static class DatabaseRoleGrants
                 AND (NOT @require_grants OR has_schema_privilege(r.oid,'platform','USAGE'))
             )
             """, connection, transaction);
-        var authorityBoundary = ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions);
+        var authorityBoundary = ReferenceEquals(functions, IssuerClaimantFunctions) || ReferenceEquals(functions, IssuerAuthorityReaderFunctions) || ReferenceEquals(functions,PreparationRetirementFunctions);
         command.Parameters.AddWithValue("hardened", authorityBoundary ? functions : ReferenceEquals(functions,IssuerExecutorFunctions) ? BoundIssuerWrites : Array.Empty<string>());
         command.Parameters.AddWithValue("worker", workerRole);
         command.Parameters.AddWithValue("app", applicationRole);

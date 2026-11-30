@@ -27,6 +27,12 @@ internal sealed class KeycloakGateFixture : IAsyncDisposable
     internal Uri Endpoint => client?.BaseAddress ?? throw new InvalidOperationException();
     internal RSA PublicKey { get; }=RSA.Create();
 
+    internal Task SetPausedAsync(bool paused,CancellationToken ct)
+    {
+        var running=container ?? throw new InvalidOperationException();
+        return paused ? running.PauseAsync(ct) : running.UnpauseAsync(ct);
+    }
+
     internal async Task StartAsync(string audience,CancellationToken ct)
     {
         var image=ContainerImages.Pins["KEYCLOAK_IMAGE"];

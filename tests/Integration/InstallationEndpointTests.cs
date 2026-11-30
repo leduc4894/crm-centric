@@ -29,8 +29,10 @@ namespace Integration;
 
 public sealed class InstallationEndpointTests : IAsyncLifetime
 {
-    [Fact]
-    public async Task Approval_endpoint_acknowledges_only_after_verified_worker_commit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Approval_endpoint_acknowledges_only_after_verified_worker_commit(bool disableOnly)
     {
         var fixture=Path.Combine(AppContext.BaseDirectory,"../../../../Contract/fixtures/wave3-publisher/manifest.json");
         var body=await File.ReadAllBytesAsync(fixture);
@@ -98,7 +100,8 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             tenant,Guid.NewGuid(),installation,work,Guid.NewGuid(),issuer.Issuer.AbsoluteUri,Guid.NewGuid());
         async Task<HttpResponseMessage> Cancel()
         {
-            using var cancel=new HttpRequestMessage(HttpMethod.Delete,$"/api/v1/integrations/installations/{installation:D}");
+            using var cancel=new HttpRequestMessage(disableOnly ? HttpMethod.Patch : HttpMethod.Delete,$"/api/v1/integrations/installations/{installation:D}");
+            if (disableOnly) cancel.Content=new StringContent("""{"state":"disabled"}""",Encoding.UTF8,"application/json");
             cancel.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="admin",Scope="integrations.install" }));
             cancel.Headers.Add("X-Tenant-Id",tenant.ToString());
             cancel.Headers.TryAddWithoutValidation("If-Match","\"v4\"");
@@ -112,6 +115,8 @@ public sealed class InstallationEndpointTests : IAsyncLifetime
             Assert.Equal("INSTALL_DISABLE_PENDING",problem.RootElement.GetProperty("reasonToken").GetString());
             Assert.False(string.IsNullOrWhiteSpace(problem.RootElement.GetProperty("correlationId").GetString()));
         }
+        Assert.Equal(1L,await Execute("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.disable_requested'",tenant,installation));
+        Assert.Equal(disableOnly ? 0L : 1L,await Execute("SELECT count(*) FROM platform.installation_uninstall_requests WHERE tenant_id=$1 AND installation_id=$2",tenant,installation));
     }
 
     [Fact]
