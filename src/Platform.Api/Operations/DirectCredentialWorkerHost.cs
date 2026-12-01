@@ -12,13 +12,23 @@ namespace Platform.Api.Operations;
 public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILoggerFactory logs, IHostApplicationLifetime? lifetime = null) : IHostedService, IAsyncDisposable
 {
     private readonly ILogger<DirectCredentialWorkerHost> logger=logs.CreateLogger<DirectCredentialWorkerHost>();
-    private NpgsqlDataSource? database;
-    private ProtectedBaoIdentityProvider? reader, cleaner;
+    private NpgsqlDataSource? database, apiDatabase;
+    private ProtectedBaoIdentityProvider? reader, cleaner, writer;
+    private DirectCredentialProvisioner? apiProvisioner;
     private X509Certificate2? authority;
     private CancellationTokenSource? stop;
     private Task? running;
     private DirectRestoreFence? fence;
     public string? RestoreChallenge => fence?.Challenge;
+
+    public DirectCredentialAccess? TryAcquireCredentialAccess()
+    {
+        var lease = fence?.TryAcquire();
+        if (lease is null) return null;
+        var provisioner = Volatile.Read(ref apiProvisioner);
+        if (provisioner is null || apiDatabase is null) { lease.Dispose(); return null; }
+        return new DirectCredentialAccess(lease, provisioner, new DirectCredentialRevocation(apiDatabase));
+    }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -98,10 +108,25 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
             _=reader.Get(); _=cleaner.Get(); // Validate protected files before starting the loop.
             var provisioner=new DirectCredentialProvisioner(database,database,(t,c,s)=>
                 new OpenBaoDirectSecretStore(GetIdentity(reader),t,c,s,logs.CreateLogger<OpenBaoDirectSecretStore>()),mac);
+            DirectCredentialProvisioner? candidate=null;
+            if (configuration["DirectCredentials:Worker:WriterRole"] is { Length: > 0 } writerRole)
+            {
+                var writerId=ReadText("WriterRoleIdFile"); var writerFile=Setting("WriterWrapperFile");
+                if (string.IsNullOrWhiteSpace(writerId) || writerRole==readerRole || writerRole==cleanerRole ||
+                    writerId==readerId || writerId==cleanerId || Path.GetFullPath(writerFile)==Path.GetFullPath(readerFile) ||
+                    Path.GetFullPath(writerFile)==Path.GetFullPath(cleanerFile))
+                    throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+                writer=new(address,authority,writerRole,writerId,writerFile);
+                _=writer.Get();
+                apiDatabase=NpgsqlDataSource.Create(DatabaseOptions.Parse(configuration.GetConnectionString("Platform")).ConnectionString);
+                candidate=new DirectCredentialProvisioner(apiDatabase,database,(t,c,s)=>
+                    new OpenBaoDirectSecretStore(GetIdentity(reader),GetIdentity(writer),t,c,s,logs.CreateLogger<OpenBaoDirectSecretStore>()),mac);
+            }
             var cleanup=new DirectCredentialCleanup(database,(t,c,s)=>
                 new OpenBaoDirectSecretCleanup(GetIdentity(cleaner),t,c,s,logs.CreateLogger<OpenBaoDirectSecretCleanup>()));
             var source=new DirectCredentialTenantSource(database);
             var worker=new DirectCredentialRecoveryWorker(provisioner,cleanup,logs.CreateLogger<DirectCredentialRecoveryWorker>());
+            Volatile.Write(ref apiProvisioner,candidate);
             return (worker,source,seconds);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -137,9 +162,12 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
 
     private async Task ClearDependenciesAsync()
     {
+        Volatile.Write(ref apiProvisioner,null);
+        writer?.Dispose(); writer=null;
         reader?.Dispose(); reader=null;
         cleaner?.Dispose(); cleaner=null;
         if (database is not null) { await database.DisposeAsync(); database=null; }
+        if (apiDatabase is not null) { await apiDatabase.DisposeAsync(); apiDatabase=null; }
         authority?.Dispose(); authority=null;
     }
 
@@ -151,6 +179,13 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         stop?.Dispose(); stop=null;
         fence?.Dispose(); fence=null;
     }
+}
+
+public sealed class DirectCredentialAccess(IDisposable lease, DirectCredentialProvisioner provisioner, DirectCredentialRevocation revocation) : IDisposable
+{
+    public DirectCredentialProvisioner Provisioner { get; } = provisioner;
+    public DirectCredentialRevocation Revocation { get; } = revocation;
+    public void Dispose() => lease.Dispose();
 }
 
 public static class DirectCredentialWorkerRegistration

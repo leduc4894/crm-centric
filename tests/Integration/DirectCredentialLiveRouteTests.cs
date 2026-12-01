@@ -1,0 +1,169 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Integration.Fixtures;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Npgsql;
+using Platform.Api.Operations;
+using Platform.Infrastructure.Persistence;
+using Xunit;
+
+namespace Integration;
+
+public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
+{
+    [Fact]
+    public async Task AuthorizedAdminCanSaveAndReadMetadataWithRealScopedIdentities()
+    {
+        using var initial = await Send(HttpMethod.Post, "/api/v1/integrations/connections", """{"name":"Live","baseUrl":"https://example.test"}""", scope:"integrations.install");
+        Assert.Equal(HttpStatusCode.Created, initial.StatusCode);
+        using var document = JsonDocument.Parse(await initial.Content.ReadAsStringAsync());
+        var connection = document.RootElement.GetProperty("id").GetGuid();
+        await using var bao = new OpenBaoFixture();
+        await bao.StartAsync(); await bao.InitializeAsync(); await bao.UnsealAsync();
+        using var admin = bao.CreateOperatorClient();
+        using (var m = await admin.PostAsJsonAsync("v1/sys/mounts/secret", new { type="kv", options=new { version="2" } })) m.EnsureSuccessStatusCode();
+        using (var a = await admin.PostAsJsonAsync("v1/sys/auth/approle", new { type="approle" })) a.EnsureSuccessStatusCode();
+        async Task<(string Id,string Wrap)> Role(string name, string path, string capability)
+        {
+            using (var p = await admin.PostAsJsonAsync("v1/sys/policies/acl/" + name, new { policy=$"path \"{path}\" {{ capabilities = [\"{capability}\"] }}" })) p.EnsureSuccessStatusCode();
+            using (var r = await admin.PostAsJsonAsync("v1/auth/approle/role/" + name, new { token_policies=name,token_ttl=900,token_max_ttl=3600,secret_id_num_uses=1,secret_id_ttl=300 })) r.EnsureSuccessStatusCode();
+            var id = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/" + name + "/role-id");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "v1/auth/approle/role/" + name + "/secret-id"); request.Headers.Add("X-Vault-Wrap-TTL", "5m");
+            using var reply = await admin.SendAsync(request); reply.EnsureSuccessStatusCode();
+            var wrapped = await reply.Content.ReadFromJsonAsync<JsonElement>();
+            return (id.GetProperty("data").GetProperty("role_id").GetString()!, wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!);
+        }
+        var path = $"secret/data/direct/{tenant:D}/{connection:D}/*";
+        var read = await Role("api-reader", path, "read");
+        var write = await Role("api-writer", path, "create");
+        var clean = await Role("api-cleaner", $"secret/destroy/direct/{tenant:D}/{connection:D}/*", "update");
+        await using var relay=await PostWriteBaoRelay.StartAsync(bao);
+        var login = "direct_api_" + Guid.NewGuid().ToString("N"); var password = Guid.NewGuid().ToString("N");
+        await using (var root = new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await root.OpenAsync();
+            await using var cmd = new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(login)}", root);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using (var owner = new NpgsqlConnection(db.MigrationConnectionString)) { await owner.OpenAsync(); await DirectWorkerRoleGrants.ApplyAsync(owner, login, db.ApplicationRole, default); }
+        var workerDb = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=login, Password=password }.ConnectionString;
+        var files = Directory.CreateTempSubdirectory("direct-live-route-");
+        var fence = Directory.CreateDirectory(Path.Combine("/dev/shm", "direct-live-fence-" + Guid.NewGuid().ToString("N")));
+        async Task Root(string command, params string[] args) => await ContainerImages.Docker(["run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fence.FullName},target=/fence", "--entrypoint", "/bin/sh", ContainerImages.Pins["POSTGRES_IMAGE"], "-c", command, "sh", .. args]);
+        await Root("chown 0:0 /fence && chmod 755 /fence && touch /fence/lock && chmod 644 /fence/lock");
+        string Secret(string name, byte[] bytes) { var p=Path.Combine(files.FullName,name); File.WriteAllBytes(p,bytes); File.SetUnixFileMode(p,UnixFileMode.UserRead|UnixFileMode.UserWrite); return p; }
+        string Text(string name, string value) => Secret(name, Encoding.UTF8.GetBytes(value));
+        try
+        {
+            var config = new Dictionary<string,string?>
+            {
+                ["ConnectionStrings:Platform"]=db.ApplicationConnectionString,
+                ["Oidc:Issuer"]=Issuer, ["Oidc:Audience"]="crm-api", ["Oidc:MetadataAddress"]=new Uri(issuer.Issuer,".well-known/openid-configuration").AbsoluteUri,
+                ["DirectCredentials:Worker:Enabled"]="true", ["DirectCredentials:Worker:DatabaseFile"]=Text("database",workerDb),
+                ["DirectCredentials:Worker:FingerprintFile"]=Secret("mac",RandomNumberGenerator.GetBytes(32)),
+                ["DirectCredentials:Worker:BaoOrigin"]=relay.Address.ToString(), ["DirectCredentials:Worker:AuthorityFile"]=Text("ca",relay.AuthorityPem),
+                ["DirectCredentials:Worker:ReaderRole"]="api-reader", ["DirectCredentials:Worker:ReaderRoleIdFile"]=Text("reader-id",read.Id), ["DirectCredentials:Worker:ReaderWrapperFile"]=Text("reader-wrap",read.Wrap),
+                ["DirectCredentials:Worker:WriterRole"]="api-writer", ["DirectCredentials:Worker:WriterRoleIdFile"]=Text("writer-id",write.Id), ["DirectCredentials:Worker:WriterWrapperFile"]=Text("writer-wrap",write.Wrap),
+                ["DirectCredentials:Worker:CleanupRole"]="api-cleaner", ["DirectCredentials:Worker:CleanupRoleIdFile"]=Text("cleaner-id",clean.Id), ["DirectCredentials:Worker:CleanupWrapperFile"]=Text("cleaner-wrap",clean.Wrap),
+                ["DirectCredentials:Worker:IntervalSeconds"]="30", ["DirectCredentials:Worker:FenceDirectory"]=fence.FullName
+            };
+            await using var api = new ApiFactory(config);
+            using var configured = api.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddHostedService<DirectCredentialWorkerHost>()));
+            using var client = configured.CreateClient();
+            var host = configured.Services.GetServices<IHostedService>().OfType<DirectCredentialWorkerHost>().Single();
+            await Root("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant",host.RestoreChallenge!,new string('a',64));
+            await Task.Delay(4000);
+            var endpoint=$"https://localhost/api/v1/integrations/connections/{connection:D}";
+            var key=Guid.NewGuid().ToString(); var secret=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            async Task<HttpResponseMessage> Call(HttpMethod method,string suffix,string? version=null,string? requestKey=null,string? body=null,string subject="owner",string? scope="integrations.install")
+            {
+                using var request = new HttpRequestMessage(method,endpoint+suffix);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject=subject, Role="owner", Scope=scope }));
+                request.Headers.Add("X-Tenant-Id",tenant.ToString());
+                if (version is not null) request.Headers.Add("If-Match",version);
+                if (requestKey is not null) request.Headers.Add("Idempotency-Key",requestKey);
+                if (body is not null) request.Content=new StringContent(body,Encoding.UTF8,"application/json");
+                return await client.SendAsync(request);
+            }
+            var body=JsonSerializer.Serialize(new { slot="inbound-hmac", value=secret });
+            var snapshot=await bao.SnapshotAsync();
+            async Task Pg(params string[] args)
+            {
+                var r=await ContainerImages.Docker(false,["exec","-u","postgres",db.Container.Id,..args]); Assert.Equal(0,r.ExitCode);
+            }
+            await Pg("sh","-c","umask 077 && exec pg_dump -Fc -f /dev/shm/direct-http-race.dump \"$1\"","pg_dump",db.DatabaseName);
+            var writing=Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v1\"",key,body);
+            if (await Task.WhenAny(relay.Written,writing,Task.Delay(TimeSpan.FromSeconds(30)))==writing)
+            {
+                using var early=await writing;
+                Assert.Fail($"Request ended before Bao write: HTTP {(int)early.StatusCode}");
+            }
+            await relay.Written.WaitAsync(TimeSpan.FromSeconds(30));
+            var exclusive=ContainerImages.Docker("run","--rm","--network","none","--user","0:0","--mount",$"type=bind,source={fence.FullName},target=/fence","--entrypoint","/usr/bin/flock",ContainerImages.Pins["POSTGRES_IMAGE"],"-x","/fence/lock","/bin/sh","-c","touch /fence/held; while [ ! -e /fence/release ]; do sleep 1; done");
+            HttpResponseMessage response;
+            try
+            {
+                await Task.Delay(1500); Assert.False(File.Exists(Path.Combine(fence.FullName,"held")));
+                relay.Release(); response=await writing.WaitAsync(TimeSpan.FromSeconds(30));
+                var deadline=DateTime.UtcNow.AddSeconds(20);
+                while (!File.Exists(Path.Combine(fence.FullName,"held")) && DateTime.UtcNow<deadline) await Task.Delay(100);
+                Assert.True(File.Exists(Path.Combine(fence.FullName,"held")));
+                await Root("rm -f /fence/grant");
+                await using var restoredBao=await bao.RestoreToIsolatedTargetAsync(snapshot); await restoredBao.UnsealAsync();
+                await Pg("createdb","direct_http_race"); await Pg("pg_restore","--exit-on-error","-d","direct_http_race","/dev/shm/direct-http-race.dump");
+                await using var restored=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Database="direct_http_race"}.ConnectionString); await restored.OpenAsync();
+                var script=await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/openbao/quarantine-restored-direct-credentials.sql"));
+                await using (var quarantine=new NpgsqlCommand(script,restored)) await quarantine.ExecuteNonQueryAsync();
+                await using (var check=new NpgsqlCommand("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'",restored)) Assert.Equal(0L,await check.ExecuteScalarAsync());
+                await Root("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant",host.RestoreChallenge!,new string('a',64));
+            }
+            finally { relay.Release(); await Root("touch /fence/release"); await exclusive.WaitAsync(TimeSpan.FromSeconds(30)); CryptographicOperations.ZeroMemory(snapshot); }
+            using (response)
+            {
+            Assert.Equal(HttpStatusCode.Accepted,response.StatusCode);
+            Assert.Equal("no-store",response.Headers.CacheControl?.ToString());
+            var responseBody=await response.Content.ReadAsStringAsync(); Assert.False(responseBody.Contains(secret,StringComparison.Ordinal));
+            using var operation=JsonDocument.Parse(responseBody); var operationId=operation.RootElement.GetProperty("id").GetGuid();
+            Assert.Equal("active",operation.RootElement.GetProperty("status").GetString());
+            using var repeat=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v1\"",key,body);
+            Assert.Equal(HttpStatusCode.Accepted,repeat.StatusCode);
+            using (var repeated=JsonDocument.Parse(await repeat.Content.ReadAsStringAsync())) Assert.Equal(operationId,repeated.RootElement.GetProperty("id").GetGuid());
+            using var list=await Call(HttpMethod.Get,"/credentials"); Assert.Equal(HttpStatusCode.OK,list.StatusCode);
+            Assert.Equal("\"v2\"",list.Headers.ETag?.ToString());
+            var metadata=await list.Content.ReadAsStringAsync(); Assert.False(metadata.Contains(secret,StringComparison.Ordinal));
+            using (var json=JsonDocument.Parse(metadata)) Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+            using var poll=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}"); Assert.Equal(HttpStatusCode.OK,poll.StatusCode);
+            using var missing=await Call(HttpMethod.Get,$"/credential-operations/{Guid.NewGuid():D}"); Assert.Equal(HttpStatusCode.NotFound,missing.StatusCode);
+            var traffic=relay.DirectRequests;
+            using var unauthorized=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),body,subject:"agent"); Assert.Equal(HttpStatusCode.Forbidden,unauthorized.StatusCode);
+            using var noScope=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),body,scope:null); Assert.Equal(HttpStatusCode.Forbidden,noScope.StatusCode);
+            using var stale=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v1\"",Guid.NewGuid().ToString(),body); Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
+            using var invalid=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),"{\"slot\":\"inbound-hmac\",\"value\":\"bad\"}"); Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+            using var oversized=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),new string('x',32769)); Assert.Equal(HttpStatusCode.RequestEntityTooLarge,oversized.StatusCode);
+            Assert.Equal(traffic,relay.DirectRequests);
+            using var revoke=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString()); Assert.Equal(HttpStatusCode.Accepted,revoke.StatusCode);
+            using var outbound=await Call(HttpMethod.Put,"/credentials/outbound-api-key","\"v3\"",Guid.NewGuid().ToString(),"{\"slot\":\"outbound-api-key\",\"value\":\"token-example\"}"); Assert.Equal(HttpStatusCode.Accepted,outbound.StatusCode);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
+                await using var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text) TO {PostgresFixture.Quote(db.ApplicationRole)}",owner);
+                await grant.ExecuteNonQueryAsync();
+            }
+            var beforeUnsafe=relay.DirectRequests;
+            using var unsafeRole=await Call(HttpMethod.Put,"/credentials/outbound-api-key","\"v4\"",Guid.NewGuid().ToString(),"{\"slot\":\"outbound-api-key\",\"value\":\"new-token\"}");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,unsafeRole.StatusCode); Assert.Equal(beforeUnsafe,relay.DirectRequests);
+            }
+        }
+        finally
+        {
+            await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
+            fence.Delete(); files.Delete(true);
+        }
+    }
+}
