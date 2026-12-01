@@ -10,13 +10,14 @@ var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
 if (args.Length > 0)
 {
-    var local = args.Length == 1 && args[0] == "--local-bootstrap";
+    var local = args.Length == 1 && args[0] is "--local-bootstrap" or "--local-workload-bootstrap";
     try
     {
         if (!local) throw new ArgumentException();
         string Setting(string name) => Environment.GetEnvironmentVariable("LocalBootstrap__" + name) ?? throw new ArgumentException();
         var options = new LocalBootstrapOptions(Setting("AdminConnectionString"), Setting("DatabaseName"),
-            Setting("ProjectId"), Setting("MigratorSecretFile"), Setting("ApplicationSecretFile"));
+            Setting("ProjectId"), Setting("MigratorSecretFile"), Setting("ApplicationSecretFile"),
+            Environment.GetEnvironmentVariable("LocalBootstrap__WorkloadSecretDirectory"), args[0] == "--local-workload-bootstrap");
         await LocalDatabaseBootstrap.RunAsync(options, CancellationToken.None);
         ProcessDiagnostic.Write(Console.Out, "crm-bootstrap", "bootstrap_completed", correlationId, status: "bootstrapped");
         return 0;

@@ -32,7 +32,7 @@ platform.commit_install_approval(uuid,uuid,bigint,text,text,bytea,text[],text,te
 
 Provision and confirm exactly one initial inbound credential using the [proof-key operator procedure](09-OPENBAO.md). The service rereads the persisted manifest, detached signature, exact receipt URL, canonical origin and operator key. It verifies the signature without retaining the evidence-read transaction. Finalization locks publisher trust before the installation, rechecks live eligibility and exact provenance, locks the confirmed credential, and atomically commits the grants, audit, revision and new challenge. A successful response is the materialized installation with a strong ETag and state pending_approval. Read back the installation after an uncertain commit. A retry with the former ETag returns 412 if the approval committed. Failure of the audit write rolls back all approval effects.
 
-The persisted challenge has a fresh nonce, operation ID, challenge ID, five-minute deadline and zero reserved sends. Initial approval permits no credential use or delivery by itself. The sender, receiver, revocation reconciliation and activation transaction are separate rollout gates. Every future claim, send and consume must recheck anchor revision/status, credential eligibility, approval binding, lifecycle and deadline. The stock local Compose bootstrap rejects extra database ACL grantees on warm startup. This topology and its ingress are operator-managed and have not been deployed.
+The persisted challenge has a fresh nonce, operation ID, challenge ID, five-minute deadline and zero reserved sends. Initial approval permits no credential use or delivery by itself. The sender, receiver, revocation reconciliation and activation transaction are separate rollout gates. Every future claim, send and consume must recheck anchor revision/status, credential eligibility, approval binding, lifecycle and deadline. Production ingress and workload deployment remain operator-managed.
 
 ### Disable an installation
 
@@ -78,3 +78,23 @@ Schedule preparation and dispatch per tenant frequently enough for the 300-secon
 For remediation, give the operator read access to `integration.challenge_remediations` and USAGE on schema `integration` if queue inspection is required. In a tenant-scoped transaction set `crm.tenant_id` and inspect installation, operation, reason and correlation for rows with `successor_operation IS NULL`. Provision and confirm a fresh inbound key before running restart. A repeated restart returns the recorded successor. Rollback of migration 340 requires an empty challenge history. Preserve populated databases for forward repair.
 
 The local HTTPS receiver exercises the callback contract independently. Cross-host DemoModule acceptance and restore drills are outstanding. Production requires an official patched OpenBao image.
+
+## Isolated PostgreSQL workload bootstrap
+
+Run `python3 -m unittest discover -s tests/Local -p test_workload_compose.py` from the repository root to rehearse cold and warm provisioning. The test uses a private temporary directory, a fresh Compose project and the pinned PostgreSQL image. It runs the root Compose configuration with `infra/compose/workload-bootstrap.yaml`, then removes its project, volume and temporary credentials.
+
+The overlay runs database bootstrap first, followed by migrations and `crm-workload-bootstrap`. This last administrative job creates the logins and grants together in one database transaction. A second invocation authenticates each login and validates its grants. A changed password, removed routine grant, additional grant, role membership or unexpected database grantee fails closed. Investigate the discrepancy before restarting workers. Keep the same overlay for warm starts of a provisioned volume.
+
+`ensure_workload_secret_state` publishes seven independently generated password and connection-file pairs in a sibling `.workloads` directory with a project-bound manifest. The two administrative bootstrap jobs receive password files through read-only mounts. For an isolated workload test, mount only that workload's `crm_<name>_connection` file into its process. The approval service also uses the regular application connection for authorization. The operator retains custody of OpenBao AppRole, wrapping and MAC material separately.
+
+| Database login | Workload |
+| --- | --- |
+| `crm_discovery` | Discovery poll |
+| `crm_approval` | Approval verifier |
+| `crm_proof` | Pending proof-key confirmation |
+| `crm_reconcile` | Publisher revocation reconciliation |
+| `crm_prepare` | Initial challenge preparation |
+| `crm_dispatch` | Initial challenge delivery and consumption |
+| `crm_restart` | Challenge restart |
+
+The overlay provisions PostgreSQL only. Running the worker processes, exposing ingress and establishing OpenBao custody require separate setup. Production rollout remains gated on the approved patched image and acceptance drills.

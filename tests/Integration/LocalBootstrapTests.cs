@@ -48,6 +48,8 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         var output = result.StandardOutput + result.StandardError;
         foreach (var value in new[] { File.ReadAllText(secrets.MigratorFile), File.ReadAllText(secrets.ApplicationFile), new NpgsqlConnectionStringBuilder(database.GetConnectionString()).Password! })
             Assert.False(output.Contains(value, StringComparison.Ordinal), "Credential appeared in diagnostics.");
+        foreach (var file in Directory.GetFiles(secrets.DirectoryPath, "crm_*_password"))
+            Assert.False(output.Contains(File.ReadAllText(file), StringComparison.Ordinal), "Workload credential appeared in diagnostics.");
         Assert.Equal(success ? 0 : 1, result.ExitCode);
         using var json = JsonDocument.Parse(output);
         Assert.Equal("crm-bootstrap", json.RootElement.GetProperty("service").GetString());
@@ -102,7 +104,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         Assert.False(applicationCanCreateSchema);
         Assert.True(await Check("SELECT has_database_privilege(current_user,current_database(),'CREATE')", "crm_migrator"));
         Assert.True(await Check("SELECT NOT EXISTS(SELECT FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname=current_database() AND a.grantee=0)"));
-        Assert.True(await Check("SELECT count(*)=17 FROM platform.\"__EFMigrationsHistory\"", "crm_app"));
+        Assert.True(await Check("SELECT count(*)=43 FROM platform.\"__EFMigrationsHistory\"", "crm_app"));
         var logs = (await database.GetLogsAsync());
         foreach (var value in new[] { File.ReadAllText(secrets.ApplicationFile), File.ReadAllText(secrets.MigratorFile) })
             Assert.False((logs.Stdout + logs.Stderr).Contains(value, StringComparison.Ordinal), "Credential appeared in database logs.");
@@ -118,16 +120,40 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
             if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
+        AssertSafe(await Bootstrap(directory, provision: true), false);
+        await using (var maintenance = new NpgsqlConnection(database.GetConnectionString()))
+        {
+            await maintenance.OpenAsync();
+            await using var catalog = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_database WHERE datname='crm')", maintenance);
+            Assert.False((bool)(await catalog.ExecuteScalarAsync())!);
+        }
         AssertSafe(await Bootstrap(directory), true);
+        AssertSafe(await Bootstrap(directory, provision: true), false);
+        Assert.False(await Check("SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='crm_proof')"));
         Assert.Equal(0, (await MigratorProcess.RunAsync(Connection("crm_migrator"), "crm_app")).ExitCode);
         AssertSafe(await Bootstrap(directory, provision: true), true);
         AssertSafe(await Bootstrap(directory), true);
+        AssertSafe(await Bootstrap(directory, provision: true), true);
         AssertSafe(await Bootstrap(), false);
+        var passwordFile = Path.Combine(directory, "crm_proof_password");
+        var original = File.ReadAllText(passwordFile);
+        File.WriteAllText(passwordFile, Guid.NewGuid().ToString("N"));
+        AssertSafe(await Bootstrap(directory), false);
+        File.WriteAllText(passwordFile, original);
+        await Sql("REVOKE USAGE ON SCHEMA platform FROM crm_proof; GRANT USAGE ON SCHEMA platform TO PUBLIC");
+        AssertSafe(await Bootstrap(directory), false);
+        await Sql("REVOKE USAGE ON SCHEMA platform FROM PUBLIC; GRANT USAGE ON SCHEMA platform TO crm_proof");
+        await Sql("GRANT SELECT ON platform.memberships TO crm_prepare");
+        AssertSafe(await Bootstrap(directory), false);
+        await Sql("REVOKE SELECT ON platform.memberships FROM crm_prepare");
         await Sql("REVOKE EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) FROM crm_proof");
         AssertSafe(await Bootstrap(directory, provision: true), false);
         Assert.False(await Check("SELECT has_function_privilege('crm_proof','platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid)','EXECUTE')"));
         await Sql("GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO crm_proof,crm_dispatch");
         AssertSafe(await Bootstrap(directory), false);
+        var logs = await database.GetLogsAsync();
+        foreach (var file in Directory.GetFiles(directory, "crm_*_password"))
+            Assert.False((logs.Stdout + logs.Stderr).Contains(File.ReadAllText(file), StringComparison.Ordinal), "Workload credential appeared in PostgreSQL logs.");
     }
     [Fact]
     public async Task Partial_bootstrap_retries_without_reset()
@@ -202,7 +228,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         AssertSafe(await Bootstrap(), false);
         Assert.True(await Check(ownerPreserved), "Bootstrap silently repaired relation/schema ownership.");
         Assert.True(await Check("SELECT count(*)=1 AND min(id)=42 FROM public.sentinel"));
-        Assert.True(await Check("SELECT count(*)=17 FROM platform.\"__EFMigrationsHistory\""));
+        Assert.True(await Check("SELECT count(*)=43 FROM platform.\"__EFMigrationsHistory\""));
     }
 
 }
