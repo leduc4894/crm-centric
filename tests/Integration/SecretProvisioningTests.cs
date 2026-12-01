@@ -126,15 +126,23 @@ public sealed class SecretProvisioningTests : IAsyncLifetime
             await release.Task.WaitAsync(TimeSpan.FromSeconds(15));
             return await Store(t, i, d).CreateOwnedAsync(r, op, v, ct);
         })));
+        SecretReference reference;
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal("pending", (await Provision(Service())).State);
             await Expire();
-            Assert.Equal("active", (await Provision(Service())).State);
+            var winner = await Provision(Service());
+            Assert.Equal("active", winner.State);
+            reference = Assert.IsType<SecretReference>(winner.Reference);
         }
         finally { release.TrySetResult(); }
         Assert.Equal("PROVISION_LEASE_LOST", (await first).Reason);
+        var stored = await Store(tenant, installation, SecretDirection.Inbound).ReadAsync(reference, default);
+        Assert.Equal(SecretStatus.Success, stored.Status);
+        Assert.Equal(1, stored.Version);
+        Assert.Equal(operation, stored.OperationId);
+        Assert.True(CryptographicOperations.FixedTimeEquals(value, stored.Value.Span));
         Assert.Equal("active", await Status());
         Assert.Equal(1L, await Sql("SELECT count(*) FROM integration.credential_bindings"));
         Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE action='secret.binding.activated'"));
@@ -142,10 +150,67 @@ public sealed class SecretProvisioningTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CreationAuditRollbackRequiresOriginalProvisionRequest()
+    {
+        await Sql("ALTER TABLE audit.entries ADD CONSTRAINT fixture_failure CHECK(action <> 'secret.binding.created')");
+        var result = await Provision(Service((_, _, _) => throw new InvalidOperationException("Missing intent")));
+        Assert.Equal("failed", result.State);
+        Assert.Equal("PROVISION_UNAVAILABLE", result.Reason);
+        Assert.NotEqual(Guid.Empty, result.CorrelationId);
+        Assert.Null(await Status());
+        Assert.Equal("PROVISION_NOT_FOUND", (await Recover(Service())).Reason);
+        await Sql("ALTER TABLE audit.entries DROP CONSTRAINT fixture_failure");
+        Assert.Equal("active", (await Provision(Service())).State);
+    }
+
+    [Fact]
+    public async Task LostIntentCommitAcknowledgmentReturnsUnknownAndSamePayloadCanRetry()
+    {
+        await Sql("""
+            CREATE FUNCTION integration.hold_intent_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_advisory_xact_lock(49851); RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER hold_intent_commit AFTER INSERT ON integration.credential_bindings
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION integration.hold_intent_commit()
+            """);
+        await using var observer = new NpgsqlConnection(postgres.AdminConnectionString);
+        await observer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(observer, "SELECT pg_advisory_lock(49851)");
+        var settings = new NpgsqlConnectionStringBuilder(postgres.ApplicationConnectionString);
+        await using var gate = new PostgresReplyGate(settings.Port);
+        settings.Host = "127.0.0.1";
+        settings.Port = gate.Port;
+        settings.Pooling = false;
+        await using var proxied = NpgsqlDataSource.Create(settings.ConnectionString);
+        var response = Provision(new(proxied, Store, key));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var blocked = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+                AND lower(trim(query)) LIKE 'commit%')
+            """, observer);
+        blocked.Parameters.Add(new NpgsqlParameter { Value = postgres.ApplicationRole });
+        while (await blocked.ExecuteScalarAsync(timeout.Token) is not true)
+            await Task.Delay(25, timeout.Token);
+        gate.HoldReplies();
+        await PostgresFixture.ExecuteAsync(observer, "SELECT pg_advisory_unlock(49851)");
+        await gate.ReplyWithheld.WaitAsync(timeout.Token);
+        gate.Disconnect();
+
+        var result = await response.WaitAsync(timeout.Token);
+        Assert.Equal("unknown", result.State);
+        Assert.Equal("PROVISION_COMMIT_UNKNOWN", result.Reason);
+        Assert.NotEqual(Guid.Empty, result.CorrelationId);
+        Assert.Equal("pending", await Status());
+        await Expire();
+        Assert.Equal("active", (await Provision(Service())).State);
+    }
+
+    [Fact]
     public async Task CrashAfterWriteBeforeDbCommitRecovers()
     {
         await Sql("ALTER TABLE audit.entries ADD CONSTRAINT fixture_failure CHECK(action <> 'secret.binding.activated')");
-        Assert.Equal("PROVISION_UNAVAILABLE", (await Provision(Service())).Reason);
+        var result = await Provision(Service());
+        Assert.Equal("pending", result.State);
+        Assert.Equal("PROVISION_UNAVAILABLE", result.Reason);
         Assert.Equal("pending", await Status());
         await Sql("ALTER TABLE audit.entries DROP CONSTRAINT fixture_failure");
         await Expire();

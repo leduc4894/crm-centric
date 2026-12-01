@@ -48,6 +48,8 @@ public sealed class SecretProvisioner
         var fence = Guid.NewGuid();
         SecretReference reference;
         byte[] expected;
+        var confirmedState = "failed";
+        var awaitingCommit = false;
         try
         {
             var mac = payload.HasValue ? PayloadMac(tenant, operationId, payload.Value) : null;
@@ -74,7 +76,7 @@ public sealed class SecretProvisioner
                 await using var claim = Command(connection, "SELECT platform.claim_secret_intent($1,$2,$3,$4,$5,$6)",
                     tenant, installation, reference.Id, issuer, subject, fence);
                 if (await claim.ExecuteScalarAsync(ct) is not true) return new(state, "PROVISION_BUSY", correlation, reference);
-                await tx.CommitAsync(ct);
+                await CommitAsync(tx, state);
             }
 
             var store = resolve(tenant, installation, direction);
@@ -88,14 +90,32 @@ public sealed class SecretProvisioner
                 await using var finish = Command(connection, "SELECT platform.finish_secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",
                     tenant, installation, reference.Id, issuer, subject, fence, state, correlation);
                 if (await finish.ExecuteScalarAsync(ct) is not true) return new("pending", "PROVISION_LEASE_LOST", correlation);
-                await tx.CommitAsync(ct);
+                await CommitAsync(tx, state);
                 return new(state, reason, correlation, reference);
             }
         }
         catch (UnauthorizedAccessException) { return new("failed", "PROVISION_NOT_FOUND", correlation); }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
+        catch (PostgresException e) when (confirmedState == "failed" && e.SqlState == PostgresErrorCodes.UniqueViolation)
         { return new("conflict", "PROVISION_CONFLICT", correlation); }
-        catch (NpgsqlException) { return new("pending", "PROVISION_UNAVAILABLE", correlation); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            // Server-reported integrity and serialization failures definitively abort COMMIT.
+            var rejected = ex is PostgresException pg &&
+                (pg.SqlState.StartsWith("23", StringComparison.Ordinal) ||
+                 pg.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected);
+            if (awaitingCommit && !rejected) return new("unknown", "PROVISION_COMMIT_UNKNOWN", correlation);
+            return new(confirmedState, "PROVISION_UNAVAILABLE", correlation);
+        }
+
+        async Task CommitAsync(NpgsqlTransaction tx, string state)
+        {
+            ct.ThrowIfCancellationRequested();
+            awaitingCommit = true;
+            // Once COMMIT is sent, wait for its acknowledgment even if the caller disconnects.
+            await tx.CommitAsync(CancellationToken.None);
+            confirmedState = state;
+            awaitingCommit = false;
+        }
     }
 
     private async Task<(string State, string Reason)> VerifyStorageAsync(IOperationSecretStore store,
