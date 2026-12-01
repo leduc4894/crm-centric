@@ -527,4 +527,137 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.False(row.GetBoolean(0)); Assert.False(row.GetBoolean(1));
     }
 
+    private sealed class RevokeDuringRead(IDirectOperationSecretStore inner, Func<Task> revoke, bool failAfterRevoke = false) : IDirectOperationSecretStore
+    {
+        public async Task<SecretResult> ReadAsync(Guid operation, CancellationToken ct)
+        {
+            var result=await inner.ReadAsync(operation,ct);
+            await revoke();
+            return failAfterRevoke ? new SecretResult(SecretStatus.Unavailable,"OPENBAO_UNAVAILABLE",Guid.NewGuid()) : result;
+        }
+        public Task<SecretResult> CreateAsync(Guid operation, ReadOnlyMemory<byte> value, CancellationToken ct) => inner.CreateAsync(operation,value,ct);
+    }
+
+    [Fact]
+    public async Task RevokeDuringRecoveryPermanentlyFencesClaimAndReleasesSlot()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var first=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var writeRequest=Guid.NewGuid();
+            var pending=await first.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",writeRequest,1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            var revoker=new DirectCredentialRevocation(database);
+            var revokeRequest=Guid.NewGuid(); DirectProvisionResult? revokeResult=null;
+            var interrupted=new RevokeDuringRead(store,async () => revokeResult=await revoker.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",revokeRequest,1,default));
+            var recovering=new DirectCredentialProvisioner(database,worker,(_,_,_)=>interrupted,key);
+            var outcome=await recovering.ReconcileAsync(tenant,connection,pending.OperationId!.Value,default);
+            Assert.NotNull(revokeResult);
+            Assert.Equal("revoked",revokeResult.State);
+            Assert.Equal("revoked",outcome.State);
+            var replay=await revoker.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",revokeRequest,1,default);
+            Assert.Equal(revokeResult.OperationId,replay.OperationId); Assert.Equal("revoked",replay.State);
+            Assert.Equal("revoked",await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId.Value));
+            var workerOnly=new DirectCredentialProvisioner(worker,worker,(_,_,_)=>throw new InvalidOperationException("Provider must not be called"),key);
+            Assert.Equal("revoked",(await workerOnly.ReconcileAsync(tenant,connection,pending.OperationId.Value,default)).State);
+            var replayWrite=await first.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",writeRequest,1,value,default);
+            Assert.Equal("revoked",replayWrite.State); Assert.Equal("DIRECT_CREDENTIAL_REVOKED",replayWrite.Reason);
+            var normal=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var replacement=await normal.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,value,default);
+            Assert.Equal("published",replacement.State);
+        }
+    }
+
+    [Fact]
+    public async Task RevokePublishedCredentialRetiresReferenceAndProtectsIdempotency()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var writeRequest=Guid.NewGuid();
+            var saved=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",writeRequest,1,value,default);
+            Assert.Equal("published",saved.State);
+            var revoke=new DirectCredentialRevocation(database); var request=Guid.NewGuid();
+            Assert.Equal("conflict",(await revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",writeRequest,2,default)).State);
+            var stale=await revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,default);
+            Assert.Equal("stale",stale.State);
+            var denied=await revoke.RevokeAsync("issuer","wrong-subject",tenant,connection,"inbound-hmac",request,2,default);
+            Assert.Equal("DIRECT_CREDENTIAL_FORBIDDEN",denied.Reason);
+            var foreign=await revoke.RevokeAsync("issuer","subject",Guid.NewGuid(),connection,"inbound-hmac",request,2,default);
+            Assert.Equal("DIRECT_CREDENTIAL_FORBIDDEN",foreign.Reason);
+            var result=await revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,2,default);
+            Assert.Equal("revoked",result.State); Assert.NotNull(result.OperationId);
+            var replay=await revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,2,default);
+            Assert.Equal(result.OperationId,replay.OperationId);
+            var changed=await revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,3,default);
+            Assert.Equal("conflict",changed.State);
+            await using var wc=await worker.OpenConnectionAsync(); await using var tx=await wc.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",wc,tx)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var q=new NpgsqlCommand("SELECT platform.direct_credential_cleanup_slot($1,$2,$3),platform.direct_credential_cleanup_slot($1,$2,$4)",wc,tx);
+            q.Parameters.AddWithValue(tenant);q.Parameters.AddWithValue(connection);q.Parameters.AddWithValue(saved.OperationId!.Value);q.Parameters.AddWithValue(result.OperationId!.Value);
+            await using var row=await q.ExecuteReaderAsync();Assert.True(await row.ReadAsync());Assert.Equal("inbound-hmac",row.GetString(0));Assert.True(row.IsDBNull(1));
+        }
+    }
+
+    [Fact]
+    public async Task RevocationLedgerBlocksUnsafeRollback()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            Assert.Equal("published",(await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default)).State);
+            Assert.Equal("revoked",(await new DirectCredentialRevocation(database).RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,default)).State);
+            await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+            var options=new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Platform.Infrastructure.Persistence.PlatformDbContext>()
+                .UseNpgsql(owner,p=>p.MigrationsHistoryTable(Platform.Infrastructure.Persistence.PlatformDbContext.HistoryTable,Platform.Infrastructure.Persistence.PlatformDbContext.HistorySchema)).Options;
+            await using var context=new Platform.Infrastructure.Persistence.PlatformDbContext(options);
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync("20261201055000_DirectCredentialRetirement"));
+            Assert.Equal("DIRECT_CREDENTIAL_REVOCATION_ROLLBACK_UNSAFE",error.MessageText);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentRevokeAndRotationCannotBothPublish()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            Assert.Equal("published",(await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default)).State);
+            var revoke=new DirectCredentialRevocation(database);
+            var rotate=service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,System.Security.Cryptography.RandomNumberGenerator.GetBytes(32),default);
+            var deletion=revoke.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,default);
+            await Task.WhenAll(rotate,deletion);
+            Assert.False(rotate.Result.State=="published" && deletion.Result.State=="revoked");
+            Assert.True(rotate.Result.State=="published" || deletion.Result.State=="revoked");
+            if (deletion.Result.State=="revoked") Assert.Contains(rotate.Result.State,new[]{"stale","revoked"});
+            if (rotate.Result.State=="published") Assert.Equal("stale",deletion.Result.State);
+        }
+    }
+
+    [Fact]
+    public async Task RevokeDuringFailedRecoveryReturnsTerminalState()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var first=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending=await first.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            var revoker=new DirectCredentialRevocation(database);
+            var fail=new RevokeDuringRead(store,async () => Assert.Equal("revoked",(await revoker.RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,default)).State),true);
+            var recovery=new DirectCredentialProvisioner(worker,worker,(_,_,_)=>fail,key);
+            var result=await recovery.ReconcileAsync(tenant,connection,pending.OperationId!.Value,default);
+            Assert.Equal("revoked",result.State);
+        }
+    }
+
 }

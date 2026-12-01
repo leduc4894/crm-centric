@@ -21,7 +21,8 @@ public static class DirectWorkerRoleGrants
               platform.direct_credential_cleanup_slot(uuid,uuid,uuid),
               platform.direct_cleanup_candidates(uuid,uuid,uuid,integer),
               platform.direct_recovery_candidates(uuid,uuid,uuid,integer),
-              platform.direct_recovery_metadata(uuid,uuid,uuid) TO {role};
+              platform.direct_recovery_metadata(uuid,uuid,uuid),
+              platform.direct_recovery_terminal(uuid,uuid,uuid) TO {role};
             """, connection);
         await grant.ExecuteNonQueryAsync(ct);
         await ValidateAsync(connection, workerRole, ct);
@@ -54,7 +55,8 @@ public static class DirectWorkerRoleGrants
                     'platform.direct_credential_cleanup_slot(uuid,uuid,uuid)'::regprocedure,
                     'platform.direct_cleanup_candidates(uuid,uuid,uuid,integer)'::regprocedure,
                     'platform.direct_recovery_candidates(uuid,uuid,uuid,integer)'::regprocedure,
-                    'platform.direct_recovery_metadata(uuid,uuid,uuid)'::regprocedure))))
+                    'platform.direct_recovery_metadata(uuid,uuid,uuid)'::regprocedure,
+                    'platform.direct_recovery_terminal(uuid,uuid,uuid)'::regprocedure))))
             """, connection);
         command.Parameters.AddWithValue("role", workerRole);
         if (await command.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("DIRECT_WORKER_ROLE_INVALID");

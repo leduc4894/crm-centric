@@ -20,6 +20,17 @@ public static class DirectCredentialStore
         return await ReadAsync(command, ct);
     }
 
+    public static async Task<DirectCredentialOperation> RevokeAsync(NpgsqlConnection db, NpgsqlTransaction tx,
+        Guid tenant, Guid connection, string slot, Guid idempotencyKey, long expectedVersion,
+        string issuer, string subject, string correlationId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT status,operation_id FROM platform.revoke_direct_credential($1,$2,$3,$4,$5,$6,$7,$8)", db, tx);
+        foreach (object value in new object[] { tenant, connection, slot, idempotencyKey, expectedVersion, issuer, subject, correlationId })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        return await ReadAsync(command, ct);
+    }
+
     public static async Task<DirectCredentialOperation> PollAsync(NpgsqlConnection db, NpgsqlTransaction tx,
         Guid tenant, Guid connection, Guid operationId, string issuer, string subject, CancellationToken ct)
     {
