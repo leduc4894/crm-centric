@@ -56,7 +56,8 @@ internal static class DirectCredentialEndpoints
                     SELECT current_user=session_user AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole
                       AND NOT has_function_privilege(current_user,'platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text)','EXECUTE')
                       AND NOT has_function_privilege(current_user,'platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE')
-                      AND (SELECT count(*)=2 AND NOT bool_or(has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+                      AND (SELECT count(*)=2 AND NOT bool_or(has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+                                                           OR has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES'))
                            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                            WHERE n.nspname='integration' AND c.relname IN ('direct_credential_bindings','direct_credential_operations'))
                     FROM pg_catalog.pg_roles r WHERE r.rolname=current_user

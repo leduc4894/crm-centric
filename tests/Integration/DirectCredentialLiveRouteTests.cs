@@ -152,6 +152,22 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();
+                await using var grantColumn=new NpgsqlCommand($"GRANT UPDATE (status) ON integration.direct_credential_bindings TO {PostgresFixture.Quote(db.ApplicationRole)}",owner);
+                await grantColumn.ExecuteNonQueryAsync();
+            }
+            var beforeColumn=relay.DirectRequests;
+            using (var unsafeColumn=await Call(HttpMethod.Put,"/credentials/outbound-api-key","\"v4\"",Guid.NewGuid().ToString(),"{\"slot\":\"outbound-api-key\",\"value\":\"column-test\"}"))
+                Assert.Equal(HttpStatusCode.ServiceUnavailable,unsafeColumn.StatusCode);
+            Assert.Equal(beforeColumn,relay.DirectRequests);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
+                await using var revokeColumn=new NpgsqlCommand($"REVOKE UPDATE (status) ON integration.direct_credential_bindings FROM {PostgresFixture.Quote(db.ApplicationRole)}",owner);
+                await revokeColumn.ExecuteNonQueryAsync();
+            }
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
                 await using var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text) TO {PostgresFixture.Quote(db.ApplicationRole)}",owner);
                 await grant.ExecuteNonQueryAsync();
             }
