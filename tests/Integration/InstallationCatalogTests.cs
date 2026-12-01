@@ -56,6 +56,40 @@ public sealed class InstallationCatalogTests
             Assert.Equal(0L, await Query(owner, "SELECT count(*) FROM integration.manifest_snapshots"));
             await Query(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
             Assert.Equal(manifest, (byte[]) (await Query(owner, "SELECT manifest FROM integration.manifest_snapshots"))!);
+            var contracts = Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts");
+            var sample = await File.ReadAllBytesAsync(Path.Combine(contracts, "demo-module.manifest.json"));
+            var pins = await ManifestSchemas.ReadAsync(sample, new Uri("https://demo.example.net/manifest"),
+                (uri, token) => File.ReadAllBytesAsync(Path.Combine(contracts, Path.GetFileName(uri.AbsolutePath)), token), default);
+            byte[] Release(string version, string displayName = "Demo")
+            {
+                var doc = System.Text.Json.Nodes.JsonNode.Parse(sample)!;
+                doc["version"] = version;
+                doc["displayName"] = displayName;
+                return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(doc);
+            }
+            var fresh = Guid.NewGuid();
+            await Query(owner, "INSERT INTO integration.installations(tenant_id,id) VALUES($1,$2)", tenant,fresh);
+            Task<string> Stage(string version, string name = "Demo") => store.StageVerifiedAsync(tenant, fresh, Release(version,name), pins,
+                "issuer", "subject", Guid.NewGuid(), default);
+            Assert.Equal("INSTALLATION_STAGED", await Stage("1.9.0"));
+            Assert.Equal("INSTALLATION_STAGED", await Stage("1.9.0"));
+            Assert.Equal("INSTALLATION_STAGED", await Stage("1.10.0"));
+            Assert.Equal("INSTALLATION_RELEASE_STALE", await Stage("1.9.1"));
+            Assert.Equal("INSTALLATION_RELEASE_STALE", await Stage("1.10.0", "Different bytes"));
+            Assert.Equal(4, await Query(owner, "SELECT jsonb_array_length(schema_bundle) FROM integration.manifest_snapshots WHERE installation_id=$1 LIMIT 1", fresh));
+            var stored = (byte[])(await Query(owner, """
+                SELECT decode(pin->>'Bytes','base64') FROM integration.manifest_snapshots,
+                    LATERAL jsonb_array_elements(schema_bundle) AS pin WHERE installation_id=$1 AND pin->>'Sha256'=$2 LIMIT 1
+                """, fresh, pins[0].Sha256))!;
+            Assert.Equal(pins[0].Bytes, stored);
+            Assert.Equal(2L, await Query(owner, "SELECT count(*) FROM integration.manifest_snapshots WHERE installation_id=$1", fresh));
+            var competing = await Task.WhenAll(Stage("2.0.0"), Stage("3.0.0"));
+            Assert.Equal("INSTALLATION_STAGED", competing[1]);
+            Assert.Equal("3.0.0", await Query(owner, """
+                SELECT convert_from(s.manifest,'UTF8')::jsonb->>'version' FROM integration.installations i
+                JOIN integration.manifest_snapshots s ON (s.tenant_id,s.installation_id,s.manifest_hash)=(i.tenant_id,i.id,i.candidate_hash)
+                WHERE i.tenant_id=$1 AND i.id=$2
+                """, tenant,fresh));
             var denied = await Assert.ThrowsAsync<PostgresException>(() => Query(app, "DELETE FROM integration.manifest_snapshots"));
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
         }

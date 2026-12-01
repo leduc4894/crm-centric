@@ -77,7 +77,7 @@ internal static class ManifestSchemas
         {
             using var document = JsonDocument.Parse(bytes, new() { MaxDepth = 8, AllowDuplicateProperties = false });
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !SchemaContract.Value.Validate(bytes)) throw new InvalidDataException("SCHEMA_INVALID");
+            if (!SchemaContract.Value.Validate(bytes)) throw new InvalidDataException("SCHEMA_INVALID");
             var budget = 8192;
             Walk(root, root, 0, panel, ref budget);
         }
@@ -92,6 +92,8 @@ internal static class ManifestSchemas
         if (depth > 8 || --budget < 0) throw new InvalidDataException("SCHEMA_DEPTH_INVALID");
         if (schema.ValueKind is JsonValueKind.True or JsonValueKind.False && !panel) return;
         if (schema.ValueKind != JsonValueKind.Object) throw new InvalidDataException("SCHEMA_INVALID");
+        if (panel && !schema.TryGetProperty("type", out _) && !schema.TryGetProperty("$ref", out _))
+            throw new InvalidDataException("PANEL_SCHEMA_UNSUPPORTED");
         foreach (var property in schema.EnumerateObject())
         {
             var name = property.Name;

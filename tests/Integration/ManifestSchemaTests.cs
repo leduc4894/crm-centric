@@ -29,6 +29,18 @@ public sealed class ManifestSchemaTests
             ManifestSchemas.ReadAsync(manifest, Source, (_, _) => Task.FromResult("{}"u8.ToArray()), default))).Message);
     }
 
+    [Fact]
+    public async Task PanelMustDescribeARenderableType()
+    {
+        var doc = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(Contracts, "demo-module.manifest.json")))!;
+        byte[] unsupported = "{}"u8.ToArray();
+        doc["panels"]![0]!["outputSchema"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(unsupported));
+        Task<byte[]> Fetch(Uri uri, CancellationToken cancellation) => uri.AbsolutePath.EndsWith("demo-panel.schema.json")
+            ? Task.FromResult(unsupported) : File.ReadAllBytesAsync(Path.Combine(Contracts, Path.GetFileName(uri.AbsolutePath)), cancellation);
+        Assert.Equal("PANEL_SCHEMA_UNSUPPORTED", (await Assert.ThrowsAsync<InvalidDataException>(() =>
+            ManifestSchemas.ReadAsync(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(doc), Source, Fetch, default))).Message);
+    }
+
     [Theory]
     [InlineData("""{"type":"unknown"}""")]
     [InlineData("""{"$ref":"https://external.example/schema"}""")]
