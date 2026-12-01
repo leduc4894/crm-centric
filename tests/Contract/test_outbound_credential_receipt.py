@@ -26,3 +26,17 @@ class OutboundReceiptContract(unittest.TestCase):
                       dict(version=2), dict(signature="!"), dict(accessToken="unexpected")):
             with self.subTest(patch=patch):
                 self.assertFalse(validator.is_valid(receipt | patch))
+
+    def test_proof_request_carries_only_attempt_metadata(self):
+        schemas = Path(__file__).resolve().parents[2] / "docs" / "contracts"
+        request = json.loads((schemas / "outbound-credential-proof-request.schema.json").read_text())
+        receipt = json.loads((schemas / "fixtures" / "outbound-credential-receipt.json").read_text())["receipt"]
+        validator = Draft202012Validator(request, format_checker=FormatChecker())
+        challenge = {name: receipt[name] for name in ("version", "operationId", "enrollmentRevision", "nonce", "expiresAt")}
+        self.assertTrue(validator.is_valid(challenge))
+        for name in challenge:
+            with self.subTest(missing=name):
+                self.assertFalse(validator.is_valid({key: value for key, value in challenge.items() if key != name}))
+        for name in ("tenantId", "installationId", "purpose", "issuer", "accessToken", "clientSecret"):
+            with self.subTest(extra=name):
+                self.assertFalse(validator.is_valid(challenge | {name: "unexpected"}))
