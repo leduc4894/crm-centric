@@ -44,6 +44,7 @@ public static class DatabaseRoleGrants
             SELECT EXISTS (
               SELECT FROM pg_roles WHERE rolname = @role AND rolname <> current_user
                 AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+                AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid)
                 AND NOT EXISTS (SELECT FROM pg_roles privileged WHERE (privileged.rolsuper OR privileged.rolbypassrls) AND pg_has_role(@role, privileged.oid, 'MEMBER'))
             ) AND (
               SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))

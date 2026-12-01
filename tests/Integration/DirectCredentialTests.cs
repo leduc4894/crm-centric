@@ -153,6 +153,121 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
     }
 
     [Fact]
+    public async Task ReservationRetainsItsExpectedVersionAfterConnectionChanges()
+    {
+        var id=await CreateDraft();
+        var result=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32],1);
+        Assert.NotNull(result.Operation);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var tx=await c.BeginTransactionAsync();
+        await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx))
+        { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+        await using(var update=new NpgsqlCommand("UPDATE integration.direct_connections SET version=2 WHERE tenant_id=$1 AND id=$2",c,tx))
+        { update.Parameters.AddWithValue(tenant); update.Parameters.AddWithValue(id); await update.ExecuteNonQueryAsync(); }
+        await using var read=new NpgsqlCommand("SELECT expected_version FROM integration.direct_credential_operations WHERE tenant_id=$1 AND id=$2",c,tx);
+        read.Parameters.AddWithValue(tenant);read.Parameters.AddWithValue(result.Operation.Value);
+        Assert.Equal(1L,await read.ExecuteScalarAsync());
+        await tx.CommitAsync();
+    }
+
+    [Theory]
+    [InlineData("TABLES", "SELECT", "integration")]
+    [InlineData("FUNCTIONS", "EXECUTE", "platform")]
+    public async Task UpgradeRejectsNamedDefaultGrantsAtomically(string kind,string privilege,string schema)
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads");
+        var role="direct_default_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
+        await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
+        await using(var grant=new NpgsqlCommand($"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT {privilege} ON {kind} TO \"{role}\"",c)) await grant.ExecuteNonQueryAsync();
+        try
+        {
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync());
+            Assert.Equal("DIRECT_CREDENTIAL_ACL_INVALID",error.MessageText);
+            await using var check=new NpgsqlCommand("SELECT to_regclass('integration.direct_credential_operations') IS NULL",c);
+            Assert.Equal(true,await check.ExecuteScalarAsync());
+        }
+        finally
+        {
+            await using var revoke=new NpgsqlCommand($"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE {privilege} ON {kind} FROM \"{role}\"",c);
+            await revoke.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ExistingLedgerWithoutVersionAndWithOperationsBlocksUpgrade()
+    {
+        var id=await CreateDraft();
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
+        await using(var drop=new NpgsqlCommand("ALTER TABLE integration.direct_credential_operations DROP COLUMN expected_version",c)) await drop.ExecuteNonQueryAsync();
+        await using(var tx=await c.BeginTransactionAsync())
+        {
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)) {set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var seed=new NpgsqlCommand("INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint) VALUES($1,$2,$3,$4,'owner','inbound-hmac',$5)",c,tx);
+            foreach(object value in new object[]{tenant,id,Guid.NewGuid(),Issuer,new byte[32]})seed.Parameters.Add(new NpgsqlParameter{Value=value});
+            await seed.ExecuteNonQueryAsync();await tx.CommitAsync();
+        }
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync());
+        Assert.Equal("DIRECT_CREDENTIAL_UPGRADE_REVIEW_REQUIRED",error.MessageText);
+        Assert.Equal(1,await Count("integration.direct_credential_operations",tenant));
+    }
+
+    [Fact]
+    public async Task ExistingEmptyLedgerUpgradesWithoutLosingApplicationGrant()
+    {
+        var id=await CreateDraft();
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
+        await using(var drop=new NpgsqlCommand("ALTER TABLE integration.direct_credential_operations DROP COLUMN expected_version",c)) await drop.ExecuteNonQueryAsync();
+        await migrator.MigrateAsync();
+        var result=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]);
+        Assert.Equal("reserved",result.Status);Assert.NotNull(result.Operation);
+    }
+
+    [Fact]
+    public async Task ExistingLedgerWithUnexpectedNamedTableGrantBlocksUpgrade()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
+        var role="ledger_extra_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
+        await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT SELECT ON integration.direct_credential_operations TO \"{role}\"",c)) await grant.ExecuteNonQueryAsync();
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync());
+        Assert.Equal("DIRECT_CREDENTIAL_ACL_INVALID",error.MessageText);
+    }
+
+    [Fact]
+    public async Task ExistingLedgerRejectsRoleInheritingApplicationFunctionGrants()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
+        var role="ledger_inherit_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
+        await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT {Integration.Fixtures.PostgresFixture.Quote(db.ApplicationRole)} TO \"{role}\"",admin)) await grant.ExecuteNonQueryAsync();
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync());
+        Assert.Equal("DIRECT_CREDENTIAL_ACL_INVALID",error.MessageText);
+    }
+
+    [Fact]
     public async Task AuditFailureRollsBackReservation()
     {
         var id = await CreateDraft();

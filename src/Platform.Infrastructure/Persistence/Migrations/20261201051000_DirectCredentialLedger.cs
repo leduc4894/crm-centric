@@ -20,6 +20,7 @@ public sealed class DirectCredentialLedger : Migration
             actor_subject text NOT NULL,
             slot text NOT NULL CHECK(slot IN ('inbound-hmac','outbound-api-key')),
             fingerprint bytea NOT NULL CHECK(octet_length(fingerprint)=32),
+            expected_version bigint NOT NULL CHECK(expected_version>0),
             state text NOT NULL DEFAULT 'reserved' CHECK(state IN ('reserved','published','retry_required','failed','revoked')),
             created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY(tenant_id,connection_id,id),
@@ -57,7 +58,31 @@ public sealed class DirectCredentialLedger : Migration
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PreviousActions}},'connection.credential_reserved'));
 
-        CREATE FUNCTION platform.reserve_direct_credential(t uuid,conn uuid,slot_name text,request_key uuid,
+        {{ReserveRoutine}}
+        CREATE FUNCTION platform.poll_direct_credential(t uuid,conn uuid,op uuid,iss text,sub text)
+        RETURNS TABLE(status text,operation_id uuid)
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        BEGIN
+            PERFORM integration.check_direct_connection_admin(t,iss,sub);
+            RETURN QUERY SELECT o.state,o.id FROM integration.direct_credential_operations o
+                WHERE (o.tenant_id,o.connection_id,o.id,o.actor_issuer,o.actor_subject)=(t,conn,op,iss,sub);
+            IF NOT FOUND THEN RETURN QUERY SELECT 'not_found'::text,NULL::uuid; END IF;
+        END $f$;
+        CREATE FUNCTION platform.list_direct_credentials(t uuid,conn uuid,iss text,sub text)
+        RETURNS TABLE(slot text,version bigint,status text,public_key_id text)
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        BEGIN
+            PERFORM integration.check_direct_connection_admin(t,iss,sub);
+            RETURN QUERY SELECT b.slot,b.version,b.status,b.public_key_id FROM integration.direct_credential_bindings b
+                WHERE (b.tenant_id,b.connection_id)=(t,conn) AND b.status='active' ORDER BY b.slot;
+        END $f$;
+        REVOKE ALL ON FUNCTION platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text),
+            platform.poll_direct_credential(uuid,uuid,uuid,text,text), platform.list_direct_credentials(uuid,uuid,text,text) FROM PUBLIC;
+        {{VerifyFreshAcl}}
+        """);
+
+    internal const string ReserveRoutine = """
+        CREATE OR REPLACE FUNCTION platform.reserve_direct_credential(t uuid,conn uuid,slot_name text,request_key uuid,
             request_fingerprint bytea,expected_version bigint,iss text,sub text,correlation text)
         RETURNS TABLE(status text,operation_id uuid)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
@@ -86,32 +111,36 @@ public sealed class DirectCredentialLedger : Migration
                         AND o.state IN ('reserved','retry_required')) THEN
                 RETURN QUERY SELECT 'busy'::text,NULL::uuid; RETURN;
             END IF;
-            INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,actor_issuer,actor_subject,slot,idempotency_key,fingerprint)
-                VALUES(t,conn,iss,sub,slot_name,request_key,request_fingerprint) RETURNING id INTO new_id;
+            INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,actor_issuer,actor_subject,slot,idempotency_key,fingerprint,expected_version)
+                VALUES(t,conn,iss,sub,slot_name,request_key,request_fingerprint,expected_version) RETURNING id INTO new_id;
             INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id)
                 VALUES(gen_random_uuid(),t,iss,sub,'connection.credential_reserved',conn,'Credential operation reserved',correlation);
             RETURN QUERY SELECT 'reserved'::text,new_id;
         END $f$;
-        CREATE FUNCTION platform.poll_direct_credential(t uuid,conn uuid,op uuid,iss text,sub text)
-        RETURNS TABLE(status text,operation_id uuid)
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        """;
+
+    private const string VerifyFreshAcl = """
+        DO $acl$
         BEGIN
-            PERFORM integration.check_direct_connection_admin(t,iss,sub);
-            RETURN QUERY SELECT o.state,o.id FROM integration.direct_credential_operations o
-                WHERE (o.tenant_id,o.connection_id,o.id,o.actor_issuer,o.actor_subject)=(t,conn,op,iss,sub);
-            IF NOT FOUND THEN RETURN QUERY SELECT 'not_found'::text,NULL::uuid; END IF;
-        END $f$;
-        CREATE FUNCTION platform.list_direct_credentials(t uuid,conn uuid,iss text,sub text)
-        RETURNS TABLE(slot text,version bigint,status text,public_key_id text)
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        BEGIN
-            PERFORM integration.check_direct_connection_admin(t,iss,sub);
-            RETURN QUERY SELECT b.slot,b.version,b.status,b.public_key_id FROM integration.direct_credential_bindings b
-                WHERE (b.tenant_id,b.connection_id)=(t,conn) AND b.status='active' ORDER BY b.slot;
-        END $f$;
-        REVOKE ALL ON FUNCTION platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text),
-            platform.poll_direct_credential(uuid,uuid,uuid,text,text), platform.list_direct_credentials(uuid,uuid,text,text) FROM PUBLIC;
-        """);
+          IF EXISTS (
+            SELECT FROM pg_catalog.pg_class r
+            CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(r.relacl,pg_catalog.acldefault('r',r.relowner))) a
+            WHERE r.oid IN ('integration.direct_credential_operations'::regclass,'integration.direct_credential_bindings'::regclass)
+              AND a.grantee<>r.relowner
+          ) OR EXISTS (
+            SELECT FROM pg_catalog.pg_attribute c JOIN pg_catalog.pg_class r ON r.oid=c.attrelid
+            CROSS JOIN LATERAL pg_catalog.aclexplode(c.attacl) a
+            WHERE r.oid IN ('integration.direct_credential_operations'::regclass,'integration.direct_credential_bindings'::regclass)
+              AND a.grantee<>r.relowner
+          ) OR EXISTS (
+            SELECT FROM pg_catalog.pg_proc p
+            CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+            WHERE p.oid IN ('platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text)'::regprocedure,
+              'platform.poll_direct_credential(uuid,uuid,uuid,text,text)'::regprocedure,
+              'platform.list_direct_credentials(uuid,uuid,text,text)'::regprocedure) AND a.grantee<>p.proowner
+          ) THEN RAISE EXCEPTION 'DIRECT_CREDENTIAL_ACL_INVALID' USING ERRCODE='42501'; END IF;
+        END $acl$;
+        """;
 
     protected override void Down(MigrationBuilder migrations) => migrations.Sql($$"""
         LOCK TABLE integration.direct_credential_operations, integration.direct_credential_bindings IN ACCESS EXCLUSIVE MODE;
