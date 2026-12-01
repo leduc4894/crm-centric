@@ -754,6 +754,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/connections/{id}/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read credential slot metadata
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        get: operations["listDirectCredentials"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credentials/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Accept credential write
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. The slot in the body must match the route slot. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        put: operations["putDirectCredential"];
+        post?: never;
+        /**
+         * Accept credential revocation
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        delete: operations["deleteDirectCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credentials/{slot}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test configured credential readiness
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        post: operations["testDirectCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credential-operations/{operationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read credential operation status
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        get: operations["getDirectCredentialOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1235,6 +1319,35 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        DirectCredentialWrite: components["schemas"]["direct-credential-write.schema"];
+        DirectCredentialMetadata: {
+            /** @enum {string} */
+            slot: "outbound-api-key" | "inbound-hmac";
+            /** Format: int64 */
+            version: number;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked" | "retry_required";
+            keyId: string | null;
+        };
+        DirectCredentialList: {
+            items: components["schemas"]["DirectCredentialMetadata"][];
+        };
+        DirectCredentialOperation: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked" | "retry_required" | "failed";
+            reasonToken?: string;
+            /** Format: uuid */
+            correlationId?: string;
+        };
+        DirectCredentialTestResult: {
+            /** @enum {string} */
+            status: "ready" | "unavailable" | "failed";
+            reasonToken: string;
+            /** Format: uuid */
+            correlationId: string;
+        };
         /**
          * Direct connection creation request
          * @description Configuration metadata only; authorization, tenant context, secret storage and network destination policy are enforced separately.
@@ -1244,8 +1357,31 @@ export interface components {
             /** Format: uri */
             baseUrl: string;
         };
+        /**
+         * Direct connection credential write
+         * @description The slot in the body must match the route slot; the value is accepted only on write and never returned.
+         */
+        "direct-credential-write.schema": {
+            /** @constant */
+            slot: "outbound-api-key";
+            value: string;
+        } | {
+            /** @constant */
+            slot: "inbound-hmac";
+            value: string;
+        };
     };
     responses: {
+        /** @description Closed credential error; no secret, token or raw payload. */
+        DirectCredentialProblem: {
+            headers: {
+                "Cache-Control": "no-store";
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Closed error; safe reasonToken and correlationId. No secrets or raw payload. */
         Problem: {
             headers: {
@@ -3396,6 +3532,213 @@ export interface operations {
             404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
+        };
+    };
+    listDirectCredentials: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read credential slot metadata */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialList"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    putDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["direct-credential-write.schema"];
+            };
+        };
+        responses: {
+            /** @description Accept credential write */
+            202: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    deleteDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accept credential revocation */
+            202: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    testDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Test configured credential readiness */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialTestResult"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    getDirectCredentialOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+                operationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read credential operation status */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
         };
     };
 }

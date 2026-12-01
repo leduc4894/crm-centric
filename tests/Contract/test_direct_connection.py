@@ -57,3 +57,95 @@ class DirectConnectionConsumerTests(unittest.TestCase):
                 self.assertIn("Location", success["headers"])
             self.assertEqual("#/components/schemas/DirectConnection",
                              success["content"]["application/json"]["schema"]["$ref"])
+
+
+class DirectCredentialConsumerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        cls.api = yaml.safe_load((SCHEMA.parent / "crm-api.openapi.yaml").read_text())
+
+    def test_credential_operations_preserve_authorization_and_concurrency(self):
+        base = "/api/v1/integrations/connections/{id}"
+        operations = [("/credentials", "get", "200"),
+                      ("/credentials/{slot}", "put", "202"),
+                      ("/credentials/{slot}", "delete", "202"),
+                      ("/credentials/{slot}/test", "post", "200"),
+                      ("/credential-operations/{operationId}", "get", "200")]
+        for suffix, method, status in operations:
+            with self.subTest(suffix=suffix, method=method):
+                operation = self.api["paths"][base + suffix][method]
+                self.assertEqual(["DirectConnectionCredentials"], operation["tags"])
+                self.assertEqual(["integrations.install"], operation["x-required-scopes"])
+                self.assertIn(status, operation["responses"])
+                self.assertEqual({"type": "string", "const": "no-store"},
+                    operation["responses"][status]["headers"]["Cache-Control"]["schema"])
+                if method in ("put", "delete"):
+                    names = {p.get("name") for p in operation["parameters"] if "name" in p}
+                    refs = {p.get("$ref") for p in operation["parameters"] if "$ref" in p}
+                    self.assertIn("Idempotency-Key", names)
+                    self.assertIn("#/components/parameters/IfMatch", refs)
+                    for code in ("400", "401", "403", "404", "409", "412", "428", "503"):
+                        self.assertEqual("#/components/responses/DirectCredentialProblem", operation["responses"][code]["$ref"])
+                if suffix == "/credentials":
+                    self.assertIn("ETag", operation["responses"][status]["headers"])
+                if suffix.endswith("/test"):
+                    self.assertIn("#/components/parameters/IfMatch",
+                                  {p.get("$ref") for p in operation["parameters"]})
+
+    def test_credential_write_has_bounded_write_only_secret(self):
+        schema = json.loads((SCHEMA.parent / "direct-credential-write.schema.json").read_text())
+        validator = Draft202012Validator(schema)
+        self.assertTrue(all(x["properties"]["value"]["writeOnly"] for x in schema["oneOf"]))
+        good = [{"slot": "outbound-api-key", "value": "example-key"},
+                {"slot": "inbound-hmac", "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}]
+        for request in good:
+            self.assertEqual([], list(validator.iter_errors(request)))
+        for request in [{"slot": "outbound-api-key", "value": "x" * 4097},
+                        {"slot": "outbound-api-key", "value": "bad\nkey"},
+                        {"slot": "inbound-hmac", "value": "AA=="},
+                        {"slot": "inbound-hmac", "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB="},
+                        {"slot": "outbound-api-key", "value": "sample", "tenantId": "forged"},
+                        {"slot": "other", "value": "sample"}]:
+            with self.subTest(request=request):
+                self.assertTrue(list(validator.iter_errors(request)))
+
+    def test_credential_metadata_and_operation_forbid_secret_fields(self):
+        definitions = self.api["components"]["schemas"]
+        for name in ("DirectCredentialMetadata", "DirectCredentialOperation"):
+            schema = definitions[name]
+            self.assertFalse(schema["additionalProperties"])
+            self.assertTrue({"value", "secret", "token", "secretRef"}.isdisjoint(schema["properties"]))
+        self.assertEqual({"outbound-api-key", "inbound-hmac"},
+            set(definitions["DirectCredentialMetadata"]["properties"]["slot"]["enum"]))
+
+    def test_metadata_shapes_reject_secret_material(self):
+        definitions = self.api["components"]["schemas"]
+        metadata = Draft202012Validator(definitions["DirectCredentialMetadata"], format_checker=FormatChecker())
+        operation = Draft202012Validator(definitions["DirectCredentialOperation"], format_checker=FormatChecker())
+        sample = {"slot": "inbound-hmac", "version": 1, "status": "active", "keyId": "public-key-1"}
+        op = {"id": "00000000-0000-4000-8000-000000000001", "status": "pending"}
+        self.assertFalse(list(metadata.iter_errors(sample)))
+        self.assertFalse(list(operation.iter_errors(op)))
+        for key in ("value", "secret", "token", "secretRef"):
+            with self.subTest(key=key):
+                self.assertTrue(list(metadata.iter_errors({**sample, key: "synthetic"})))
+                self.assertTrue(list(operation.iter_errors({**op, key: "synthetic"})))
+
+    def test_route_and_secret_slot_must_agree(self):
+        op = self.api["paths"]["/api/v1/integrations/connections/{id}/credentials/{slot}"]["put"]
+        self.assertIn("must match the route slot", op["description"])
+
+    def test_credential_errors_are_problem_and_no_store(self):
+        response = self.api["components"]["responses"]["DirectCredentialProblem"]
+        self.assertTrue(response["headers"]["Cache-Control"]["required"])
+        self.assertEqual("no-store", response["headers"]["Cache-Control"]["schema"]["const"])
+        self.assertEqual("#/components/schemas/Problem",
+            response["content"]["application/problem+json"]["schema"]["$ref"])
+
+    def test_failed_operation_requires_safe_reason_and_correlation(self):
+        schema = self.api["components"]["schemas"]["DirectCredentialOperation"]
+        validator = Draft202012Validator(schema, format_checker=FormatChecker())
+        failed = {"id": "00000000-0000-4000-8000-000000000001", "status": "failed"}
+        self.assertTrue(list(validator.iter_errors(failed)))
+        self.assertFalse(list(validator.iter_errors({**failed, "reasonToken": "DIRECT_CREDENTIAL_FAILED", "correlationId": "00000000-0000-4000-8000-000000000002"})))

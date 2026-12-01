@@ -48,7 +48,7 @@ public readonly partial struct DirectConnectionCreateSchema
             /// </summary>
             public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "/input/direct-connection-create.schema.json"u8;
 
-            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(286);
+            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(315);
 
             internal static bool Evaluate(
                 IJsonDocument parentDocument,

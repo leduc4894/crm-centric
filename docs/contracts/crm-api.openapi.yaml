@@ -2597,6 +2597,292 @@ paths:
           $ref: '#/components/responses/Problem'
         'default':
           $ref: '#/components/responses/Problem'
+  /api/v1/integrations/connections/{id}/credentials:
+    get:
+      operationId: listDirectCredentials
+      tags: [DirectConnectionCredentials]
+      summary: Read credential slot metadata
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Read credential slot metadata
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialList'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credentials/{slot}:
+    put:
+      operationId: putDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Accept credential write
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        The slot in the body must match the route slot. Never log request bodies or
+        secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectCredentialWrite'
+      responses:
+        '202':
+          description: Accept credential write
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+    delete:
+      operationId: deleteDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Accept credential revocation
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      responses:
+        '202':
+          description: Accept credential revocation
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credentials/{slot}/test:
+    post:
+      operationId: testDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Test configured credential readiness
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Test configured credential readiness
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialTestResult'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credential-operations/{operationId}:
+    get:
+      operationId: getDirectCredentialOperation
+      tags: [DirectConnectionCredentials]
+      summary: Read credential operation status
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: operationId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Read credential operation status
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
 components:
   securitySchemes:
     bearerAuth:
@@ -2676,6 +2962,16 @@ components:
         type: string
         pattern: ^[1-9][0-9]{9,11}$
   responses:
+    DirectCredentialProblem:
+      description: Closed credential error; no secret, token or raw payload.
+      headers:
+        Cache-Control:
+          required: true
+          schema: {type: string, const: no-store}
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Problem:
       description: Closed error; safe reasonToken and correlationId. No secrets or raw payload.
       content:
@@ -4146,3 +4442,47 @@ components:
         baseUrl: {type: string, format: uri}
         state: {type: string, enum: [draft]}
         version: {type: integer, format: int64, minimum: 1}
+
+    DirectCredentialWrite:
+      $ref: './direct-credential-write.schema.json'
+    DirectCredentialMetadata:
+      type: object
+      additionalProperties: false
+      required: [slot, version, status, keyId]
+      properties:
+        slot: {type: string, enum: [outbound-api-key, inbound-hmac]}
+        version: {type: integer, format: int64, minimum: 1}
+        status: {type: string, enum: [pending, active, revoked, retry_required]}
+        keyId: {type: [string, 'null'], pattern: '^[A-Za-z0-9_-]{1,64}$'}
+    DirectCredentialList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 2
+          items: {$ref: '#/components/schemas/DirectCredentialMetadata'}
+    DirectCredentialOperation:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [pending, active, revoked, retry_required, failed]}
+        reasonToken: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,127}$'}
+        correlationId: {type: string, format: uuid}
+      if:
+        properties:
+          status: {enum: [retry_required, failed]}
+        required: [status]
+      then:
+        required: [reasonToken, correlationId]
+    DirectCredentialTestResult:
+      type: object
+      additionalProperties: false
+      required: [status, reasonToken, correlationId]
+      properties:
+        status: {type: string, enum: [ready, unavailable, failed]}
+        reasonToken: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,127}$'}
+        correlationId: {type: string, format: uuid}
