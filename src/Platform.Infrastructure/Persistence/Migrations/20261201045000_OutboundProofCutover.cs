@@ -62,18 +62,9 @@ public sealed class OutboundProofCutover : Migration
                     WHERE NOT(q=ANY(granted))));
         $f$;
         REVOKE ALL ON FUNCTION integration.outbound_grants_match(text[],text,bytea,text[]) FROM PUBLIC;
-        CREATE FUNCTION integration.outbound_binding_eligible(t uuid,i uuid,ref uuid) RETURNS boolean
-        LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $f$
-            SELECT NOT EXISTS(SELECT FROM integration.install_requests WHERE tenant_id=t AND installation_id=i)
-                OR EXISTS(SELECT FROM integration.outbound_proofs pr JOIN integration.outbound_registrations r
-                  ON (r.tenant_id,r.installation_id,r.id)=(pr.tenant_id,pr.installation_id,pr.registration_id)
-                  JOIN integration.outbound_issuers iss ON iss.id=r.issuer_id
-                  JOIN integration.installations x ON (x.tenant_id,x.id)=(r.tenant_id,r.installation_id)
-                  JOIN integration.manifest_snapshots snap ON (snap.tenant_id,snap.installation_id,snap.manifest_hash)=(x.tenant_id,x.id,x.approved_hash)
-                  WHERE (pr.tenant_id,pr.installation_id,pr.reference_id)=(t,i,ref) AND pr.verified_at IS NOT NULL
-                  AND NOT r.disabled AND iss.enabled AND integration.outbound_grants_match(r.scopes,r.purpose,snap.manifest,x.granted_scopes)
-                  FOR SHARE OF iss,r);
-        $f$;
+        """);
+        migrations.Sql(Eligible(false));
+        migrations.Sql("""
         REVOKE ALL ON FUNCTION integration.outbound_binding_eligible(uuid,uuid,uuid) FROM PUBLIC;
         CREATE FUNCTION integration.outbound_candidate(t uuid,i uuid,op uuid)
         RETURNS TABLE(reference_id uuid,payload_mac bytea,installation_revision bigint,issuer_url text,receiver_origin text,prior_registration uuid)
@@ -108,45 +99,9 @@ public sealed class OutboundProofCutover : Migration
         END $f$;
         REVOKE ALL ON FUNCTION integration.outbound_verifier_authorized(uuid,uuid,text),integration.outbound_candidate(uuid,uuid,uuid) FROM PUBLIC;
 
-        CREATE FUNCTION platform.operator_outbound_intent(t uuid,i uuid,op uuid,mac bytea,c uuid)
-        RETURNS TABLE(reference_id uuid,status text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        DECLARE actor integration.outbound_operator_scopes; reg integration.outbound_registrations; prior uuid; b record;
-        BEGIN
-            IF t IS NULL OR c IS NULL OR octet_length(mac) IS DISTINCT FROM 32 THEN RETURN; END IF;
-            PERFORM set_config('crm.tenant_id',t::text,true);
-            SELECT * INTO reg FROM integration.outbound_registrations r WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op) AND NOT r.disabled;
-            IF NOT FOUND THEN RETURN; END IF;
-            SELECT s.* INTO actor FROM integration.outbound_operator_scopes s JOIN pg_roles r ON (s.login_oid,s.login_name)=(r.oid,r.rolname)
-                WHERE (s.tenant_id,s.installation_id,s.purpose,s.issuer_id)=(t,i,reg.purpose,reg.issuer_id)
-                AND r.rolname=session_user AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls OR r.rolreplication)
-                AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE r.oid IN(m.member,m.roleid))
-                AND NOT EXISTS(SELECT FROM pg_proc other WHERE other.pronamespace='platform'::regnamespace
-                    AND ((other.oid<>'platform.operator_outbound_intent(uuid,uuid,uuid,bytea,uuid)'::regprocedure AND has_function_privilege(r.oid,other.oid,'EXECUTE'))
-                        OR has_function_privilege(r.oid,other.oid,'EXECUTE WITH GRANT OPTION'))) FOR SHARE OF s;
-            IF NOT FOUND OR platform.binding_manager(t,actor.staff_issuer,actor.staff_subject) IS NOT TRUE
-                OR NOT integration.live_installation_authority(t,i) THEN RETURN; END IF;
-            PERFORM pg_advisory_xact_lock(hashtextextended(t::text||i::text||reg.purpose,1));
-            PERFORM FROM integration.outbound_registrations r JOIN integration.outbound_issuers iss ON iss.id=r.issuer_id
-                WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op) AND NOT r.disabled AND iss.enabled
-                AND NOT EXISTS(SELECT FROM integration.outbound_registrations newer WHERE (newer.tenant_id,newer.installation_id,newer.purpose)
-                    =(t,i,reg.purpose) AND newer.revision>r.revision) FOR SHARE OF r,iss;
-            IF NOT FOUND THEN RETURN; END IF;
-            SELECT cred.reference_id INTO prior FROM integration.outbound_proofs pr JOIN integration.outbound_registrations r
-                ON (r.tenant_id,r.installation_id,r.id)=(pr.tenant_id,pr.installation_id,pr.registration_id)
-                JOIN integration.credential_bindings cred ON cred.reference_id=pr.reference_id
-                WHERE (r.tenant_id,r.installation_id,r.purpose)=(t,i,reg.purpose) AND r.id<>op AND pr.verified_at IS NOT NULL
-                    AND cred.status='active' AND cred.revoked_at IS NULL AND cred.expires_at IS NULL FOR UPDATE OF cred;
-            IF prior IS NULL THEN
-                SELECT * INTO b FROM platform.secret_intent(t,i,'outbound',op,mac,actor.staff_issuer,actor.staff_subject,c);
-            ELSE
-                SELECT * INTO b FROM platform.rotation_intent(t,i,'outbound',op,mac,actor.staff_issuer,actor.staff_subject,c,prior);
-            END IF;
-            IF b.ref IS NULL OR b.expected_mac IS DISTINCT FROM mac THEN
-                RAISE EXCEPTION 'PROVISION_SCOPE_CONFLICT' USING ERRCODE='23514';
-            END IF;
-            IF b.state NOT IN('pending','reconcile','active') THEN RETURN; END IF;
-            RETURN QUERY SELECT b.ref,b.state;
-        END $f$;
+        """);
+        migrations.Sql(Stage(false));
+        migrations.Sql("""
         REVOKE ALL ON FUNCTION platform.operator_outbound_intent(uuid,uuid,uuid,bytea,uuid) FROM PUBLIC;
         CREATE FUNCTION platform.outbound_proof_attempt(t uuid,i uuid,op uuid,c uuid)
         RETURNS TABLE(fence uuid,nonce bytea,expires bigint,reference_id uuid,payload_mac bytea,revision bigint,purpose text,
@@ -175,31 +130,9 @@ public sealed class OutboundProofCutover : Migration
                 FROM integration.outbound_registrations r WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op);
         END $f$;
 
-        CREATE FUNCTION platform.finish_outbound_proof(t uuid,i uuid,op uuid,f uuid,digest bytea,c uuid) RETURNS text
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        DECLARE candidate record; proof integration.outbound_proofs; p text;
-        BEGIN
-            IF t IS NULL OR f IS NULL OR c IS NULL OR octet_length(digest) IS DISTINCT FROM 32 THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
-            PERFORM set_config('crm.tenant_id',t::text,true);
-            SELECT r.purpose INTO p FROM integration.outbound_registrations r WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op);
-            IF NOT FOUND OR NOT integration.outbound_verifier_authorized(t,i,p) THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
-            SELECT * INTO candidate FROM integration.outbound_candidate(t,i,op);
-            SELECT * INTO proof FROM integration.outbound_proofs pr WHERE (pr.tenant_id,pr.installation_id,pr.registration_id,pr.fence)=(t,i,op,f) FOR UPDATE;
-            IF NOT FOUND THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
-            IF proof.verified_at IS NOT NULL AND proof.receipt_digest=digest THEN RETURN 'OUTBOUND_ACTIVATION_RECORDED'; END IF;
-            IF candidate.reference_id IS NULL OR (candidate.installation_revision,candidate.reference_id)
-                IS DISTINCT FROM (proof.installation_revision,proof.reference_id)
-                OR floor(extract(epoch FROM proof.expires_at))<=extract(epoch FROM clock_timestamp()) THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
-            UPDATE integration.outbound_proofs SET receipt_digest=digest,verified_at=clock_timestamp(),verified_by=session_user,
-                retired_registration_id=candidate.prior_registration,
-                retirement_requested_at=CASE WHEN candidate.prior_registration IS NOT NULL THEN clock_timestamp() END
-                WHERE fence=f;
-            UPDATE integration.credential_bindings SET status='active',lease_id=NULL,lease_until=NULL WHERE reference_id=candidate.reference_id;
-            INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id)
-                VALUES(gen_random_uuid(),t,'postgres',session_user,'secret.binding.activated',candidate.reference_id,
-                jsonb_build_object('reasonToken','OUTBOUND_CREDENTIAL_ACTIVATED','registrationId',op,'purpose',p)::text,c::text);
-            RETURN 'OUTBOUND_CREDENTIAL_ACTIVATED';
-        END $f$;
+        """);
+        migrations.Sql(Finish(false));
+        migrations.Sql("""
         CREATE FUNCTION platform.outbound_proof_result(t uuid,i uuid,op uuid) RETURNS text
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE binding integration.credential_bindings; p text;
@@ -235,6 +168,109 @@ public sealed class OutboundProofCutover : Migration
         """);
         migrations.Sql(LiveInstallationAuthority.Reads(true, true, outbound: true));
     }
+
+    internal static string Stage(bool replay) => $$"""
+        CREATE OR REPLACE FUNCTION platform.operator_outbound_intent(t uuid,i uuid,op uuid,mac bytea,c uuid)
+        RETURNS TABLE(reference_id uuid,status text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        DECLARE actor integration.outbound_operator_scopes; reg integration.outbound_registrations; prior uuid; b record;
+        BEGIN
+            IF t IS NULL OR c IS NULL OR octet_length(mac) IS DISTINCT FROM 32 THEN RETURN; END IF;
+            PERFORM set_config('crm.tenant_id',t::text,true);
+            SELECT * INTO reg FROM integration.outbound_registrations r WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op) AND NOT r.disabled;
+            IF NOT FOUND THEN RETURN; END IF;
+            SELECT s.* INTO actor FROM integration.outbound_operator_scopes s JOIN pg_roles r ON (s.login_oid,s.login_name)=(r.oid,r.rolname)
+                WHERE (s.tenant_id,s.installation_id,s.purpose,s.issuer_id)=(t,i,reg.purpose,reg.issuer_id)
+                AND r.rolname=session_user AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls OR r.rolreplication)
+                AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE r.oid IN(m.member,m.roleid))
+                AND NOT EXISTS(SELECT FROM pg_proc other WHERE other.pronamespace='platform'::regnamespace
+                    AND ((other.oid<>'platform.operator_outbound_intent(uuid,uuid,uuid,bytea,uuid)'::regprocedure AND has_function_privilege(r.oid,other.oid,'EXECUTE'))
+                        OR has_function_privilege(r.oid,other.oid,'EXECUTE WITH GRANT OPTION'))) FOR SHARE OF s;
+            IF NOT FOUND OR platform.binding_manager(t,actor.staff_issuer,actor.staff_subject) IS NOT TRUE
+                OR NOT integration.live_installation_authority(t,i) THEN RETURN; END IF;
+            PERFORM pg_advisory_xact_lock(hashtextextended(t::text||i::text||reg.purpose,1));
+            PERFORM FROM integration.outbound_registrations r JOIN integration.outbound_issuers iss ON iss.id=r.issuer_id
+                WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op) AND NOT r.disabled AND iss.enabled
+                AND NOT EXISTS(SELECT FROM integration.outbound_registrations newer WHERE (newer.tenant_id,newer.installation_id,newer.purpose)
+                    =(t,i,reg.purpose) AND newer.revision>r.revision) FOR SHARE OF r,iss;
+            IF NOT FOUND THEN RETURN; END IF;
+            {{(replay ? """
+            SELECT cred.* INTO b FROM integration.credential_bindings cred WHERE
+                (cred.tenant_id,cred.installation_id,cred.operation_id,cred.direction)=(t,i,op,'outbound') FOR UPDATE;
+            IF FOUND AND b.status='active' THEN
+                IF b.payload_mac IS DISTINCT FROM mac THEN RAISE EXCEPTION 'PROVISION_SCOPE_CONFLICT' USING ERRCODE='23514'; END IF;
+                IF b.revoked_at IS NOT NULL OR b.expires_at<=clock_timestamp() OR NOT integration.outbound_binding_eligible(t,i,b.reference_id) THEN
+                    RAISE EXCEPTION 'CREDENTIAL_INELIGIBLE' USING ERRCODE='23514'; END IF;
+                RETURN QUERY SELECT b.reference_id,'active'::text; RETURN;
+            END IF;
+            """ : "")}}
+            SELECT cred.reference_id INTO prior FROM integration.outbound_proofs pr JOIN integration.outbound_registrations r
+                ON (r.tenant_id,r.installation_id,r.id)=(pr.tenant_id,pr.installation_id,pr.registration_id)
+                JOIN integration.credential_bindings cred ON cred.reference_id=pr.reference_id
+                WHERE (r.tenant_id,r.installation_id,r.purpose)=(t,i,reg.purpose) AND r.id<>op AND pr.verified_at IS NOT NULL
+                    AND cred.status='active' AND cred.revoked_at IS NULL AND cred.expires_at IS NULL FOR UPDATE OF cred;
+            IF prior IS NULL THEN
+                SELECT * INTO b FROM platform.secret_intent(t,i,'outbound',op,mac,actor.staff_issuer,actor.staff_subject,c);
+            ELSE
+                SELECT * INTO b FROM platform.rotation_intent(t,i,'outbound',op,mac,actor.staff_issuer,actor.staff_subject,c,prior);
+            END IF;
+            IF b.ref IS NULL OR b.expected_mac IS DISTINCT FROM mac THEN
+                RAISE EXCEPTION 'PROVISION_SCOPE_CONFLICT' USING ERRCODE='23514';
+            END IF;
+            IF b.state NOT IN('pending','reconcile','active') THEN RETURN; END IF;
+            RETURN QUERY SELECT b.ref,b.state;
+        END $f$;
+        """;
+
+    internal static string Eligible(bool epoch) => $$"""
+        CREATE OR REPLACE FUNCTION integration.outbound_binding_eligible(t uuid,i uuid,ref uuid) RETURNS boolean
+        LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $f$
+            SELECT NOT EXISTS(SELECT FROM integration.install_requests WHERE tenant_id=t AND installation_id=i)
+                OR EXISTS(SELECT FROM integration.outbound_proofs pr JOIN integration.outbound_registrations r
+                  ON (r.tenant_id,r.installation_id,r.id)=(pr.tenant_id,pr.installation_id,pr.registration_id)
+                  JOIN integration.outbound_issuers iss ON iss.id=r.issuer_id
+                  JOIN integration.installations x ON (x.tenant_id,x.id)=(r.tenant_id,r.installation_id)
+                  JOIN integration.manifest_snapshots snap ON (snap.tenant_id,snap.installation_id,snap.manifest_hash)=(x.tenant_id,x.id,x.approved_hash)
+                  WHERE (pr.tenant_id,pr.installation_id,pr.reference_id)=(t,i,ref) AND pr.verified_at IS NOT NULL
+                  {{(epoch ? "AND pr.issuer_epoch=iss.trust_epoch" : "")}}
+                  AND NOT r.disabled AND iss.enabled AND integration.outbound_grants_match(r.scopes,r.purpose,snap.manifest,x.granted_scopes)
+                  FOR SHARE OF iss,r);
+        $f$;
+        """;
+
+    internal static string Finish(bool epoch) => $$"""
+        CREATE OR REPLACE FUNCTION platform.finish_outbound_proof(t uuid,i uuid,op uuid,f uuid,digest bytea,c uuid) RETURNS text
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        DECLARE candidate record; proof integration.outbound_proofs; p text;
+        BEGIN
+            IF t IS NULL OR f IS NULL OR c IS NULL OR octet_length(digest) IS DISTINCT FROM 32 THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
+            PERFORM set_config('crm.tenant_id',t::text,true);
+            SELECT r.purpose INTO p FROM integration.outbound_registrations r WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op);
+            IF NOT FOUND OR NOT integration.outbound_verifier_authorized(t,i,p) THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
+            SELECT * INTO candidate FROM integration.outbound_candidate(t,i,op);
+            SELECT * INTO proof FROM integration.outbound_proofs pr WHERE (pr.tenant_id,pr.installation_id,pr.registration_id,pr.fence)=(t,i,op,f) FOR UPDATE;
+            IF NOT FOUND THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
+            IF proof.verified_at IS NOT NULL AND proof.receipt_digest=digest THEN
+                RETURN {{(epoch ? "coalesce(platform.outbound_proof_result(t,i,op),'OUTBOUND_PROOF_STALE')" : "'OUTBOUND_ACTIVATION_RECORDED'")}};
+            END IF;
+            {{(epoch ? """
+            IF NOT EXISTS(SELECT FROM integration.outbound_registrations r JOIN integration.outbound_issuers iss ON iss.id=r.issuer_id
+                WHERE (r.tenant_id,r.installation_id,r.id)=(t,i,op) AND iss.trust_epoch=proof.issuer_epoch)
+                THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
+            """ : "")}}
+            IF candidate.reference_id IS NULL OR (candidate.installation_revision,candidate.reference_id)
+                IS DISTINCT FROM (proof.installation_revision,proof.reference_id)
+                OR floor(extract(epoch FROM proof.expires_at))<=extract(epoch FROM clock_timestamp()) THEN RETURN 'OUTBOUND_PROOF_STALE'; END IF;
+            UPDATE integration.outbound_proofs SET receipt_digest=digest,verified_at=clock_timestamp(),verified_by=session_user,
+                retired_registration_id=candidate.prior_registration,
+                retirement_requested_at=CASE WHEN candidate.prior_registration IS NOT NULL THEN clock_timestamp() END
+                WHERE fence=f;
+            UPDATE integration.credential_bindings SET status='active',lease_id=NULL,lease_until=NULL WHERE reference_id=candidate.reference_id;
+            INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id)
+                VALUES(gen_random_uuid(),t,'postgres',session_user,'secret.binding.activated',candidate.reference_id,
+                jsonb_build_object('reasonToken','OUTBOUND_CREDENTIAL_ACTIVATED','registrationId',op,'purpose',p)::text,c::text);
+            RETURN 'OUTBOUND_CREDENTIAL_ACTIVATED';
+        END $f$;
+        """;
 
     protected override void Down(MigrationBuilder migrations)
     {

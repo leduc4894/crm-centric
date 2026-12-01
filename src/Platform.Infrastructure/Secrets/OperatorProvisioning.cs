@@ -12,7 +12,7 @@ public sealed class OperatorProvisioning(NpgsqlDataSource database,
         bool apply, CancellationToken ct, SecretDirection direction = SecretDirection.Inbound)
     {
         var correlation = Guid.NewGuid();
-        if (tenant == Guid.Empty || installation == Guid.Empty || operation == Guid.Empty || !Enum.IsDefined(direction) || key.Length == 0 || SecretProvisioner.IsShortInbound(direction,key.Length))
+        if (tenant == Guid.Empty || installation == Guid.Empty || operation == Guid.Empty || !Enum.IsDefined(direction) || key.Length == 0 || SecretProvisioner.IsShortInbound(direction, key.Length))
             return new("failed", "PROVISION_INVALID", correlation);
         var mac = provisioner.PayloadMac(tenant, operation, key);
         var committing = false;
