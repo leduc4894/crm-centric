@@ -79,3 +79,5 @@ PG denotes real PostgreSQL/Testcontainers. Each row names evidence to collect; t
 | CrashAndRestore | kill at send/ACK boundaries; isolated backup + WAL restore and remote reconciliation | process/DR Wave 5 | measured RPO ≤15 min/RTO ≤4 h, retained identities, no duplicate effect |
 
 Plan 7 collects focused results, full suite and CI. Independent DemoModule E2E, tenant isolation, concurrency, outage recovery and restore remain OPEN. [Acceptance matrix](../../engineering/03-ACCEPTANCE-MATRIX.md)
+
+For each RT requirement the [Plan 2–7 local RED allocation](../../engineering/18-wave-3-contract-acceptance-reconciliation.md#plan-27-local-red-assertions-and-dependencies) assigns the slice owner, concrete assertion, test level and cross-wave dependency. Before changing a public boundary, follow its [decision and consumer gate](../../engineering/19-wave-3-contract-decision-gate.md). The proposed model and extensions still await the decisions listed there.
