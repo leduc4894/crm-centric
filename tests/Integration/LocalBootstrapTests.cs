@@ -128,6 +128,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
     [Theory]
     [InlineData("password")]
     [InlineData("acl")]
+    [InlineData("external_verifier")]
     [InlineData("membership")]
     [InlineData("schema")]
     public async Task Existing_volume_with_wrong_secret_or_acl_does_not_repair_silently(string drift)
@@ -137,6 +138,8 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         if (drift == "password") File.WriteAllText(secrets.ApplicationFile, Guid.NewGuid().ToString("N"));
         if (drift == "acl") await Sql("GRANT CREATE ON DATABASE crm TO crm_app");
         if (drift == "schema") await Sql("CREATE SCHEMA platform; GRANT CREATE ON SCHEMA platform TO crm_app");
+        if (drift == "external_verifier")
+            await Sql("CREATE ROLE proof_key_operator LOGIN; GRANT CONNECT ON DATABASE crm TO proof_key_operator");
         if (drift == "membership") await Sql("GRANT pg_read_all_data TO crm_app");
         AssertSafe(await Bootstrap(), false);
         Assert.True(await Check("SELECT EXISTS(SELECT FROM public.sentinel WHERE id=42)"));

@@ -112,12 +112,13 @@ public sealed class SecretProvisioner
                 }
                 if (state == "active")
                 {
-                    await using var required = Command(connection, "SELECT platform.requires_installation_proof($1,$2,$3,$4)",
-                        tenant, installation, issuer, subject);
-                    if (await required.ExecuteScalarAsync(ct) is true)
+                    await using var disposition = Command(connection, "SELECT platform.proof_key_flow($1,$2,$3,$4,$5)",
+                        tenant, installation, reference.Id, issuer, subject);
+                    var flow = await disposition.ExecuteScalarAsync(ct) as string;
+                    if (flow != "LEGACY")
                     {
                         state = "pending";
-                        reason = "PROOF_KEY_CONFIRMATION_REQUIRED";
+                        reason = flow == "PROOF_KEY_CONFIRMATION_REQUIRED" ? flow : "PROOF_KEY_FLOW_DEFERRED";
                     }
                 }
                 await using var finish = Command(connection, "SELECT platform.finish_secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",

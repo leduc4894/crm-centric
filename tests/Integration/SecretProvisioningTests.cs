@@ -95,6 +95,7 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
         await using var privileged = NpgsqlDataSource.Create(login.ConnectionString);
         var denied = await Assert.ThrowsAsync<PostgresException>(async () => { await using var c = await privileged.OpenConnectionAsync(); });
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        await PostgresFixture.ExecuteAsync(admin, $"GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO proof_key_operator");
         var verifier = new PendingProofKeyVerifier(privileged, Store, key);
         Assert.Equal("PROVISION_OWNERSHIP_CONFLICT", (await verifier.ConfirmAsync(tenant, installation, reference.Id,
             Guid.NewGuid(), value, default)).Reason);
