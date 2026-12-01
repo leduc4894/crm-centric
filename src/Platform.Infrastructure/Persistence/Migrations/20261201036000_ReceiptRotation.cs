@@ -53,6 +53,9 @@ public sealed class ReceiptRotation : Migration
                 proof_confirmed_at=clock_timestamp(),proof_confirmed_by=session_user,proof_confirmation_id=c,proof_storage_version=1
                 WHERE tenant_id=t AND reference_id=r;
             {{(issue ? """
+            PERFORM integration.close_challenge(t,j.operation_id,'CHALLENGE_BINDING_INVALID',c)
+                FROM integration.installation_challenges j WHERE j.tenant_id=t AND j.installation_id=i
+                    AND j.rotation_parent=parent.operation_id AND j.status='pending';
             SELECT j.operation_id INTO failed FROM integration.installation_challenges j
                 WHERE j.tenant_id=t AND j.installation_id=i AND j.rotation_parent=parent.operation_id AND j.status='invalidated'
                   AND EXISTS(SELECT FROM integration.challenge_remediations m WHERE m.tenant_id=t AND m.operation_id=j.operation_id AND m.successor_operation IS NULL)
