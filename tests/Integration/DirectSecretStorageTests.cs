@@ -14,6 +14,34 @@ namespace Integration;
 
 public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
 {
+    [Fact]
+    public async Task ProvisionerUsesSeparateCreateOnlyAndReadOnlyBaoIdentities()
+    {
+        var (connection, writer) = await DirectSetupAsync();
+        using (writer)
+        using (var admin = bao.CreateOperatorClient())
+        {
+            var path = $"secret/data/direct/{tenant:D}/{connection:D}/*";
+            using (var p = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-writer", new { policy = $"path \"{path}\" {{ capabilities = [\"create\"] }}" })) p.EnsureSuccessStatusCode();
+            using (var p = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-reader", new { policy = $"path \"{path}\" {{ capabilities = [\"read\"] }}" })) p.EnsureSuccessStatusCode();
+            using (var r = await admin.PostAsJsonAsync("v1/auth/approle/role/direct-reader", new { token_policies="direct-reader", token_ttl=900, token_max_ttl=3600, secret_id_num_uses=1, secret_id_ttl=300 })) r.EnsureSuccessStatusCode();
+            var role = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/direct-reader/role-id");
+            using var wrap = new HttpRequestMessage(HttpMethod.Post, "v1/auth/approle/role/direct-reader/secret-id");
+            wrap.Headers.Add("X-Vault-Wrap-TTL", "5m");
+            using var response = await admin.SendAsync(wrap); response.EnsureSuccessStatusCode();
+            var wrapped = await response.Content.ReadFromJsonAsync<JsonElement>();
+            using var reader = new OpenBaoIdentity(bao.Address, bao.Authority, "direct-reader", role.GetProperty("data").GetProperty("role_id").GetString()!, wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!);
+            var store = new OpenBaoDirectSecretStore(reader, writer, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var service = new DirectCredentialProvisioner(database, worker, (_,_,_) => store, key);
+            var result = await service.SaveAsync("issuer", "subject", tenant, connection, "inbound-hmac", Guid.NewGuid(), 1, value, default);
+            Assert.Equal("published", result.State);
+            var writerOnly = new OpenBaoDirectSecretStore(writer, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            var readerOnly = new OpenBaoDirectSecretStore(reader, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            Assert.Equal(SecretStatus.Denied, (await writerOnly.ReadAsync(result.OperationId!.Value, default)).Status);
+            Assert.Equal(SecretStatus.Denied, (await readerOnly.CreateAsync(Guid.NewGuid(), value, default)).Status);
+        }
+    }
     private async Task<(Guid Connection, OpenBaoIdentity Identity)> DirectSetupAsync()
     {
         var connection = (Guid)(await Sql("SELECT platform.create_direct_connection($1,'Trading','https://example.test','issuer','subject','test')", tenant))!;

@@ -14,15 +14,22 @@ public interface IDirectOperationSecretStore
 // Construct only after authorizing tenant, connection and slot against the database.
 public sealed class OpenBaoDirectSecretStore : IDirectOperationSecretStore
 {
-    private readonly OpenBaoIdentity identity;
+    private readonly OpenBaoIdentity reader;
+    private readonly OpenBaoIdentity writer;
     private readonly string scope;
     private readonly ILogger<OpenBaoDirectSecretStore> logger;
     public OpenBaoDirectSecretStore(OpenBaoIdentity identity, Guid tenant, Guid connection, string slot,
+        ILogger<OpenBaoDirectSecretStore> logger) : this(identity, identity, tenant, connection, slot, logger)
+    {
+    }
+
+    public OpenBaoDirectSecretStore(OpenBaoIdentity reader, OpenBaoIdentity writer, Guid tenant, Guid connection, string slot,
         ILogger<OpenBaoDirectSecretStore> logger)
     {
         if (tenant == Guid.Empty || connection == Guid.Empty || slot is not ("inbound-hmac" or "outbound-api-key"))
             throw new ArgumentException("Invalid direct credential scope.");
-        this.identity = identity;
+        this.reader = reader ?? throw new ArgumentNullException(nameof(reader));
+        this.writer = writer ?? throw new ArgumentNullException(nameof(writer));
         this.logger = logger;
         scope = $"direct/{tenant:D}/{connection:D}/{slot}";
     }
@@ -43,7 +50,7 @@ public sealed class OpenBaoDirectSecretStore : IDirectOperationSecretStore
         if (create) request.Content = JsonContent.Create(new { data = new { operation_id = operation, value = Convert.ToBase64String(value.Span) }, options = new { cas = 0 } });
         try
         {
-            using var response = await identity.SendAsync(request, ct);
+            using var response = await (create ? writer : reader).SendAsync(request, ct);
             if (response.StatusCode == HttpStatusCode.NotFound) return Fail(SecretStatus.NotFound, "SECRET_NOT_FOUND");
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized) return Fail(SecretStatus.Denied, "SECRET_ACCESS_DENIED");
             if (!response.IsSuccessStatusCode) return Fail(SecretStatus.Unavailable, "OPENBAO_UNAVAILABLE");
