@@ -27,8 +27,9 @@ public sealed class InstallationStore(NpgsqlDataSource database)
         {
             return new(error.Message switch
             {
+                "ENDPOINT_ORIGIN_DENIED" => "INSTALLATION_ORIGIN_DENIED",
                 "MANIFEST_SIGNATURE_INVALID" or "MANIFEST_SHAPE_INVALID" or "MANIFEST_DESCRIPTOR_DUPLICATE" or
-                "MANIFEST_NAMESPACE_INVALID" or "MANIFEST_SCOPE_INVALID" or "ENDPOINT_ORIGIN_DENIED" or
+                "MANIFEST_NAMESPACE_INVALID" or "MANIFEST_SCOPE_INVALID" or
                 "SCHEMA_HASH_INVALID" or "SCHEMA_INVALID" or "SCHEMA_DEPTH_INVALID" or "SCHEMA_REFERENCE_INVALID" or
                 "SCHEMA_DIALECT_INVALID" or "PANEL_SCHEMA_UNSUPPORTED" => error.Message,
                 _ => "INSTALLATION_VALIDATION_FAILED"
@@ -37,8 +38,11 @@ public sealed class InstallationStore(NpgsqlDataSource database)
         catch (HttpRequestException error)
         {
             for (Exception? cause = error; cause != null; cause = cause.InnerException)
-                if (cause.Message is "MANIFEST_URL_INVALID" or "ENDPOINT_ORIGIN_DENIED" or "ENDPOINT_ADDRESS_DENIED" or
+            {
+                if (cause.Message == "ENDPOINT_ORIGIN_DENIED") return new("INSTALLATION_ORIGIN_DENIED", correlationId);
+                if (cause.Message is "MANIFEST_URL_INVALID" or "ENDPOINT_ADDRESS_DENIED" or
                     "ENDPOINT_RESPONSE_TOO_LARGE" or "ENDPOINT_REDIRECT_LIMIT" or "INSTALLATION_REDIRECT_DENIED") return new(cause.Message, correlationId);
+            }
             return new("INSTALLATION_FETCH_FAILED", correlationId);
         }
         catch (IOException) { return new("INSTALLATION_FETCH_FAILED", correlationId); }

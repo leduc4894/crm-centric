@@ -94,6 +94,22 @@ public sealed class InstallationCatalogTests
             });
             await remote.StartAsync();
             var correlation = Guid.NewGuid();
+            var unexpectedSource = await store.StageAsync(tenant, fresh, new Uri("https://other.example.net/manifest"),
+                verifier, remote.Policy(), "issuer", "subject", correlation, default);
+            Assert.Equal("INSTALLATION_ORIGIN_DENIED", unexpectedSource.Reason);
+            Assert.Equal(correlation, unexpectedSource.CorrelationId);
+            Assert.Equal(0, remote.Dials);
+            var differentOrigin = System.Text.Json.Nodes.JsonNode.Parse(firstRelease)!;
+            differentOrigin["baseUrl"] = "https://other.example.net";
+            files["/manifest"] = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(differentOrigin);
+            files["/manifest.sig.json"] = Sidecar(files["/manifest"]);
+            var unexpectedBase = await store.StageAsync(tenant, fresh, source, verifier, remote.Policy(),
+                "issuer", "subject", correlation, default);
+            Assert.Equal("INSTALLATION_ORIGIN_DENIED", unexpectedBase.Reason);
+            Assert.Equal(correlation, unexpectedBase.CorrelationId);
+            Assert.Equal(2, remote.Dials);
+            files["/manifest"] = firstRelease;
+            files["/manifest.sig.json"] = sidecar;
             var accepted = await store.StageAsync(tenant, fresh, source, verifier, remote.Policy(), "issuer","subject",correlation, default);
             Assert.Equal("INSTALLATION_STAGED", accepted.Reason);
             Assert.Equal(correlation, accepted.CorrelationId);
