@@ -5,7 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Platform.Infrastructure.Integrations;
 
-public sealed class EndpointPolicy
+public sealed partial class EndpointPolicy
 {
     private readonly X509Certificate2? authority;
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> resolve;
