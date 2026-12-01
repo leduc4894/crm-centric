@@ -11,6 +11,52 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
 
     [Fact]
+    public async Task Worker_materializes_verified_https_release_using_isolated_role()
+    {
+        using var signing = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
+        var contract = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(
+            System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts/demo-module.manifest.json")))!;
+        foreach (var group in new[] { "events", "panels", "actions" }) contract.AsObject().Remove(group);
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(contract);
+        var sidecar = JsonSerializer.SerializeToUtf8Bytes(new {
+            algorithm = "Ed25519", keyId = "demo", signature = Convert.ToBase64String(
+                NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(signing, manifest)).TrimEnd('=').Replace('+','-').Replace('/','_')
+        });
+        await using var remote = new Integration.Fixtures.ManifestHttpsFixture(async ctx =>
+        {
+            await ctx.Response.Body.WriteAsync(ctx.Request.Path.Value == "/manifest" ? manifest : sidecar);
+        });
+        await remote.StartAsync();
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync();
+        await using var enroll = new NpgsqlCommand("""
+            select platform.enroll_publisher('com.example.demo','demo',@key,ARRAY['https://demo.example.net'],gen_random_uuid())
+            """, admin);
+        enroll.Parameters.AddWithValue("key", signing.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey));
+        Assert.Equal("PUBLISHER_ENROLLED",await enroll.ExecuteScalarAsync());
+        await using var setup = new NpgsqlCommand("""
+            CREATE ROLE verifier_test NOLOGIN;
+            GRANT USAGE ON SCHEMA platform TO verifier_test;
+            GRANT EXECUTE ON FUNCTION platform.claim_install_discovery(uuid), platform.discovery_anchors(text),
+                platform.publish_install_discovery(uuid,uuid,bigint,uuid,bytea,jsonb,text,text,bytea,bigint,text,text,bytea,uuid),
+                platform.reject_install_discovery(uuid,uuid,bigint,uuid,text,uuid,boolean) TO verifier_test
+            """, admin);
+        await setup.ExecuteNonQueryAsync();
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        var builder = new NpgsqlDataSourceBuilder(db.AdminConnectionString);
+        builder.UsePhysicalConnectionInitializer(
+            c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
+            async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
+        await using var data = builder.Build();
+        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(), new Dictionary<string,string>());
+        Assert.Equal("INSTALLATION_STAGED", await worker.ProcessAsync(tenant, default));
+        using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
+        Assert.Equal("pending_approval", JsonDocument.Parse(await detail.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
+        Assert.Equal(2, remote.Dials);
+    }
+
+    [Fact]
     public async Task Discovery_claim_reserves_one_attempt_and_preserves_exact_source()
     {
         using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
