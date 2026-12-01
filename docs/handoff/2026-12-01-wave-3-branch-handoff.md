@@ -103,3 +103,7 @@ Branch `wave-3`, HEAD `22479ce`; pre-existing uncommitted design/handoff retaine
 ## Commit Plan 2 documentation — 2026-12-01
 
 User authorized committing the current Option A/OpenBao decisions, approved-for-planning design and Plan 2 implementation plan. This documentation commit includes only this handoff, the Wave 3 connection design, the Plan 2 OpenBao design and the Plan 2 plan; its parent is `22479ce` on `wave-3`. Before commit, `git diff --check` and staged whitespace check were run; no runtime tests, security or compatibility gates, CI, push or deployment were requested or run. Plan 2 is prepared for review, not authorized for implementation by this commit; security remains FAIL/deferred and P0 OPEN. Next: review and approve Plan 2 before execution using the previously requested SDD workflow.
+
+## Plan 2 Task 8 focused recovery
+
+The isolated recovery work starts at efbd83b on wave-3. See the [Task 8 handoff](2026-12-01-wave-3-plan-2-openbao-task-8-handoff.md) for actual commands and results. Production remains on hold pending the official OpenBao patch. Public discovery, signed challenge and cross-origin approval still require Task 7 decisions. Wave 3, P0 and full disaster recovery acceptance remain open.

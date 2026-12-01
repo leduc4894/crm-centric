@@ -202,6 +202,31 @@ public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisp
         return await client.GetByteArrayAsync("v1/sys/storage/raft/snapshot");
     }
 
+    public async Task<OpenBaoFixture> RestoreToIsolatedTargetAsync(byte[] snapshot, bool retainQuorum = true)
+    {
+        var target = new OpenBaoFixture();
+        try
+        {
+            await target.StartAsync();
+            await target.InitializeAsync();
+            await target.UnsealAsync();
+            using var client = target.CreateOperatorClient();
+            using var body = new ByteArrayContent(snapshot);
+            using var response = await client.PostAsync("v1/sys/storage/raft/snapshot-force", body);
+            response.EnsureSuccessStatusCode();
+            await target.WaitForHealthAsync(503);
+            target.operatorToken = operatorToken;
+            Array.Clear(target.shares);
+            target.shares = shares.Take(retainQuorum ? 2 : 1).ToArray();
+            return target;
+        }
+        catch
+        {
+            await target.DisposeAsync();
+            throw;
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         try

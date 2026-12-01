@@ -13,7 +13,7 @@ namespace Integration.Fixtures;
 public abstract class SecretStoreIntegrationFixture : IAsyncLifetime
 {
     protected readonly PostgresFixture postgres = new(durableCommits: true);
-    private readonly OpenBaoFixture bao = new();
+    protected readonly OpenBaoFixture bao = new();
     protected readonly Guid tenant = Guid.NewGuid(), installation = Guid.NewGuid(), operation = Guid.NewGuid();
     protected readonly byte[] key = RandomNumberGenerator.GetBytes(32), value = RandomNumberGenerator.GetBytes(32);
     protected NpgsqlDataSource database = null!;
