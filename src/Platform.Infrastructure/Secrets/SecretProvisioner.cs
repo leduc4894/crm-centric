@@ -86,6 +86,7 @@ public sealed class SecretProvisioner
                     if (state == "expired") return new(state, "CREDENTIAL_EXPIRED", correlation);
                     if (state == "missing") return new("failed", "PROVISION_NOT_FOUND", correlation);
                 }
+                if (state == "proof_ready") return new(state, "OK", correlation, reference);
                 if (state == "quarantined") return new(state, "CREDENTIAL_OPERATOR_REQUIRED", correlation);
                 if (state == "revoked") return new(state, "PROVISION_REVOKED", correlation);
                 await using var claim = Command(connection, "SELECT platform.claim_secret_intent($1,$2,$3,$4,$5,$6)",
@@ -108,6 +109,16 @@ public sealed class SecretProvisioner
                 {
                     await CommitAsync(tx, "quarantined");
                     return new("quarantined", "ROTATION_PREDECESSOR_LOST", correlation);
+                }
+                if (state == "active")
+                {
+                    await using var required = Command(connection, "SELECT platform.requires_installation_proof($1,$2,$3,$4)",
+                        tenant, installation, issuer, subject);
+                    if (await required.ExecuteScalarAsync(ct) is true)
+                    {
+                        state = "pending";
+                        reason = "PROOF_KEY_CONFIRMATION_REQUIRED";
+                    }
                 }
                 await using var finish = Command(connection, "SELECT platform.finish_secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",
                     tenant, installation, reference.Id, issuer, subject, fence, state, correlation);

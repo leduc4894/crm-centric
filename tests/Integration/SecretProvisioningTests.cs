@@ -12,6 +12,19 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
     private Task<object?> Expire() => Sql("UPDATE integration.credential_bindings SET lease_until=clock_timestamp() WHERE operation_id=$1", operation);
 
     [Fact]
+    public async Task Receipt_provision_returns_the_pending_reference_after_successful_storage_write()
+    {
+        await Sql("""
+            INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject)
+                VALUES($1,$2,'https://example.test/manifest',$3,'issuer','subject')
+            """, tenant, Guid.NewGuid(), installation);
+        var result = await Provision(Service());
+        Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED", result.Reason);
+        Assert.NotNull(result.Reference);
+        Assert.Equal("pending", await Status());
+    }
+
+    [Fact]
     public async Task Proof_key_confirmation_is_operator_only_and_survives_a_lost_storage_reply()
     {
         await Sql("""
@@ -28,18 +41,30 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
         Assert.Equal(false, await Sql("""
             SELECT has_function_privilege($1,'platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid)','EXECUTE')
             """, postgres.ApplicationRole));
-        await using var privileged = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        await using var admin = new NpgsqlConnection(postgres.AdminConnectionString);
+        await admin.OpenAsync();
+        await PostgresFixture.ExecuteAsync(admin, """
+            CREATE ROLE proof_key_operator NOLOGIN;
+            GRANT USAGE ON SCHEMA platform TO proof_key_operator;
+            GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO proof_key_operator;
+            """);
+        var builder = new NpgsqlDataSourceBuilder(postgres.AdminConnectionString);
+        builder.UsePhysicalConnectionInitializer(
+            c => { using var sql = new NpgsqlCommand("SET SESSION AUTHORIZATION proof_key_operator", c); sql.ExecuteNonQuery(); },
+            async c => await PostgresFixture.ExecuteAsync(c, "SET SESSION AUTHORIZATION proof_key_operator"));
+        await using var privileged = builder.Build();
         var verifier = new PendingProofKeyVerifier(privileged, Store, key);
-        Assert.Equal("PROVISION_OWNERSHIP_CONFLICT", (await verifier.ConfirmAsync(tenant, installation, reference,
+        Assert.Equal("PROVISION_OWNERSHIP_CONFLICT", (await verifier.ConfirmAsync(tenant, installation, reference.Id,
             Guid.NewGuid(), value, default)).Reason);
         var confirmations = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
-            verifier.ConfirmAsync(tenant, installation, reference, operation, value, default)));
+            verifier.ConfirmAsync(tenant, installation, reference.Id, operation, value, default)));
         Assert.All(confirmations, confirmation => Assert.Equal("proof_ready", confirmation.State));
         Assert.Equal("proof_ready", await Status());
+        Assert.Equal("proof_key_operator", await Sql("SELECT proof_confirmed_by FROM integration.credential_bindings WHERE operation_id=$1", operation));
         var lifecycle = new SecretLifecycle(database, Store, Service());
         Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
         Assert.Equal("revoked", (await lifecycle.RevokeAsync("issuer", "subject", tenant, installation, reference, default)).State);
-        Assert.Equal("PROOF_KEY_INELIGIBLE", (await verifier.ConfirmAsync(tenant, installation, reference, operation, value, default)).Reason);
+        Assert.Equal("PROOF_KEY_INELIGIBLE", (await verifier.ConfirmAsync(tenant, installation, reference.Id, operation, value, default)).Reason);
     }
 
     [Fact]
