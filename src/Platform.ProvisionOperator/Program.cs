@@ -44,6 +44,7 @@ try
     }
     finally { CryptographicOperations.ZeroMemory(mac); }
 }
+catch (ProvisionFileTooLargeException) { return Failure("PROVISION_FILE_TOO_LARGE"); }
 catch (Exception) { return Failure("PROVISION_CONFIGURATION_UNAVAILABLE"); }
 
 int Failure(string reason)
@@ -62,8 +63,12 @@ static byte[] Read(string name)
     var mode = File.GetUnixFileMode(stream.SafeFileHandle);
     if ((mode & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0 || !mode.HasFlag(UnixFileMode.UserRead))
         throw new UnauthorizedAccessException();
-    var bytes = new byte[stream.Length];
+    const int maxBytes = 256 * 1024;
+    var length = stream.Length;
+    if (length > maxBytes) throw new ProvisionFileTooLargeException();
+    var bytes = new byte[length];
     stream.ReadExactly(bytes);
+    if (stream.ReadByte() != -1) throw new IOException();
     return bytes;
 }
 static string ReadText(string name)
@@ -72,3 +77,5 @@ static string ReadText(string name)
     try { return Encoding.UTF8.GetString(bytes).TrimEnd('\r', '\n'); }
     finally { CryptographicOperations.ZeroMemory(bytes); }
 }
+
+file sealed class ProvisionFileTooLargeException : Exception;
