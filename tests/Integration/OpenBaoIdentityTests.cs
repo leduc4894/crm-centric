@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -134,6 +135,81 @@ public sealed class OpenBaoIdentityTests : IAsyncLifetime
         Failure(await Store(expired).ReadAsync(reference, default), SecretStatus.OperatorRequired);
     }
 
+    [Fact]
+    public async Task InterruptedSingleUseLoginImmediatelyRequiresReissue()
+    {
+        using var identity = Identity(await Wrap());
+        using var hook = BeforeLogin(() => server.SealAsync().GetAwaiter().GetResult());
+        Failure(await Store(identity).ReadAsync(reference, default), SecretStatus.OperatorRequired);
+    }
+
+    [Fact]
+    public async Task CancelledSingleUseLoginPreservesCallerCancellation()
+    {
+        using var identity = Identity(await Wrap());
+        using var cancellation = new CancellationTokenSource();
+        using var hook = BeforeLogin(cancellation.Cancel);
+        var store = Store(identity);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.ReadAsync(reference, cancellation.Token));
+        Failure(await store.ReadAsync(reference, default), SecretStatus.OperatorRequired);
+    }
+
+    [Fact]
+    public async Task DisposalDrainsAdmittedRequests()
+    {
+        using var identity = Identity(await Wrap());
+        var store = Store(identity);
+        using var entered = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var hook = BeforeLogin(() =>
+        {
+            entered.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException();
+        });
+        var first = Task.Run(() => store.ReadAsync(reference, default));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            var queued = store.ReadAsync(reference, default);
+            identity.Dispose();
+            resume.Set();
+            var results = await Task.WhenAll(first, queued).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.All(results, result => Failure(result, SecretStatus.NotFound));
+            Failure(await store.ReadAsync(reference, default), SecretStatus.OperatorRequired);
+        }
+        finally { resume.Set(); }
+    }
+
+    private IDisposable BeforeLogin(Action action)
+    {
+        var listener = DiagnosticListener.AllListeners;
+        var subscriptions = new List<IDisposable>();
+        var address = new Uri(server.Address, "v1/auth/approle/login");
+        subscriptions.Add(listener.Subscribe(new Observer<DiagnosticListener>(source =>
+        {
+            if (source.Name != "HttpHandlerDiagnosticListener") return;
+            subscriptions.Add(source.Subscribe(new Observer<KeyValuePair<string, object?>>(entry =>
+            {
+                if (entry.Key != "System.Net.Http.HttpRequestOut.Start") return;
+                var request = entry.Value?.GetType().GetProperty("Request")?.GetValue(entry.Value) as HttpRequestMessage;
+                if (request?.RequestUri == address) action();
+            })));
+        })));
+        return new Subscriptions(subscriptions);
+    }
+
+    private sealed class Observer<T>(Action<T> receive) : IObserver<T>
+    {
+        public void OnNext(T value) => receive(value);
+        public void OnCompleted() { }
+        public void OnError(Exception error) => throw error;
+    }
+
+    private sealed class Subscriptions(List<IDisposable> items) : IDisposable
+    {
+        public void Dispose() { foreach (var item in items) item.Dispose(); }
+    }
+
     private static void Failure(SecretResult result, SecretStatus expected)
     {
         Assert.Equal(expected, result.Status);
@@ -154,6 +230,7 @@ public sealed class OpenBaoIdentityTests : IAsyncLifetime
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel level) => true;
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format) =>
-            Messages.Add(format(state, error));
+            Record(format(state, error));
+        private void Record(string message) { lock (Messages) Messages.Add(message); }
     }
 }

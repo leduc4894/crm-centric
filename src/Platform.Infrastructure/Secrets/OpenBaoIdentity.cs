@@ -15,6 +15,9 @@ public sealed class OpenBaoIdentity : IDisposable
 {
     private readonly HttpClient client;
     private readonly SemaphoreSlim gate = new(1);
+    private readonly object lifetime = new();
+    private bool retired;
+    private int admittedRequests;
     private readonly string roleName;
     private readonly string roleId;
     private string? envelope;
@@ -45,9 +48,25 @@ public sealed class OpenBaoIdentity : IDisposable
 
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        var credential = await CredentialAsync(ct);
-        request.Headers.Add("X-Vault-Token", credential);
-        return await client.SendAsync(request, ct);
+        lock (lifetime)
+        {
+            if (retired) throw Reissue();
+            admittedRequests++;
+        }
+        try
+        {
+            var credential = await CredentialAsync(ct);
+            request.Headers.Add("X-Vault-Token", credential);
+            return await client.SendAsync(request, ct);
+        }
+        finally
+        {
+            lock (lifetime)
+            {
+                admittedRequests--;
+                if (retired && admittedRequests == 0) ReleaseResources();
+            }
+        }
     }
 
     private async Task<string> CredentialAsync(CancellationToken ct)
@@ -83,12 +102,21 @@ public sealed class OpenBaoIdentity : IDisposable
 
             // Unwrap and login are single-use even when the reply is lost.
             envelope = null;
-            var unwrapped = await AuthAsync("sys/wrapping/unwrap", wrapped, null, ct);
-            var secretId = unwrapped.GetProperty("data").GetProperty("secret_id").GetString();
-            var login = await AuthAsync("auth/approle/login", null, new { role_id = roleId, secret_id = secretId }, ct);
-            deadline = now.AddHours(1);
-            SetLease(login, now);
-            return token!;
+            try
+            {
+                var unwrapped = await AuthAsync("sys/wrapping/unwrap", wrapped, null, ct);
+                var secretId = unwrapped.GetProperty("data").GetProperty("secret_id").GetString();
+                var login = await AuthAsync("auth/approle/login", null, new { role_id = roleId, secret_id = secretId }, ct);
+                deadline = now.AddHours(1);
+                SetLease(login, now);
+                return token!;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw Reissue(); }
+            catch (Exception ex) when (ex is BaoFailure or HttpRequestException or JsonException or
+                FormatException or KeyNotFoundException or InvalidOperationException)
+            {
+                throw Reissue();
+            }
         }
         finally { gate.Release(); }
     }
@@ -124,6 +152,16 @@ public sealed class OpenBaoIdentity : IDisposable
     }
 
     public void Dispose()
+    {
+        lock (lifetime)
+        {
+            if (retired) return;
+            retired = true;
+            if (admittedRequests == 0) ReleaseResources();
+        }
+    }
+
+    private void ReleaseResources()
     {
         token = envelope = null;
         client.Dispose();
