@@ -24,6 +24,31 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
     }
 
     [Fact]
+    public async Task TestRateLimitIsSharedAcrossConcurrentRequestsAndScopedToConnection()
+    {
+        var first=await CreateDraft(); var second=await CreateDraft();
+        async Task<bool> Admit(Guid connection,Guid? selected=null,string subject="owner")
+        {
+            await using var c=new NpgsqlConnection(db.ApplicationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync();
+            await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)) { set.Parameters.AddWithValue((selected??tenant).ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var cmd=new NpgsqlCommand("SELECT platform.admit_direct_credential_test($1,$2,$3,$4)",c,tx);
+            foreach(object value in new object[]{selected??tenant,connection,Issuer,subject}) cmd.Parameters.Add(new NpgsqlParameter{Value=value});
+            var result=(bool)(await cmd.ExecuteScalarAsync())!; await tx.CommitAsync(); return result;
+        }
+        var firstResults=await Task.WhenAll(Enumerable.Range(0,10).Select(_=>Admit(first)));
+        Assert.Equal(5,firstResults.Count(x=>x));
+        Assert.True(await Admit(second));
+        Assert.False(await Admit(first,other,"other"));
+        await Assert.ThrowsAsync<PostgresException>(()=>Admit(second,subject:"agent"));
+        var extra = new List<Guid>();
+        for (var i=0;i<4;i++) extra.Add(await CreateDraft());
+        var acrossConnections = new List<bool>();
+        foreach (var connection in extra)
+            for (var i=0;i<5;i++) acrossConnections.Add(await Admit(connection));
+        Assert.Equal(19,acrossConnections.Count(x=>x));
+    }
+
+    [Fact]
     public async Task TestReaderOnlyReturnsPublishedActiveBindingForCurrentTenantAdminAndVersion()
     {
         var id = await CreateDraft(); var request = Guid.NewGuid(); var digest = Enumerable.Repeat((byte)7,32).ToArray();
@@ -173,14 +198,16 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
         var migrator=context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201057000_DirectWorkerTenantSource");
         await migrator.MigrateAsync();
-        await using (var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE'),has_function_privilege('public','platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE'),has_function_privilege($1,'platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)','EXECUTE'),has_function_privilege('public','platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)','EXECUTE')",c))
+        await using (var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE'),has_function_privilege('public','platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE'),has_function_privilege($1,'platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)','EXECUTE'),has_function_privilege('public','platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)','EXECUTE'),has_function_privilege($1,'platform.admit_direct_credential_test(uuid,uuid,text,text)','EXECUTE'),has_function_privilege('public','platform.admit_direct_credential_test(uuid,uuid,text,text)','EXECUTE')",c))
         {
             check.Parameters.AddWithValue(db.ApplicationRole); await using var row=await check.ExecuteReaderAsync();
-            Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.False(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); Assert.False(row.GetBoolean(3));
+            Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.False(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); Assert.False(row.GetBoolean(3)); Assert.True(row.GetBoolean(4)); Assert.False(row.GetBoolean(5));
         }
+        await using (var check=new NpgsqlCommand("SELECT has_table_privilege($1,'integration.direct_credential_test_limits','SELECT,INSERT,UPDATE,DELETE'),has_table_privilege('public','integration.direct_credential_test_limits','SELECT,INSERT,UPDATE,DELETE')",c))
+        { check.Parameters.AddWithValue(db.ApplicationRole); await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.False(row.GetBoolean(0)); Assert.False(row.GetBoolean(1)); }
         await migrator.MigrateAsync("20261201057000_DirectWorkerTenantSource");
-        await using (var check=new NpgsqlCommand("SELECT to_regprocedure('platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)') IS NULL, to_regprocedure('platform.poll_direct_credential(uuid,uuid,uuid,text,text)') IS NOT NULL, to_regprocedure('platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)') IS NULL",c))
-        { await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.True(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); }
+        await using (var check=new NpgsqlCommand("SELECT to_regprocedure('platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)') IS NULL, to_regprocedure('platform.poll_direct_credential(uuid,uuid,uuid,text,text)') IS NOT NULL, to_regprocedure('platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)') IS NULL, to_regprocedure('platform.admit_direct_credential_test(uuid,uuid,text,text)') IS NULL",c))
+        { await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.True(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); Assert.True(row.GetBoolean(3)); }
         await migrator.MigrateAsync();
         await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
     }
