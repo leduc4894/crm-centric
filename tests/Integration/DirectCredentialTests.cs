@@ -1,0 +1,165 @@
+using System.Net;
+using System.Text.Json;
+using Npgsql;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Platform.Infrastructure.Persistence;
+using Xunit;
+
+namespace Integration;
+
+public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableCommits: true)
+{
+    private const string Path = "/api/v1/integrations/connections";
+    private const string Scope = "integrations.install";
+    private const string Body = """{"name":"Trading","baseUrl":"https://api.example.test"}""";
+
+    private async Task<Guid> CreateDraft(string subject = "owner", Guid? selected = null)
+    {
+        using var response = await Send(HttpMethod.Post, Path, Body, subject, selected?.ToString(), scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return json.RootElement.GetProperty("id").GetGuid();
+    }
+
+    private async Task<(string Status, Guid? Operation)> Reserve(Guid t, Guid connection, string subject, string slot,
+        Guid operation, byte[] fingerprint, long expected = 1)
+    {
+        await using var c = new NpgsqlConnection(db.ApplicationConnectionString);
+        await c.OpenAsync();
+        await using var tx = await c.BeginTransactionAsync();
+        await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", c, tx))
+        { set.Parameters.AddWithValue(t.ToString()); await set.ExecuteNonQueryAsync(); }
+        await using var cmd = new NpgsqlCommand("SELECT status,operation_id FROM platform.reserve_direct_credential($1,$2,$3,$4,$5,$6,$7,$8,$9)", c, tx);
+        foreach (object value in new object[] { t, connection, slot, operation, fingerprint, expected, Issuer, subject, Guid.NewGuid().ToString() })
+            cmd.Parameters.Add(new NpgsqlParameter { Value = value });
+        await using var reader = await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var result = (reader.GetString(0), reader.IsDBNull(1) ? (Guid?)null : reader.GetGuid(1));
+        await reader.DisposeAsync();
+        await tx.CommitAsync();
+        return result;
+    }
+
+    [Fact]
+    public async Task ReservationIsTenantAdminScopedIdempotentAndAudited()
+    {
+        var id = await CreateDraft(); var op = Guid.NewGuid(); var digest = new byte[32];
+        var created = await Reserve(tenant, id, "owner", "inbound-hmac", op, digest);
+        Assert.Equal("reserved", created.Status);
+        Assert.NotNull(created.Operation);
+        Assert.Equal(created, await Reserve(tenant, id, "owner", "inbound-hmac", op, digest, 99));
+        Assert.Equal(("conflict", (Guid?)null), await Reserve(tenant, id, "owner", "inbound-hmac", op, Enumerable.Repeat((byte)1, 32).ToArray()));
+        Assert.Equal(("not_found", (Guid?)null), await Reserve(other, id, "other", "inbound-hmac", Guid.NewGuid(), digest));
+        await Assert.ThrowsAsync<PostgresException>(() => Reserve(tenant, id, "agent", "outbound-api-key", Guid.NewGuid(), digest));
+        await Assert.ThrowsAsync<PostgresException>(() => Reserve(tenant, id, "revoked", "outbound-api-key", Guid.NewGuid(), digest));
+        await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var audit = new NpgsqlCommand("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='connection.credential_reserved'", c);
+        audit.Parameters.AddWithValue(tenant); audit.Parameters.AddWithValue(id);
+        Assert.Equal(1L, await audit.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task CompetingReservationsHaveExactlyOneWinnerAndNoPlaintextColumn()
+    {
+        var id = await CreateDraft(); var bytes = new byte[32];
+        var results = await Task.WhenAll(Reserve(tenant, id, "owner", "outbound-api-key", Guid.NewGuid(), bytes),
+            Reserve(tenant, id, "admin", "outbound-api-key", Guid.NewGuid(), bytes));
+        Assert.Single(results, x => x.Status == "reserved"); Assert.Single(results, x => x.Status == "busy");
+        await using var c = new NpgsqlConnection(db.ApplicationConnectionString); await c.OpenAsync();
+        await using var forbidden = new NpgsqlCommand("SELECT * FROM integration.direct_credential_operations", c);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => forbidden.ExecuteNonQueryAsync());
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);
+    }
+
+
+    private async Task<(string Status, Guid? Id)> Poll(Guid t, Guid connection, string subject, Guid operation)
+    {
+        await using var c = new NpgsqlConnection(db.ApplicationConnectionString); await c.OpenAsync();
+        await using var tx = await c.BeginTransactionAsync();
+        await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", c, tx))
+        { set.Parameters.AddWithValue(t.ToString()); await set.ExecuteNonQueryAsync(); }
+        await using var cmd = new NpgsqlCommand("SELECT status,operation_id FROM platform.poll_direct_credential($1,$2,$3,$4,$5)",c,tx);
+        foreach(object arg in new object[]{t,connection,operation,Issuer,subject}) cmd.Parameters.Add(new NpgsqlParameter{Value=arg});
+        await using var row = await cmd.ExecuteReaderAsync(); Assert.True(await row.ReadAsync());
+        var result=(row.GetString(0),row.IsDBNull(1)?(Guid?)null:row.GetGuid(1));
+        await row.DisposeAsync(); await tx.CommitAsync(); return result;
+    }
+
+    [Fact]
+    public async Task PollConcealsForeignTenantAndOtherActor()
+    {
+        var id=await CreateDraft(); var result=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]);
+        Assert.NotNull(result.Operation);
+        Assert.Equal(("reserved",result.Operation),await Poll(tenant,id,"owner",result.Operation.Value));
+        Assert.Equal(("not_found",(Guid?)null),await Poll(tenant,id,"admin",result.Operation.Value));
+        Assert.Equal(("not_found",(Guid?)null),await Poll(other,id,"other",result.Operation.Value));
+    }
+
+    [Fact]
+    public async Task ListReturnsOnlySlotMetadataForAuthorizedTenantAdministrator()
+    {
+        var id = await CreateDraft();
+        await using (var owner = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync(); await using var ownerTx=await owner.BeginTransactionAsync();
+            await using (var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,ownerTx))
+            { setting.Parameters.AddWithValue(tenant.ToString()); await setting.ExecuteNonQueryAsync(); }
+            await using var seed=new NpgsqlCommand("INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'key-1','active')",owner,ownerTx);
+            seed.Parameters.AddWithValue(tenant);seed.Parameters.AddWithValue(id);seed.Parameters.AddWithValue(Guid.NewGuid());
+            await seed.ExecuteNonQueryAsync();await ownerTx.CommitAsync();
+        }
+        await using var c = new NpgsqlConnection(db.ApplicationConnectionString); await c.OpenAsync();
+        await using var tx = await c.BeginTransactionAsync();
+        await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", c, tx))
+        { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+        await using var cmd = new NpgsqlCommand("SELECT slot,version,status,public_key_id FROM platform.list_direct_credentials($1,$2,$3,$4)",c,tx);
+        foreach(object arg in new object[]{tenant,id,Issuer,"owner"}) cmd.Parameters.Add(new NpgsqlParameter{Value=arg});
+        await using var reader=await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal("inbound-hmac",reader.GetString(0)); Assert.Equal(1,reader.GetInt64(1));
+        Assert.Equal("active",reader.GetString(2)); Assert.Equal("key-1",reader.GetString(3));
+        Assert.False(await reader.ReadAsync());
+        await reader.DisposeAsync(); await tx.CommitAsync();
+    }
+
+    [Fact]
+    public async Task UpgradePreservesDraftAndDowngradeFencesCredentialHistory()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads");
+        var id=await CreateDraft();
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
+        var reserved=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]);
+        Assert.Equal("reserved",reserved.Status);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads"));
+        Assert.Equal("DIRECT_CREDENTIAL_ROLLBACK_UNSAFE",error.MessageText);
+        Assert.Equal(1,await Count("integration.direct_connections",tenant));
+    }
+
+    [Fact]
+    public async Task StaleRevisionAndMissingConnectionDoNotCreateOperations()
+    {
+        var id=await CreateDraft();
+        Assert.Equal(("stale",(Guid?)null),await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32],2));
+        Assert.Equal(("not_found",(Guid?)null),await Reserve(tenant,Guid.NewGuid(),"owner","inbound-hmac",Guid.NewGuid(),new byte[32]));
+        Assert.Equal(0,await Count("integration.direct_credential_operations",tenant));
+    }
+
+    [Fact]
+    public async Task AuditFailureRollsBackReservation()
+    {
+        var id = await CreateDraft();
+        await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var block = new NpgsqlCommand("ALTER TABLE audit.entries ADD CONSTRAINT block_direct_reserve CHECK(action <> 'connection.credential_reserved')", c);
+        await block.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<PostgresException>(() => Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]));
+        Assert.Equal(0, await Count("integration.direct_credential_operations", tenant));
+    }
+}

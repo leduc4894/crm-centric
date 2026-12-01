@@ -86,8 +86,9 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var context = new PlatformDbContext(options);
         var applied = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
-        Assert.Equal("20261201049000_DirectConnections", applied[^2]);
-        var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[^3]));
+        var connectionIndex = Array.IndexOf(applied, "20261201049000_DirectConnections");
+        Assert.True(connectionIndex > 0);
+        var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[connectionIndex - 1]));
         Assert.Equal("DIRECT_CONNECTION_ROLLBACK_UNSAFE", rollback.MessageText);
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }

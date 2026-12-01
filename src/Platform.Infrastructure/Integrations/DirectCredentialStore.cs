@@ -1,0 +1,53 @@
+using Npgsql;
+
+namespace Platform.Infrastructure.Integrations;
+
+// Metadata and keyed request fingerprints only. The caller derives the fingerprint with a
+// separately protected key; plaintext credential material never enters this store.
+public sealed record DirectCredentialOperation(string Status, Guid? OperationId);
+public sealed record DirectCredentialSlot(string Slot, long Version, string Status, string? PublicKeyId);
+
+public static class DirectCredentialStore
+{
+    public static async Task<DirectCredentialOperation> ReserveAsync(NpgsqlConnection db, NpgsqlTransaction tx,
+        Guid tenant, Guid connection, string slot, Guid idempotencyKey, byte[] fingerprint, long expectedVersion,
+        string issuer, string subject, string correlationId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT status,operation_id FROM platform.reserve_direct_credential($1,$2,$3,$4,$5,$6,$7,$8,$9)", db, tx);
+        foreach (object value in new object[] { tenant, connection, slot, idempotencyKey, fingerprint, expectedVersion, issuer, subject, correlationId })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        return await ReadAsync(command, ct);
+    }
+
+    public static async Task<DirectCredentialOperation> PollAsync(NpgsqlConnection db, NpgsqlTransaction tx,
+        Guid tenant, Guid connection, Guid operationId, string issuer, string subject, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT status,operation_id FROM platform.poll_direct_credential($1,$2,$3,$4,$5)", db, tx);
+        foreach (object value in new object[] { tenant, connection, operationId, issuer, subject })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        return await ReadAsync(command, ct);
+    }
+
+    public static async Task<IReadOnlyList<DirectCredentialSlot>> ListAsync(NpgsqlConnection db, NpgsqlTransaction tx,
+        Guid tenant, Guid connection, string issuer, string subject, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT slot,version,status,public_key_id FROM platform.list_direct_credentials($1,$2,$3,$4)", db, tx);
+        foreach (object value in new object[] { tenant, connection, issuer, subject })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var result = new List<DirectCredentialSlot>();
+        while (await reader.ReadAsync(ct))
+            result.Add(new(reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+        return result;
+    }
+
+    private static async Task<DirectCredentialOperation> ReadAsync(NpgsqlCommand command, CancellationToken ct)
+    {
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("Direct credential operation result missing.");
+        return new(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetGuid(1));
+    }
+}
