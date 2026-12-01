@@ -725,4 +725,71 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateSelfAsync(self,default));
     }
 
+    [Fact]
+    public async Task CoordinatedRestoreQuarantinesMissingMaterialBeforeWorkerOrCredentialUse()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var snapshot=await bao.SnapshotAsync();
+            try
+            {
+                var inbound=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+                var outbound=new OpenBaoDirectSecretStore(identity,tenant,connection,"outbound-api-key",NullLogger<OpenBaoDirectSecretStore>.Instance);
+                await using var worker=await CreateWorkerAsync();
+                var activeService=new DirectCredentialProvisioner(database,worker,(_,_,_)=>inbound,key);
+                var active=await activeService.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+                Assert.Equal("published",active.State);
+                var pendingService=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(outbound),key);
+                var pending=await pendingService.SaveAsync("issuer","subject",tenant,connection,"outbound-api-key",Guid.NewGuid(),2,System.Text.Encoding.UTF8.GetBytes("fixture-value"),default);
+                Assert.Equal("retry_required",pending.State);
+                async Task Pg(params string[] args)
+                {
+                    var result=await ContainerImages.Docker(false,["exec","-u","postgres",postgres.Container.Id,..args]); Assert.Equal(0,result.ExitCode);
+                }
+                await Pg("sh","-c","umask 077 && exec pg_dump -Fc -f /dev/shm/direct-recovery.dump \"$1\"","pg_dump",postgres.DatabaseName);
+                await using var restoredBao=await bao.RestoreToIsolatedTargetAsync(snapshot);
+                await restoredBao.UnsealAsync();
+                using var operatorClient=restoredBao.CreateOperatorClient();
+                using var missing=await operatorClient.GetAsync($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{active.OperationId!.Value:D}");
+                Assert.Equal(System.Net.HttpStatusCode.NotFound,missing.StatusCode);
+                await Pg("createdb","direct_recovery");
+                await Pg("pg_restore","--exit-on-error","-d","direct_recovery","/dev/shm/direct-recovery.dump");
+                var recoveredCs=new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Database="direct_recovery"};
+                await using var restored=new NpgsqlConnection(recoveredCs.ConnectionString); await restored.OpenAsync();
+                async Task<object?> Query(string sql,params object[] args)
+                {
+                    await using var cmd=new NpgsqlCommand(sql,restored); foreach(var arg in args) cmd.Parameters.AddWithValue(arg);
+                    return await cmd.ExecuteScalarAsync();
+                }
+                Assert.Equal(1L,await Query("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'"));
+                var script=await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/openbao/quarantine-restored-direct-credentials.sql"));
+                var migratorCs=new NpgsqlConnectionStringBuilder(postgres.MigrationConnectionString){Database="direct_recovery"};
+                await using (var migrator=new NpgsqlConnection(migratorCs.ConnectionString))
+                {
+                    await migrator.OpenAsync(); await using var denied=new NpgsqlCommand(script,migrator);
+                    var error=await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync()); Assert.Equal("42501",error.SqlState);
+                }
+                Assert.Equal(1L,await Query("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'"));
+                await Query(script); await Query(script);
+                Assert.Equal(0L,await Query("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'"));
+                Assert.Equal(0L,await Query("SELECT count(*) FROM integration.direct_credential_operations WHERE state IN ('reserved','retry_required')"));
+                Assert.Equal("revoked",await Query("SELECT state FROM integration.direct_credential_operations WHERE id=$1",active.OperationId.Value));
+                Assert.Equal("failed",await Query("SELECT state FROM integration.direct_credential_operations WHERE id=$1",pending.OperationId!.Value));
+                Assert.Equal(1L,await Query("SELECT count(*) FROM audit.entries WHERE action='connection.credential_revoked'"));
+                await using var restoredWorker=NpgsqlDataSource.Create(recoveredCs.ConnectionString);
+                var calls=0;
+                var recovery=new DirectCredentialProvisioner(restoredWorker,restoredWorker,(_,_,_)=>{ calls++; throw new InvalidOperationException("Quarantined recovery reached provider"); },key);
+                var terminal=await recovery.ReconcileAsync(tenant,connection,pending.OperationId.Value,default);
+                Assert.Equal("failed",terminal.State); Assert.Equal(0,calls);
+                var appCs=new NpgsqlConnectionStringBuilder(postgres.ApplicationConnectionString){Database="direct_recovery"};
+                await using var app=NpgsqlDataSource.Create(appCs.ConnectionString);
+                await using var appDb=await app.OpenConnectionAsync();
+                await using var tx=await Platform.Infrastructure.Identity.VerifiedTenantTransaction.BeginAsync(appDb,"issuer","subject",tenant,default);
+                var visible=await Platform.Infrastructure.Integrations.DirectCredentialStore.ListAsync(appDb,tx,tenant,connection,"issuer","subject",default);
+                Assert.Empty(visible);
+            }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(snapshot); }
+        }
+    }
+
 }
