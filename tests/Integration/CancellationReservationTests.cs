@@ -12,6 +12,56 @@ namespace Integration;
 public sealed class CancellationReservationTests
 {
     [Fact]
+    public async Task Vault_metadata_erasure_removes_the_retired_generation_fence()
+    {
+        await using var vault=new VaultFixture();
+        await vault.StartAsync();
+        using var store=new VaultKv2SecretStore(vault.Endpoint,"fixture",vault.Token,allowInsecureLoopback:true);
+        using var admin=new HttpClient { BaseAddress=vault.Endpoint };
+        admin.DefaultRequestHeaders.Add("X-Vault-Token",vault.Token);
+        var binding=new VaultSecretBinding(Guid.NewGuid(),Guid.NewGuid(),"challenge",new string('a',64));
+        var key=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,key,default));
+            await store.RetireExactAsync(binding,1,default);
+            Assert.Equal(VaultCreateResult.Rejected,await store.CreateAsync(binding,key,default));
+            using var deleted=await admin.DeleteAsync($"v1/fixture/metadata/{binding.OperationId:N}/{binding.GenerationId:N}/{binding.Purpose}");
+            Assert.Equal(HttpStatusCode.NoContent,deleted.StatusCode);
+            var unknown=await Assert.ThrowsAsync<VaultSecretException>(()=>store.ObserveRetirementAsync(binding,1,default));
+            Assert.Equal("VAULT_RETIRE_UNKNOWN",unknown.Message);
+            Assert.Equal(VaultCreateResult.Created,await store.CreateAsync(binding,key,default));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    [Fact]
+    public async Task Keycloak_deleting_the_reserved_client_allows_a_late_create()
+    {
+        await using var issuer=new KeycloakGateFixture();
+        await issuer.StartAsync("https://receiver.example",default);
+        using var http=new HttpClient { BaseAddress=issuer.Endpoint };
+        http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",issuer.AdminToken);
+        var operation=Guid.NewGuid();
+        var name=KeycloakClientProvision.ClientIdFor(Guid.NewGuid(),Guid.NewGuid(),"https://receiver.example");
+        const string collection="admin/realms/fixture/clients";
+        async Task<HttpStatusCode> Create(bool reservation)
+        {
+            using var response=await http.PostAsJsonAsync(collection,new { id=operation,clientId=name,protocol="openid-connect",
+                enabled=false,serviceAccountsEnabled=!reservation,standardFlowEnabled=false,directAccessGrantsEnabled=false });
+            return response.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.Created,await Create(true));
+        Assert.Equal(HttpStatusCode.Conflict,await Create(false));
+        using var deleted=await http.DeleteAsync($"{collection}/{operation:D}");
+        Assert.Equal(HttpStatusCode.NoContent,deleted.StatusCode);
+        Assert.Equal(HttpStatusCode.Created,await Create(false));
+        using var row=JsonDocument.Parse(await http.GetByteArrayAsync($"{collection}/{operation:D}"));
+        Assert.False(row.RootElement.GetProperty("enabled").GetBoolean());
+        Assert.True(row.RootElement.GetProperty("serviceAccountsEnabled").GetBoolean());
+    }
+
+    [Fact]
     public async Task Vault_reservation_competes_with_the_writer_at_the_original_key()
     {
         await using var vault = new VaultFixture();
