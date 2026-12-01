@@ -75,10 +75,18 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers, IRe
     private static bool StringField(JsonElement obj, string name, out string value)
     {
         value = "";
-        if (obj.ValueKind != JsonValueKind.Object || obj.EnumerateObject().Count(p => p.NameEquals(name)) != 1 ||
-            !obj.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String)
+        try
+        {
+            if (obj.ValueKind != JsonValueKind.Object || obj.EnumerateObject().Count(p => p.NameEquals(name)) != 1 ||
+                !obj.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String)
+                return false;
+            value = property.GetString()!;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument defers Unicode decoding until a property name or string is read.
             return false;
-        value = property.GetString()!;
-        return true;
+        }
     }
 }
