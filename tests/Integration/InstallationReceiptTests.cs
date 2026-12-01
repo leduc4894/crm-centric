@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Integration;
 
-public sealed class InstallationReceiptTests : DefinitionEndpointFixture
+public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durableCommits: true, installationMode: "enabled")
 {
     private const string Path = "/api/v1/integrations/installations";
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
@@ -146,5 +146,125 @@ public sealed class InstallationReceiptTests : DefinitionEndpointFixture
         await command.ExecuteNonQueryAsync();
         using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
         Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+    }
+
+    [Fact]
+    public async Task Materialization_preserves_receipt_and_metadata_through_stale_delete_and_tombstone()
+    {
+        string[] key = [Guid.NewGuid().ToString()];
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        var path = admitted.Headers.Location!.OriginalString;
+        var id = Guid.Parse(path.Split('/')[^1]);
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var tx = await owner.BeginTransactionAsync();
+        await using var context = new NpgsqlCommand("SELECT set_config('crm.tenant_id',@t,true)", owner, tx);
+        context.Parameters.AddWithValue("t", tenant.ToString());
+        await context.ExecuteNonQueryAsync();
+        // The verifier-only database boundary accepts its caller's verified evidence.
+        // Cryptographic verification has its own tests outside this transaction.
+        await using var stage = new NpgsqlCommand("""
+            SELECT platform.finish_install_discovery(@t,@i,1,
+                convert_to('{"moduleId":"demo.module","version":"1.0.0","permissions":["read"]}','UTF8'),'[]'::jsonb,
+                'demo.module','public-test',sha256('test'::bytea),@source,convert_to('{"keyId":"public-test"}','UTF8'),gen_random_uuid())
+            """, owner, tx);
+        stage.Parameters.AddWithValue("t", tenant);
+        stage.Parameters.AddWithValue("i", id);
+        stage.Parameters.AddWithValue("source", "https://demo.example.net/manifest");
+        Assert.Equal("INSTALLATION_SOURCE_INVALID", await stage.ExecuteScalarAsync());
+        stage.Parameters["source"].Value = "https://demo.example.net:443/manifest";
+        Assert.Equal("INSTALLATION_STAGED", await stage.ExecuteScalarAsync());
+        var deleting = Send(HttpMethod.Delete, path, match: ["\"v1\""]);
+        await tx.CommitAsync();
+        using var stale = await deleting;
+        await Problem(stale, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+        using var pending = await Send(HttpMethod.Get, path);
+        Assert.Equal("\"v2\"", pending.Headers.ETag!.Tag);
+        using var remove = await Send(HttpMethod.Delete, path, match: ["\"v2\""]);
+        Assert.Equal(HttpStatusCode.NoContent, remove.StatusCode);
+        using var tombstone = await Send(HttpMethod.Get, path);
+        Assert.Equal("\"v3\"", tombstone.Headers.ETag!.Tag);
+        using var metadata = JsonDocument.Parse(await tombstone.Content.ReadAsStringAsync());
+        Assert.Equal("uninstalled", metadata.RootElement.GetProperty("state").GetString());
+        Assert.Equal("demo.module", metadata.RootElement.GetProperty("moduleId").GetString());
+        Assert.Equal(8, metadata.RootElement.EnumerateObject().Count());
+        using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        Assert.Equal(await admitted.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Lost_commit_acknowledgement_replays_original_receipt()
+    {
+        // The private Testcontainer has no standby. Only the admission transaction
+        // waits for synchronous replication after its local commit record is durable.
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync();
+        await using var control = new NpgsqlCommand("SET synchronous_commit=off", admin);
+        await control.ExecuteNonQueryAsync();
+        var app = Integration.Fixtures.PostgresFixture.Quote(db.ApplicationRole);
+        control.CommandText = $"ALTER ROLE {app} SET synchronous_commit=off";
+        await control.ExecuteNonQueryAsync();
+        control.CommandText = """
+            CREATE FUNCTION integration.wait_for_receipt_ack() RETURNS trigger LANGUAGE plpgsql AS $f$
+                BEGIN PERFORM set_config('synchronous_commit','on',true); RETURN NEW; END $f$;
+            CREATE TRIGGER wait_for_receipt_ack AFTER INSERT ON integration.discovery_work
+                FOR EACH ROW EXECUTE FUNCTION integration.wait_for_receipt_ack()
+            """;
+        await control.ExecuteNonQueryAsync();
+        control.CommandText = "ALTER SYSTEM SET synchronous_standby_names='receipt_test_standby'";
+        await control.ExecuteNonQueryAsync();
+        control.CommandText = "SELECT pg_reload_conf()";
+        await control.ExecuteScalarAsync();
+        try
+        {
+            string[] key = [Guid.NewGuid().ToString()];
+            var posting = Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            control.CommandText = """
+                SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                WHERE usename=@app AND wait_event='SyncRep' AND datname=current_database()
+                """;
+            control.Parameters.AddWithValue("app", db.ApplicationRole);
+            while (await control.ExecuteScalarAsync(timeout.Token) is not true)
+                await Task.Delay(25, timeout.Token);
+            using var unknown = await posting;
+            await Problem(unknown, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+            Assert.Null(unknown.Headers.Location);
+            control.CommandText = "SELECT installation_id FROM integration.install_requests WHERE tenant_id=@t AND request_key=@k";
+            control.Parameters.AddWithValue("t", tenant);
+            control.Parameters.AddWithValue("k", Guid.Parse(key[0]));
+            var committedId = Assert.IsType<Guid>(await control.ExecuteScalarAsync());
+            await RestartApiAsync("enabled");
+            using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+            Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+            Assert.Equal(Path + "/" + committedId, replay.Headers.Location!.OriginalString);
+            Assert.Equal(1, await Count("integration.discovery_work", tenant));
+            using var get = await Send(HttpMethod.Get, replay.Headers.Location!.OriginalString);
+            Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        }
+        finally
+        {
+            control.CommandText = "ALTER SYSTEM RESET synchronous_standby_names";
+            await control.ExecuteNonQueryAsync();
+            control.CommandText = "SELECT pg_reload_conf()";
+            await control.ExecuteScalarAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Read_only_rollback_retains_issued_locations_across_restart()
+    {
+        string[] key = [Guid.NewGuid().ToString()];
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        var location = admitted.Headers.Location!.OriginalString;
+        await RestartApiAsync("read-only");
+        using var fenced = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        await Problem(fenced, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+        using var read = await Send(HttpMethod.Get, location);
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        Assert.Equal("\"v1\"", read.Headers.ETag!.Tag);
+        await RestartApiAsync("enabled");
+        using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        Assert.Equal(admitted.Headers.Location, replay.Headers.Location);
     }
 }

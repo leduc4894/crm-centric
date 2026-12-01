@@ -10,9 +10,9 @@ using Xunit;
 
 namespace Integration;
 
-public abstract class DefinitionEndpointFixture : IAsyncLifetime
+public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null) : IAsyncLifetime
 {
-    protected readonly PostgresFixture db = new();
+    protected readonly PostgresFixture db = new(durableCommits: durableCommits);
     protected readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
     protected FakeOidcIssuer issuer = null!;
     private ApiFactory factory = null!;
@@ -32,7 +32,19 @@ public abstract class DefinitionEndpointFixture : IAsyncLifetime
             INSERT INTO platform.staff_bindings SELECT @iss,s,'active','ticket' FROM unnest(ARRAY['owner','admin','agent','operator','revoked','other','outsider']) s;
             """, c);
         cmd.Parameters.AddWithValue("t", tenant); cmd.Parameters.AddWithValue("o", other); cmd.Parameters.AddWithValue("iss", issuer.Issuer.AbsoluteUri); await cmd.ExecuteNonQueryAsync();
-        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocolEnabled"] = "true", ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
+        StartApi(installationMode);
+    }
+
+    protected async Task RestartApiAsync(string mode)
+    {
+        client.Dispose();
+        await factory.DisposeAsync();
+        StartApi(mode);
+    }
+
+    private void StartApi(string? mode)
+    {
+        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocol"] = mode, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
         client = factory.CreateClient();
     }
     public async Task DisposeAsync() { client.Dispose(); await factory.DisposeAsync(); await issuer.DisposeAsync(); await db.DisposeAsync(); }
