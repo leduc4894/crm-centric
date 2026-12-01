@@ -6,10 +6,12 @@ using System.Text.Json;
 
 namespace Integration.Fixtures;
 
-public sealed class OpenBaoFixture : IAsyncDisposable
+public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisposable
 {
     private readonly string name = "crm-bao-" + Guid.NewGuid().ToString("N");
-    private readonly string tlsDirectory = Path.Combine("/dev/shm", "crm-bao-" + Guid.NewGuid().ToString("N"));
+    private readonly string fixtureDirectory = Path.Combine("/dev/shm", "crm-bao-" + Guid.NewGuid().ToString("N"));
+    private string tlsDirectory => Path.Combine(fixtureDirectory, "tls");
+    private string container = "";
     private string[] shares = [];
     private string? operatorToken;
     public Uri Address { get; private set; } = null!;
@@ -18,6 +20,7 @@ public sealed class OpenBaoFixture : IAsyncDisposable
     public async Task StartAsync()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        Directory.CreateDirectory(fixtureDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Directory.CreateDirectory(tlsDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         using var caKey = RSA.Create(2048);
         var caRequest = new CertificateRequest("CN=OpenBao test CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -33,18 +36,40 @@ public sealed class OpenBaoFixture : IAsyncDisposable
         names.AddDnsName("localhost");
         leaf.CertificateExtensions.Add(names.Build());
         using var certificate = leaf.Create(ca, now.AddMinutes(-1), now.AddHours(2), RandomNumberGenerator.GetBytes(16));
+        File.WriteAllText(Path.Combine(tlsDirectory, "ca.crt"), ca.ExportCertificatePem());
         File.WriteAllText(Path.Combine(tlsDirectory, "server.crt"), certificate.ExportCertificatePem());
         File.WriteAllText(Path.Combine(tlsDirectory, "server.key"), key.ExportPkcs8PrivateKeyPem());
         File.SetUnixFileMode(Path.Combine(tlsDirectory, "server.key"), UnixFileMode.UserRead);
         string uid = ContainerImages.RuntimeUid, gid = ContainerImages.RuntimeGid;
-        await ContainerImages.Docker("run", "-d", "--name", name, "--user", uid + ":" + gid,
-            "--cap-drop", "ALL", "--publish", "127.0.0.1::8200",
-            "--tmpfs", $"/openbao/data:rw,noexec,nosuid,nodev,uid={uid},gid={gid},mode=0700",
-            "--volume", tlsDirectory + ":/openbao/tls:ro",
-            "--volume", Path.Combine(ContainerImages.Root, "infra/openbao/openbao.hcl") + ":/openbao/config.hcl:ro",
-            "--entrypoint", "bao", ContainerImages.Pins["OPENBAO_IMAGE"], "server", "-config=/openbao/config.hcl");
-        var port = await ContainerImages.Docker("port", name, "8200/tcp");
+        if (useIsolatedCompose)
+        {
+            Directory.CreateDirectory(Path.Combine(fixtureDirectory, "data"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            await Compose("up", "-d");
+            container = (await Compose("ps", "-q", "openbao")).Output.Trim();
+        }
+        else
+        {
+            await ContainerImages.Docker("run", "-d", "--name", name, "--user", uid + ":" + gid,
+                "--cap-drop", "ALL", "--publish", "127.0.0.1::8200",
+                "--tmpfs", $"/openbao/data:rw,noexec,nosuid,nodev,uid={uid},gid={gid},mode=0700",
+                "--volume", tlsDirectory + ":/openbao/tls:ro",
+                "--volume", Path.Combine(ContainerImages.Root, "infra/openbao/openbao.hcl") + ":/openbao/config.hcl:ro",
+                "--entrypoint", "bao", ContainerImages.Pins["OPENBAO_IMAGE"], "server", "-config=/openbao/config.hcl");
+            container = name;
+        }
+        await RefreshAddressAsync();
+        await WaitForHealthAsync(501);
+    }
+
+    private async Task RefreshAddressAsync()
+    {
+        var port = await ContainerImages.Docker("port", container, "8200/tcp");
         Address = new Uri("https://" + port.Output.Trim() + "/");
+    }
+
+    private async Task WaitForHealthAsync(int status)
+    {
         using var client = CreateClient();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         while (true)
@@ -52,10 +77,55 @@ public sealed class OpenBaoFixture : IAsyncDisposable
             try
             {
                 using var health = await client.GetAsync("v1/sys/health", deadline.Token);
-                if ((int)health.StatusCode == 501) return;
+                if ((int)health.StatusCode == status) return;
             }
             catch (HttpRequestException) when (!deadline.IsCancellationRequested) { /* Listener is starting. */ }
             await Task.Delay(100, deadline.Token);
+        }
+    }
+
+    private Task<ContainerImages.Capture> Compose(params string[] args) =>
+        ContainerImages.Docker(true, ["compose", "--project-name", name, "--file", "infra/openbao/compose.test.yaml", .. args],
+            null, new Dictionary<string, string>
+            {
+                ["OPENBAO_IMAGE"] = ContainerImages.Pins["OPENBAO_IMAGE"],
+                ["BAO_TEST_UID"] = ContainerImages.RuntimeUid,
+                ["BAO_TEST_GID"] = ContainerImages.RuntimeGid,
+                ["BAO_TEST_DIR"] = fixtureDirectory
+            });
+
+    public async Task RestartSealedAsync()
+    {
+        await Compose("restart", "openbao");
+        await RefreshAddressAsync();
+        await WaitForHealthAsync(503);
+    }
+
+    public async Task WaitForContainerHealthAsync(string expected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (true)
+        {
+            var state = await ContainerImages.Docker("inspect", "--format", "{{.State.Health.Status}}", container);
+            if (state.Output.Trim() == expected) return;
+            await Task.Delay(250, deadline.Token);
+        }
+    }
+
+    public async Task AssertCleanRuntimeEvidenceAsync(string value)
+    {
+        var forbidden = new List<string>(shares) { operatorToken!, value };
+        forbidden.AddRange(shares.Select(share => Convert.ToHexString(Convert.FromBase64String(share)).ToLowerInvariant()));
+        forbidden.AddRange(File.ReadAllLines(Path.Combine(tlsDirectory, "server.key")).Where(line => !line.StartsWith('-')));
+        var pin = ContainerImages.Pins["OPENBAO_IMAGE"];
+        foreach (var args in new string[][] { ["inspect", container], ["logs", container], ["image", "inspect", pin], ["history", "--no-trunc", pin] })
+        {
+            var capture = await ContainerImages.Docker(false, args);
+            Xunit.Assert.Equal(0, capture.ExitCode);
+            var evidence = capture.Output + capture.Error;
+            Xunit.Assert.False(string.IsNullOrWhiteSpace(evidence));
+            var leaked = forbidden.Any(secret => evidence.Contains(secret, StringComparison.Ordinal));
+            Xunit.Assert.False(leaked, "Fixture secret present in runtime evidence.");
         }
     }
 
@@ -116,13 +186,18 @@ public sealed class OpenBaoFixture : IAsyncDisposable
     {
         try
         {
+            if (useIsolatedCompose)
+            {
+                await Compose("down", "--volumes");
+                return;
+            }
             var existing = await ContainerImages.Docker("ps", "-aq", "--filter", "name=^/" + name + "$");
             if (!string.IsNullOrWhiteSpace(existing.Output))
                 await ContainerImages.Docker("rm", "--force", "--volumes", name);
         }
         finally
         {
-            if (Directory.Exists(tlsDirectory)) Directory.Delete(tlsDirectory, recursive: true);
+            if (Directory.Exists(fixtureDirectory)) Directory.Delete(fixtureDirectory, recursive: true);
             Authority?.Dispose();
             operatorToken = null;
             Array.Clear(shares);

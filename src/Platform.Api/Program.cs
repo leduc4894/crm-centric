@@ -17,6 +17,7 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
         provider.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema));
 });
 builder.Services.AddScoped<DatabaseReadiness>();
+builder.Services.AddHealthChecks().AddCheck<OpenBaoIntegrationReadiness>("openbao-integration", tags: ["integration"]);
 builder.Services.AddPlatformAuthentication(builder.Configuration);
 var app = builder.Build();
 

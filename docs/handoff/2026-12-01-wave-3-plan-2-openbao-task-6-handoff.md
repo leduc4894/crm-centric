@@ -1,0 +1,23 @@
+# Wave 3 Plan 2, Task 6
+
+The objective was to exercise OpenBao restart, workload readiness, reissue and credential handling on the authorized `wave-3` branch, starting at `192dcf0`. The user restricted the vulnerable pinned image to isolated tests pending an official patched release. The default CRM Compose stack references the location of the disposable project in a comment. A separate test-only Compose file prevents the service from starting with the CRM stack. [Approved design](../superpowers/specs/2026-12-01-wave-3-plan-2-openbao-design.md), [implementation plan](../superpowers/plans/2026-12-01-wave-3-plan-2-connections-openbao.md), [operator runbook](../operations/09-OPENBAO.md)
+
+## Changes and operator decisions
+
+The test project uses the locked publisher digest, project-scoped bridge and Raft volume, a short-lived TLS certificate with verified CA, and random loopback port. The volume survives container restart and is removed with the fixture. The launcher overrides Compose interpolation inputs for the intended pin, UID/GID and private tmpfs mount. Fixtures generate disposable material in memory or private tmpfs. The test compares synthetic KV value, root credential, shares and private-key lines against Docker logs, image history, image configuration and container inspection in private memory. This is a scoped marker check, not a general audit of third-party image contents or vulnerabilities.
+
+The application registers a tagged .NET health check. Missing bootstrap, absent probe and sealed storage fail closed. A configured workload must supply a dedicated non-secret probe binding for its own authorized scoped store. Concrete runtime bootstrap wiring and a production monitor are deferred. Public routes and schemas are unchanged. The runbook covers unseal custody, wrapped one-use SecretID reissue, least privilege, audit, paired recovery, newer revocation evidence and single-host limits. Workers and recovery operators must preserve the same protected MAC key even for retries of active operations. Rotating it requires a reviewed versioned migration; the current schema cannot select an old key.
+
+Changes cover compose.yaml, infra/compose/images.lock.env, infra/openbao/compose.test.yaml, Platform.Api/Program and OpenBaoIntegrationReadiness, OpenBaoIdentity's nullable envelope, ContainerImages and OpenBaoFixture test helpers, OpenBaoOperationsTests, the runbook and this handoff. No migrations or deployment.
+
+## Verification and remaining work
+
+The initial four-case filter found missing fixture support at compile time. The first runnable four-case filter failed at fixture setup because Docker suppressed port publishing on an internal-only network. Those four disposable projects and private directories were removed. The dedicated bridge now disables IP masquerading and publishes the TLS listener on loopback. A later four-case runtime filter passed three and failed restart because Docker changed the ephemeral host port. The fixture now discovers the restart address. The separately run readiness RED failed at the missing HealthCheckService assertion on the real API host. With the registry and per-workload check implemented, the four-case focused filter passed 4/4 with no skips in 46 seconds.
+
+System Python lacked openapi_spec_validator. The repository venv ran `.venv/bin/python -m unittest discover -s tests/Contract -p test_operational_contract.py` successfully, 3/3. Three existing CA1416 warnings concern ImageEvidenceSecretTests.
+
+Next review the Task 6 changes, then continue the plan. Task 8 owns the focused snapshot restore. Full solution tests, security gates, remote DemoModule E2E, concurrent duplicate, isolation, outage, Wave 5 restore drills and production acceptance were not run here. No image deployment, push or production bootstrap was authorized or performed.
+
+The final `.local/ci-dotnet/dotnet test tests/Integration -c Release --no-restore --filter FullyQualifiedName~OpenBaoOperationsTests` passed 4/4, zero skips, in 55 seconds, including explicit Docker health transitions after restart and unseal.
+
+The aggregate Release integration filter `FullyQualifiedName~OpenBaoOperationsTests|FullyQualifiedName~OpenBaoServerTests|FullyQualifiedName~OpenBaoIdentityTests|FullyQualifiedName~Integration.HealthTests` passed 14/14 with zero skips in 2 minutes 23 seconds. This aggregate preceded the two final health-transition assertions exercised by the final four-case run. Staged whitespace validation passed. Post-test inspection found zero fixture containers, networks, volumes and private directories. The commit containing this handoff is the Task 6 implementation on wave-3.

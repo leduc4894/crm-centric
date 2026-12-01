@@ -1,3 +1,4 @@
+# Disposable OpenBao operations tests use infra/openbao/compose.test.yaml in their own project.
 x-ci-labels: &ci-labels
   io.crm-centric.ci-owner: ${CI_RESOURCE_OWNER:-local}
 services:

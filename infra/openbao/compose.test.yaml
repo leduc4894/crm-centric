@@ -1,0 +1,36 @@
+# Disposable test harness only. The default CRM project has no OpenBao service.
+services:
+  openbao:
+    image: ${OPENBAO_IMAGE:?test image pin required}
+    user: "${BAO_TEST_UID:?}:${BAO_TEST_GID:?}"
+    entrypoint: [bao]
+    command: [server, -config=/openbao/config.hcl]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./openbao.hcl:/openbao/config.hcl:ro
+      - ${BAO_TEST_DIR:?}/tls:/openbao/tls:ro
+      - data:/openbao/data
+    networks: [fixture]
+    ports: ["127.0.0.1::8200"]
+    healthcheck:
+      test: [CMD, bao, status, -address=https://127.0.0.1:8200, -ca-cert=/openbao/tls/ca.crt]
+      interval: 2s
+      timeout: 2s
+      retries: 2
+    labels:
+      io.crm-centric.ci-owner: ${CI_RESOURCE_OWNER:-local}
+networks:
+  fixture:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    labels:
+      io.crm-centric.ci-owner: ${CI_RESOURCE_OWNER:-local}
+volumes:
+  data:
+    driver_opts:
+      type: none
+      o: bind
+      device: ${BAO_TEST_DIR:?}/data
+    labels:
+      io.crm-centric.ci-owner: ${CI_RESOURCE_OWNER:-local}

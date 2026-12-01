@@ -25,7 +25,7 @@ public sealed class OpenBaoIdentity : IDisposable
     private DateTimeOffset deadline, expires, renew;
     private static BaoFailure Reissue() => new(SecretStatus.OperatorRequired, "OPENBAO_REISSUE_REQUIRED");
 
-    public OpenBaoIdentity(Uri address, X509Certificate2? authority, string roleName, string roleId, string wrappingToken)
+    public OpenBaoIdentity(Uri address, X509Certificate2? authority, string roleName, string roleId, string? wrappingToken)
     {
         if (address.Scheme != "https" || address.UserInfo.Length != 0 || address.AbsolutePath != "/" ||
             address.Query.Length != 0 || address.Fragment.Length != 0)
