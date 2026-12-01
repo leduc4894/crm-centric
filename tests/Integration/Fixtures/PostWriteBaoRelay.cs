@@ -21,11 +21,25 @@ public sealed class PostWriteBaoRelay : IAsyncDisposable
     private readonly HttpClient upstream;
     private readonly X509Certificate2 certificate;
     private int directRequests;
+    private ReadPause? readPause;
     public Uri Address { get; }
     public string AuthorityPem => certificate.ExportCertificatePem();
     public Task Written => written.Task;
     public int DirectRequests => Volatile.Read(ref directRequests);
     public void Release() => release.TrySetResult();
+    public sealed class ReadPause
+    {
+        internal readonly TaskCompletionSource StartedSource=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleaseSource=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Started => StartedSource.Task;
+        public void Release() => ReleaseSource.TrySetResult();
+    }
+    public ReadPause PauseNextRead()
+    {
+        var pause=new ReadPause();
+        if (Interlocked.CompareExchange(ref readPause,pause,null) is not null) throw new InvalidOperationException("A read pause is already active.");
+        return pause;
+    }
 
     private PostWriteBaoRelay(WebApplication app, HttpClient upstream, X509Certificate2 certificate, Uri address)
     { this.app=app; this.upstream=upstream; this.certificate=certificate; Address=address; }
@@ -55,6 +69,11 @@ public sealed class PostWriteBaoRelay : IAsyncDisposable
             }
             using var response=await upstream.SendAsync(requestMessage,context.RequestAborted);
             var content=await response.Content.ReadAsByteArrayAsync(context.RequestAborted);
+            if (context.Request.Method=="GET" && context.Request.Path.StartsWithSegments("/v1/secret/data/direct") && Interlocked.Exchange(ref relay!.readPause,null) is { } pause)
+            {
+                pause.StartedSource.TrySetResult();
+                await pause.ReleaseSource.Task.WaitAsync(context.RequestAborted);
+            }
             if (context.Request.Method=="POST" && context.Request.Path.StartsWithSegments("/v1/secret/data/direct") && response.IsSuccessStatusCode)
             {
                 relay!.written.TrySetResult();

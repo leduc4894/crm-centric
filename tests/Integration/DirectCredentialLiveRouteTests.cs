@@ -138,6 +138,73 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             Assert.Equal("\"v2\"",list.Headers.ETag?.ToString());
             var metadata=await list.Content.ReadAsStringAsync(); Assert.False(metadata.Contains(secret,StringComparison.Ordinal));
             using (var json=JsonDocument.Parse(metadata)) Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+            var beforeReadiness=relay.DirectRequests;
+            using (var unauthorizedReadiness=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\"",subject:"agent"))
+                Assert.Equal(HttpStatusCode.Forbidden,unauthorizedReadiness.StatusCode);
+            using (var missingVersion=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test"))
+                Assert.Equal((HttpStatusCode)428,missingVersion.StatusCode);
+            using (var staleVersion=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v1\""))
+                Assert.Equal(HttpStatusCode.PreconditionFailed,staleVersion.StatusCode);
+            using (var unexpectedBody=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\"",body:"{}"))
+                Assert.Equal(HttpStatusCode.BadRequest,unexpectedBody.StatusCode);
+            Assert.Equal(beforeReadiness,relay.DirectRequests);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
+                await using var grant=new NpgsqlCommand($"GRANT UPDATE (requests) ON integration.direct_credential_test_limits TO {PostgresFixture.Quote(db.ApplicationRole)}",owner);
+                await grant.ExecuteNonQueryAsync();
+            }
+            using (var unsafeLimit=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\""))
+                Assert.Equal(HttpStatusCode.ServiceUnavailable,unsafeLimit.StatusCode);
+            Assert.Equal(beforeReadiness,relay.DirectRequests);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
+                await using var revokeGrant=new NpgsqlCommand($"REVOKE UPDATE (requests) ON integration.direct_credential_test_limits FROM {PostgresFixture.Quote(db.ApplicationRole)}",owner);
+                await revokeGrant.ExecuteNonQueryAsync();
+            }
+            using (var readiness=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\""))
+            {
+                Assert.Equal(HttpStatusCode.OK,readiness.StatusCode);
+                Assert.Equal("no-store",readiness.Headers.CacheControl?.ToString());
+                using var readinessBody=JsonDocument.Parse(await readiness.Content.ReadAsStringAsync());
+                Assert.Equal("ready",readinessBody.RootElement.GetProperty("status").GetString());
+            }
+            var paused=relay.PauseNextRead();
+            var pendingReadiness=Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\"");
+            await paused.Started.WaitAsync(TimeSpan.FromSeconds(20));
+            var restore=ContainerImages.Docker("run","--rm","--network","none","--user","0:0","--mount",$"type=bind,source={fence.FullName},target=/fence","--entrypoint","/usr/bin/flock",ContainerImages.Pins["POSTGRES_IMAGE"],"-x","/fence/lock","/bin/sh","-c","touch /fence/test-held");
+            try
+            {
+                await Task.Delay(1000); Assert.False(File.Exists(Path.Combine(fence.FullName,"test-held")));
+            }
+            finally { paused.Release(); }
+            using (var readinessAfterPause=await pendingReadiness.WaitAsync(TimeSpan.FromSeconds(20))) Assert.Equal(HttpStatusCode.OK,readinessAfterPause.StatusCode);
+            await restore.WaitAsync(TimeSpan.FromSeconds(20));
+            byte[] originalFingerprint;
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using (var get=new NpgsqlCommand("SELECT fingerprint FROM integration.direct_credential_operations WHERE tenant_id=$1 AND id=$2",owner,tx))
+                { get.Parameters.AddWithValue(tenant); get.Parameters.AddWithValue(operationId); originalFingerprint=(byte[])(await get.ExecuteScalarAsync())!; }
+                await using var corrupt=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET fingerprint=$1 WHERE tenant_id=$2 AND id=$3",owner,tx);
+                corrupt.Parameters.AddWithValue(new byte[32]); corrupt.Parameters.AddWithValue(tenant); corrupt.Parameters.AddWithValue(operationId); await corrupt.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            using (var mismatch=await Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v2\""))
+            {
+                Assert.Equal(HttpStatusCode.OK,mismatch.StatusCode);
+                using var mismatchBody=JsonDocument.Parse(await mismatch.Content.ReadAsStringAsync());
+                Assert.Equal("failed",mismatchBody.RootElement.GetProperty("status").GetString());
+                Assert.Equal("DIRECT_CREDENTIAL_FINGERPRINT_MISMATCH",mismatchBody.RootElement.GetProperty("reasonToken").GetString());
+            }
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var fix=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET fingerprint=$1 WHERE tenant_id=$2 AND id=$3",owner,tx);
+                fix.Parameters.AddWithValue(originalFingerprint); fix.Parameters.AddWithValue(tenant); fix.Parameters.AddWithValue(operationId); await fix.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
             using var poll=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}"); Assert.Equal(HttpStatusCode.OK,poll.StatusCode);
             var origin=Guid.NewGuid();
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
@@ -226,7 +293,19 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 var count=concurrentBody.RootElement.GetProperty("items").GetArrayLength();
                 Assert.True((concurrentList.Headers.ETag?.ToString(),count) is ("\"v2\"",1) or ("\"v3\"",2));
             }
-            using var revoke=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v3\"",Guid.NewGuid().ToString()); Assert.Equal(HttpStatusCode.Accepted,revoke.StatusCode);
+            var revocationPause=relay.PauseNextRead();
+            var testingDuringRevocation=Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v3\"");
+            await revocationPause.Started.WaitAsync(TimeSpan.FromSeconds(20));
+            HttpResponseMessage revoke;
+            try { revoke=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v3\"",Guid.NewGuid().ToString()); }
+            finally { revocationPause.Release(); }
+            using (revoke) Assert.Equal(HttpStatusCode.Accepted,revoke.StatusCode);
+            using (var staleReadiness=await testingDuringRevocation.WaitAsync(TimeSpan.FromSeconds(20)))
+            {
+                Assert.Equal(HttpStatusCode.OK,staleReadiness.StatusCode);
+                using var staleBody=JsonDocument.Parse(await staleReadiness.Content.ReadAsStringAsync());
+                Assert.Equal("unavailable",staleBody.RootElement.GetProperty("status").GetString());
+            }
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();
@@ -256,7 +335,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
         }
         finally
         {
-            await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
+            await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release /fence/test-held && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
             fence.Delete(); files.Delete(true);
         }
     }

@@ -56,10 +56,10 @@ internal static class DirectCredentialEndpoints
                     SELECT current_user=session_user AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole
                       AND NOT has_function_privilege(current_user,'platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text)','EXECUTE')
                       AND NOT has_function_privilege(current_user,'platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE')
-                      AND (SELECT count(*)=2 AND NOT bool_or(has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+                      AND (SELECT count(*)=3 AND NOT bool_or(has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
                                                            OR has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES'))
                            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-                           WHERE n.nspname='integration' AND c.relname IN ('direct_credential_bindings','direct_credential_operations'))
+                           WHERE n.nspname='integration' AND c.relname IN ('direct_credential_bindings','direct_credential_operations','direct_credential_test_limits'))
                     FROM pg_catalog.pg_roles r WHERE r.rolname=current_user
                     """, db, tx);
                 if (await roleCheck.ExecuteScalarAsync(context.RequestAborted) is not true)
@@ -69,7 +69,27 @@ internal static class DirectCredentialEndpoints
             var subject = context.User.FindFirst("sub")!.Value;
             var connection = await DirectConnectionStore.ReadAsync(db, tx, tenant, connectionId, issuer, subject, context.RequestAborted);
             if (connection is null) { await Error(context, 404, "NOT_FOUND"); return; }
-            if (access is null || unavailable) { await commit(); await Error(context, 503, "DIRECT_RESTORE_FENCE_REQUIRED"); return; }
+            if (access is null) { await commit(); await Error(context, 503, "DIRECT_RESTORE_FENCE_REQUIRED"); return; }
+            if (unavailable)
+            {
+                if (context.Request.RouteValues["slot"]!.ToString()! != "inbound-hmac")
+                { await commit(); await Error(context,503,"DIRECT_CREDENTIAL_TEST_UNAVAILABLE"); return; }
+                if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
+                { await Error(context,400,"REQUEST_INVALID"); return; }
+                var testPrecondition=MembershipPreconditions.Parse(context.Request.Headers.IfMatch,out var expectedVersion);
+                if (testPrecondition!=MembershipPreconditionResult.Valid)
+                { await Error(context,testPrecondition==MembershipPreconditionResult.Missing?428:400,testPrecondition==MembershipPreconditionResult.Missing?"PRECONDITION_REQUIRED":"PRECONDITION_INVALID"); return; }
+                if (expectedVersion!=connection.Version) { await Error(context,412,"VERSION_CONFLICT"); return; }
+                await using var rate=new NpgsqlCommand("SELECT platform.admit_direct_credential_test($1,$2,$3,$4)",db,tx);
+                foreach(object value in new object[]{tenant,connectionId,issuer,subject}) rate.Parameters.Add(new NpgsqlParameter{Value=value});
+                var admitted=await rate.ExecuteScalarAsync(context.RequestAborted) is true;
+                await commit();
+                if (!admitted) { await Error(context,429,"DIRECT_CREDENTIAL_TEST_RATE_LIMITED"); return; }
+                var result=await access.Provisioner.TestInboundAsync(issuer,subject,tenant,connectionId,expectedVersion,context.RequestAborted);
+                if (result.Reason=="DIRECT_CREDENTIAL_FORBIDDEN") { await Error(context,403,result.Reason); return; }
+                await context.Response.WriteAsJsonAsync(new { status=result.State,reasonToken=result.Reason,correlationId=result.CorrelationId },context.RequestAborted);
+                return;
+            }
             if (HttpMethods.IsGet(context.Request.Method))
             {
                 if (context.Request.RouteValues.TryGetValue("operationId", out var operation))

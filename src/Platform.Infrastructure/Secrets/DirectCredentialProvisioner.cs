@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.InteropServices;
 using Npgsql;
 using Platform.Infrastructure.Identity;
 using Platform.Infrastructure.Integrations;
@@ -15,6 +16,50 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
     Func<Guid, Guid, string, IDirectOperationSecretStore> resolve, ReadOnlyMemory<byte> fingerprintKey)
 {
     private readonly byte[] macKey = fingerprintKey.Length >= 32 ? fingerprintKey.ToArray() : throw new ArgumentException("A 256-bit key is required.");
+
+    public async Task<DirectProvisionResult> TestInboundAsync(string issuer,string subject,Guid tenant,Guid connection,long version,CancellationToken ct)
+    {
+        var correlation=Guid.NewGuid();
+        try
+        {
+            var binding=await ReadBinding();
+            if (binding is null) return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation);
+            var stored=await resolve(tenant,connection,"inbound-hmac").ReadAsync(binding.Operation,ct);
+            try
+            {
+                if (stored.Status!=SecretStatus.Success || stored.OperationId!=binding.Operation || stored.Version!=1 || stored.Value.Length!=32)
+                    return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation);
+                var digest=Fingerprint(tenant,connection,"inbound-hmac",binding.Request,binding.ActorIssuer,binding.ActorSubject,stored.Value.Span);
+                if (!CryptographicOperations.FixedTimeEquals(digest,binding.Fingerprint))
+                    return new("failed","DIRECT_CREDENTIAL_FINGERPRINT_MISMATCH",correlation);
+                var current=await ReadBinding();
+                if (current is null || current.Operation!=binding.Operation || !CryptographicOperations.FixedTimeEquals(current.Fingerprint,binding.Fingerprint))
+                    return new("unavailable","DIRECT_CREDENTIAL_STALE",correlation);
+                var signature=HMACSHA256.HashData(stored.Value.Span,"crm-direct-local-readiness-v1"u8);
+                var verified=HMACSHA256.HashData(stored.Value.Span,"crm-direct-local-readiness-v1"u8);
+                return CryptographicOperations.FixedTimeEquals(signature,verified)
+                    ? new("ready","DIRECT_CREDENTIAL_LOCAL_READY",correlation)
+                    : new("failed","DIRECT_CREDENTIAL_TEST_FAILED",correlation);
+            }
+            finally
+            {
+                if (MemoryMarshal.TryGetArray(stored.Value,out ArraySegment<byte> bytes) && bytes.Array is not null)
+                    CryptographicOperations.ZeroMemory(bytes.Array.AsSpan(bytes.Offset,bytes.Count));
+            }
+            async Task<DirectCredentialTestBinding?> ReadBinding()
+            {
+                await using var db=await apiDatabase.OpenConnectionAsync(ct);
+                await using var tx=await VerifiedTenantTransaction.BeginAsync(db,issuer,subject,tenant,ct);
+                var found=await DirectCredentialStore.ReadTestAsync(db,tx,tenant,connection,"inbound-hmac",version,issuer,subject,ct);
+                await tx.CommitAsync(ct);
+                return found;
+            }
+        }
+        catch (UnauthorizedAccessException) { return new("unavailable","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
+        catch (PostgresException ex) when (ex.SqlState=="42501") { return new("unavailable","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or HttpRequestException or InvalidOperationException)
+        { return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation); }
+    }
 
     public async Task<DirectProvisionResult> SaveAsync(string issuer, string subject, Guid tenant, Guid connection,
         string slot, Guid request, long expectedVersion, ReadOnlyMemory<byte> value, CancellationToken ct)

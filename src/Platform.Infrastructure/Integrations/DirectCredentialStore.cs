@@ -7,9 +7,19 @@ namespace Platform.Infrastructure.Integrations;
 public sealed record DirectCredentialOperation(string Status, Guid? OperationId);
 public sealed record DirectCredentialOperationDetails(string Status, Guid? OperationId, string? Reason, Guid? Correlation);
 public sealed record DirectCredentialSlot(string Slot, long Version, string Status, string? PublicKeyId);
+public sealed record DirectCredentialTestBinding(Guid Operation, Guid Request, string ActorIssuer, string ActorSubject, byte[] Fingerprint);
 
 public static class DirectCredentialStore
 {
+    public static async Task<DirectCredentialTestBinding?> ReadTestAsync(NpgsqlConnection db, NpgsqlTransaction tx,
+        Guid tenant, Guid connection, string slot, long version, string issuer, string subject, CancellationToken ct)
+    {
+        await using var command=new NpgsqlCommand("SELECT operation_id,request_id,actor_issuer,actor_subject,fingerprint FROM platform.read_direct_credential_test($1,$2,$3,$4,$5,$6)",db,tx);
+        foreach(object value in new object[]{tenant,connection,slot,version,issuer,subject}) command.Parameters.Add(new NpgsqlParameter { Value=value });
+        await using var row=await command.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct) ? new(row.GetGuid(0),row.GetGuid(1),row.GetString(2),row.GetString(3),row.GetFieldValue<byte[]>(4)) : null;
+    }
+
     public static async Task<DirectCredentialOperation> ReserveAsync(NpgsqlConnection db, NpgsqlTransaction tx,
         Guid tenant, Guid connection, string slot, Guid idempotencyKey, byte[] fingerprint, long expectedVersion,
         string issuer, string subject, string correlationId, CancellationToken ct)
