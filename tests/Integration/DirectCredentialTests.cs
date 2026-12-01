@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Integrations;
 using Xunit;
 
 namespace Integration;
@@ -21,6 +22,44 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("id").GetGuid();
+    }
+
+    [Fact]
+    public async Task RevocationWaitsForStartedDirectProbeLease()
+    {
+        var id=await CreateDraft(); var reserved=await Reserve(tenant,id,"owner","outbound-api-key",Guid.NewGuid(),new byte[32]);
+        await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+            await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using (var publish=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET state='published' WHERE tenant_id=$1 AND id=$2",owner,tx))
+            { publish.Parameters.AddWithValue(tenant); publish.Parameters.AddWithValue(reserved.Operation!.Value); await publish.ExecuteNonQueryAsync(); }
+            await using var seed=new NpgsqlCommand("INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')",owner,tx);
+            seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(id); seed.Parameters.AddWithValue(reserved.Operation!.Value); await seed.ExecuteNonQueryAsync(); await tx.CommitAsync();
+        }
+        await using var lease=await DirectProbeLease.AcquireAsync(db.ApplicationConnectionString,tenant,id,default);
+        await using (var observer=new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await observer.OpenAsync();
+            await using var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND a.usename=$1 AND a.xact_start IS NULL)",observer);
+            check.Parameters.AddWithValue(db.ApplicationRole); Assert.True((bool)(await check.ExecuteScalarAsync())!);
+        }
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<string> Revoke()
+        {
+            await using var c=new NpgsqlConnection(db.ApplicationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync();
+            await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var cmd=new NpgsqlCommand("SELECT status FROM platform.revoke_direct_credential($1,$2,$3,$4,$5,$6,$7,$8)",c,tx);
+            foreach(object value in new object[]{tenant,id,"outbound-api-key",Guid.NewGuid(),1L,Issuer,"owner",Guid.NewGuid().ToString()}) cmd.Parameters.Add(new NpgsqlParameter{Value=value});
+            started.SetResult(); var status=(string)(await cmd.ExecuteScalarAsync())!; await tx.CommitAsync(); return status;
+        }
+        var pending=Revoke();
+        try { await started.Task.WaitAsync(TimeSpan.FromSeconds(10)); await Task.Delay(500); if (pending.IsCompleted) Assert.Equal("revoked",await pending); Assert.False(pending.IsCompleted); }
+        finally
+        {
+            await lease.DisposeAsync();
+        }
+        Assert.Equal("revoked",await pending.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     [Fact]
@@ -205,9 +244,11 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
         }
         await using (var check=new NpgsqlCommand("SELECT has_table_privilege($1,'integration.direct_credential_test_limits','SELECT,INSERT,UPDATE,DELETE'),has_table_privilege('public','integration.direct_credential_test_limits','SELECT,INSERT,UPDATE,DELETE')",c))
         { check.Parameters.AddWithValue(db.ApplicationRole); await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.False(row.GetBoolean(0)); Assert.False(row.GetBoolean(1)); }
+        await using (var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='integration.direct_credential_bindings'::regclass AND tgname='direct_probe_revocation_fence' AND tgenabled='O')",c))
+            Assert.True((bool)(await check.ExecuteScalarAsync())!);
         await migrator.MigrateAsync("20261201057000_DirectWorkerTenantSource");
-        await using (var check=new NpgsqlCommand("SELECT to_regprocedure('platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)') IS NULL, to_regprocedure('platform.poll_direct_credential(uuid,uuid,uuid,text,text)') IS NOT NULL, to_regprocedure('platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)') IS NULL, to_regprocedure('platform.admit_direct_credential_test(uuid,uuid,text,text)') IS NULL",c))
-        { await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.True(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); Assert.True(row.GetBoolean(3)); }
+        await using (var check=new NpgsqlCommand("SELECT to_regprocedure('platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)') IS NULL, to_regprocedure('platform.poll_direct_credential(uuid,uuid,uuid,text,text)') IS NOT NULL, to_regprocedure('platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text)') IS NULL, to_regprocedure('platform.admit_direct_credential_test(uuid,uuid,text,text)') IS NULL, to_regprocedure('integration.fence_direct_probe_revocation()') IS NULL",c))
+        { await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.True(row.GetBoolean(1)); Assert.True(row.GetBoolean(2)); Assert.True(row.GetBoolean(3)); Assert.True(row.GetBoolean(4)); }
         await migrator.MigrateAsync();
         await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
     }
