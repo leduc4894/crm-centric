@@ -110,6 +110,7 @@ app.MapContactEndpoints();
 app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
+app.MapDirectConnectionEndpoints();
 app.MapInstallationEndpoints(app.Configuration["Integrations:InstallationProtocol"]);
 app.Run();
 return 0;

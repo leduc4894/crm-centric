@@ -50,10 +50,10 @@ public abstract class DefinitionEndpointFixture(bool durableCommits = false, str
     public async Task DisposeAsync() { client.Dispose(); await factory.DisposeAsync(); await issuer.DisposeAsync(); await db.DisposeAsync(); }
     protected string Issuer => issuer.Issuer.AbsoluteUri;
 
-    protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body = null, string subject = "owner", string? selected = null, bool anonymous = false, string[]? match = null, HttpContent? chunkedBody = null, string[]? idempotencyKeys = null)
+    protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body = null, string subject = "owner", string? selected = null, bool anonymous = false, string[]? match = null, HttpContent? chunkedBody = null, string[]? idempotencyKeys = null, string? scope = null)
     {
         using var req = new HttpRequestMessage(method, path);
-        if (!anonymous) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Role = "owner" }));
+        if (!anonymous) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Role = "owner", Scope = scope }));
         req.Headers.Add("X-Tenant-Id", selected ?? tenant.ToString());
         if (idempotencyKeys is not null) req.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKeys);
         if (match is not null) req.Headers.TryAddWithoutValidation("If-Match", match);

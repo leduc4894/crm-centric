@@ -11,7 +11,9 @@ public static class TenantAuthorization
 {
     public static bool HasTeamManage(string role) => role is "owner" or "admin";
 
-    public static bool HasProvisioningScope(ClaimsPrincipal principal)
+    public static bool HasProvisioningScope(ClaimsPrincipal principal) => HasScope(principal, "platform.tenants.create");
+
+    internal static bool HasScope(ClaimsPrincipal principal, string required)
     {
         var claims = principal.FindAll("scope").ToArray();
         if (claims.Length != 1 || claims[0].Value.Length == 0) return false;
@@ -19,7 +21,7 @@ public static class TenantAuthorization
         // RFC 6749 scope-token: visible ASCII except double quote and backslash.
         var tokens = scope.Split(' ');
         if (tokens.Any(token => token.Length == 0 || token.Any(c => c < '!' || c > '~' || c is '"' or '\\'))) return false;
-        return tokens.Contains("platform.tenants.create", StringComparer.Ordinal);
+        return tokens.Contains(required, StringComparer.Ordinal);
     }
 
     public static bool TryGetTenantId(IHeaderDictionary headers, out Guid tenantId)
