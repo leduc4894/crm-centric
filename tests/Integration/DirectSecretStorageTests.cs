@@ -961,4 +961,186 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         denied.Parameters.AddWithValue(postgres.ApplicationRole); Assert.Equal(false,await denied.ExecuteScalarAsync());
     }
 
+    private async Task<DirectProvisionResult> LoseCommitReplyAsync(string connectionString, string role, string table,
+        string? triggerWhen, bool afterCommit, Func<NpgsqlDataSource,Task<DirectProvisionResult>> start, Func<Task<bool>> isCommitted)
+    {
+        const long lockId=8642931;
+        var when=triggerWhen is null ? "" : "WHEN ("+triggerWhen+")";
+        await Sql($"""
+            CREATE FUNCTION integration.direct_commit_test_hold() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_advisory_xact_lock({lockId}); RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER direct_commit_test_hold AFTER INSERT ON {table}
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW {when} EXECUTE FUNCTION integration.direct_commit_test_hold();
+            """);
+        await using var observer=new NpgsqlConnection(postgres.AdminConnectionString);await observer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(observer,$"SELECT pg_advisory_lock({lockId})");
+        var settings=new NpgsqlConnectionStringBuilder(connectionString);
+        await using var gate=new PostgresReplyGate(settings.Port);
+        settings.Host="127.0.0.1"; settings.Port=gate.Port; settings.Pooling=false;
+        await using var proxied=NpgsqlDataSource.Create(settings.ConnectionString);
+        var task=start(proxied);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var blocked=new NpgsqlCommand("SELECT pid FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) AND lower(trim(query)) LIKE 'commit%'",observer);
+        blocked.Parameters.AddWithValue(role);
+        object? backend=null;
+        try
+        {
+            while ((backend=await blocked.ExecuteScalarAsync(timeout.Token)) is null) await Task.Delay(25,timeout.Token);
+            if (afterCommit)
+            {
+                gate.HoldReplies();
+                await PostgresFixture.ExecuteAsync(observer,$"SELECT pg_advisory_unlock({lockId})");
+                while (!await isCommitted()) await Task.Delay(25,timeout.Token);
+                await gate.ReplyWithheld.WaitAsync(timeout.Token); gate.Disconnect();
+            }
+            else
+            {
+                await using var terminate=new NpgsqlCommand("SELECT pg_terminate_backend($1)",observer);
+                terminate.Parameters.AddWithValue((int)backend); Assert.Equal(true,await terminate.ExecuteScalarAsync(timeout.Token));
+                await PostgresFixture.ExecuteAsync(observer,$"SELECT pg_advisory_unlock({lockId})");
+            }
+            return await task.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            await PostgresFixture.ExecuteAsync(observer,$"SELECT pg_advisory_unlock({lockId})");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReserveCommitLossIsResolvedWithoutProviderTraffic(bool afterCommit)
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync(); var calls=0; var request=Guid.NewGuid();
+            var result=await LoseCommitReplyAsync(postgres.ApplicationConnectionString,postgres.ApplicationRole,"integration.direct_credential_operations","NEW.operation_kind='write'",afterCommit,
+                db=>new DirectCredentialProvisioner(db,worker,(_,_,_)=>{ calls++;return store; },key).SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default),
+                async ()=>Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND idempotency_key=$3",tenant,connection,request)));
+            Assert.Equal(0,calls);
+            if (afterCommit) { Assert.Equal("retry_required",result.State); Assert.Equal("DIRECT_CREDENTIAL_MATERIAL_NOT_CONFIRMED",result.Reason); Assert.NotNull(result.OperationId); }
+            else { Assert.Equal("unknown",result.State); Assert.Null(result.OperationId); }
+            var normal=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var retry=await normal.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("published",retry.State);
+            if (afterCommit) Assert.Equal(result.OperationId,retry.OperationId);
+            Assert.Equal(1L,await Sql("SELECT count(*) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND idempotency_key=$3",tenant,connection,request));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishCommitLossResolvesTerminalStateWithoutSecondSecretVersion(bool afterCommit)
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            string? workerConnection=null;await using var worker=await CreateWorkerAsync(capture: value=>workerConnection=value);
+            var workerRole=new NpgsqlConnectionStringBuilder(workerConnection!).Username!; var request=Guid.NewGuid(); var calls=0;
+            var result=await LoseCommitReplyAsync(workerConnection!,workerRole,"integration.direct_credential_bindings",null,afterCommit,
+                db=>new DirectCredentialProvisioner(database,db,(_,_,_)=>{ calls++;return store; },key).SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default),
+                async ()=>Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",tenant,connection)));
+            Assert.Equal(1,calls); Assert.NotNull(result.OperationId);
+            Assert.Equal(afterCommit ? "published" : "unknown",result.State);
+            if (!afterCommit)
+            {
+                await Sql("UPDATE integration.direct_credential_operations SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,result.OperationId!.Value);
+                var recovery=new DirectCredentialProvisioner(worker,worker,(_,_,_)=>store,key);
+                var reconciled=await recovery.ReconcileAsync(tenant,connection,result.OperationId.Value,default);
+                Assert.Equal("published",reconciled.State);
+            }
+            using var op=bao.CreateOperatorClient();
+            var stored=await op.GetFromJsonAsync<JsonElement>($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{result.OperationId!.Value:D}");
+            Assert.Equal(1,stored.GetProperty("data").GetProperty("metadata").GetProperty("version").GetInt32());
+            Assert.Equal(1L,await Sql("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",tenant,connection));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevokeCommitLossResolvesOrSafelyReplaysWithoutDuplicateAudit(bool afterCommit)
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var save=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            Assert.Equal("published",(await save.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default)).State);
+            var request=Guid.NewGuid();
+            var result=await LoseCommitReplyAsync(postgres.ApplicationConnectionString,postgres.ApplicationRole,"integration.direct_credential_operations","NEW.operation_kind='revoke'",afterCommit,
+                db=>new DirectCredentialRevocation(db).RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,2,default),
+                async ()=>Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND idempotency_key=$3",tenant,connection,request)));
+            Assert.Equal(afterCommit ? "revoked" : "unknown",result.State);
+            if (afterCommit) Assert.NotNull(result.OperationId); else Assert.Null(result.OperationId);
+            var retry=await new DirectCredentialRevocation(database).RevokeAsync("issuer","subject",tenant,connection,"inbound-hmac",request,2,default);
+            Assert.Equal("revoked",retry.State);
+            if (afterCommit) Assert.Equal(result.OperationId,retry.OperationId);
+            Assert.Equal(1L,await Sql("SELECT count(*) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND idempotency_key=$3",tenant,connection,request));
+            Assert.Equal(1L,await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='connection.credential_revoked'",tenant,connection));
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryPublishLostCommitAckResolvesWithWorkerRoleOnly()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            string? workerConnection=null;await using var worker=await CreateWorkerAsync(capture:value=>workerConnection=value);
+            var first=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending=await first.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);var role=new NpgsqlConnectionStringBuilder(workerConnection!).Username!;
+            var recovered=await LoseCommitReplyAsync(workerConnection!,role,"integration.direct_credential_bindings",null,true,
+                db=>new DirectCredentialProvisioner(db,db,(_,_,_)=>store,key).ReconcileAsync(tenant,connection,pending.OperationId!.Value,default),
+                async ()=>Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",tenant,connection)));
+            Assert.Equal("published",recovered.State); Assert.Equal(pending.OperationId,recovered.OperationId);
+            using var op=bao.CreateOperatorClient();
+            var stored=await op.GetFromJsonAsync<JsonElement>($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{pending.OperationId!.Value:D}");
+            Assert.Equal(1,stored.GetProperty("data").GetProperty("metadata").GetProperty("version").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task CommitOutcomeLookupDoesNotRevealOperationAfterAuthorizationLoss()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync(); var calls=0; var request=Guid.NewGuid();
+            var result=await LoseCommitReplyAsync(postgres.ApplicationConnectionString,postgres.ApplicationRole,"integration.direct_credential_operations","NEW.operation_kind='write'",true,
+                db=>new DirectCredentialProvisioner(db,worker,(_,_,_)=>{ calls++;return store; },key).SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default),
+                async ()=>
+                {
+                    if (!Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND idempotency_key=$3",tenant,connection,request))) return false;
+                    await Sql("UPDATE platform.memberships SET role='agent' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                    return true;
+                });
+            Assert.Equal("unknown",result.State); Assert.Null(result.OperationId); Assert.Equal(0,calls);
+        }
+    }
+
+    [Fact]
+    public async Task PublishCommitOutcomeLookupDoesNotRevealOperationAfterAuthorizationLoss()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            string? workerConnection=null; await using var worker=await CreateWorkerAsync(capture:value=>workerConnection=value);
+            var role=new NpgsqlConnectionStringBuilder(workerConnection!).Username!;var calls=0;
+            var result=await LoseCommitReplyAsync(workerConnection!,role,"integration.direct_credential_bindings",null,true,
+                db=>new DirectCredentialProvisioner(database,db,(_,_,_)=>{ calls++;return store; },key).SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default),
+                async ()=>
+                {
+                    if (!Equals(1L,await Sql("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",tenant,connection))) return false;
+                    await Sql("UPDATE platform.memberships SET role='agent' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+                    return true;
+                });
+            Assert.Equal("unknown",result.State);Assert.Null(result.OperationId);Assert.Equal(1,calls);
+        }
+    }
+
 }

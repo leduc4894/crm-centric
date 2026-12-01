@@ -25,8 +25,9 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
             (slot == "inbound-hmac" && value.Length != 32) || (slot == "outbound-api-key" && (value.Length < 1 || value.Length > 4096 || !Printable(value.Span))))
             return new("failed", "DIRECT_CREDENTIAL_INVALID", correlation);
         var fingerprint = Fingerprint(tenant, connection, slot, request, issuer, subject, value.Span);
-        Guid operation;
+        Guid operation=Guid.Empty;
         var commitPending = false;
+        var publicationPending = false;
         try
         {
             await using (var db = await apiDatabase.OpenConnectionAsync(ct))
@@ -66,7 +67,9 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
             }
             catch (HttpRequestException) { return await MarkRetryAsync(); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return await MarkRetryAsync(); }
+            publicationPending=true;
             var publication = await WorkerCall("SELECT platform.publish_direct_credential($1,$2,$3,$4,$5,$6,$7)", fence, correlation.ToString());
+            publicationPending=false;
             if (publication == "auth_revoked") return new("failed", "DIRECT_CREDENTIAL_AUTH_REVOKED", correlation, operation);
             if (publication == "stale") return new("failed", "DIRECT_CREDENTIAL_STALE", correlation, operation);
             if (publication != "published") return await ReadTerminalAsync(tenant,connection,operation,correlation,ct)
@@ -105,7 +108,18 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
         }
         catch (UnauthorizedAccessException) { return new("failed", "DIRECT_CREDENTIAL_FORBIDDEN", correlation); }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
-        { return new(commitPending ? "unknown" : "retry_required", commitPending ? "DIRECT_CREDENTIAL_COMMIT_UNKNOWN" : "DIRECT_CREDENTIAL_UNAVAILABLE", correlation); }
+        {
+            if (commitPending && operation!=Guid.Empty)
+                return await DirectCredentialCommitLookup.ReadAsync(apiDatabase,issuer,subject,tenant,connection,operation,correlation,ct)
+                    ?? new("unknown","DIRECT_CREDENTIAL_COMMIT_UNKNOWN",correlation);
+            if (publicationPending && operation!=Guid.Empty)
+            {
+                var observed=await DirectCredentialCommitLookup.ReadAsync(apiDatabase,issuer,subject,tenant,connection,operation,correlation,ct);
+                if (observed?.State is "published" or "revoked" or "failed") return observed;
+                return new("unknown","DIRECT_CREDENTIAL_COMMIT_UNKNOWN",correlation,observed?.OperationId);
+            }
+            return new("retry_required","DIRECT_CREDENTIAL_UNAVAILABLE",correlation);
+        }
     }
 
     public async Task<DirectRecoveryPage> ReconcilePageAsync(Guid tenant, DirectCleanupCursor? after, int size, CancellationToken ct)
@@ -144,6 +158,7 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
         Guid request=Guid.Empty;
         byte[] expected=Array.Empty<byte>();
         var found=false;
+        var publicationPending=false;
         try
         {
             await using (var db = await workerDatabase.OpenConnectionAsync(ct))
@@ -179,7 +194,9 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
             }
             catch (HttpRequestException) { return await Retry(); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return await Retry(); }
+            publicationPending=true;
             var state = await WorkerCall("SELECT platform.publish_direct_credential($1,$2,$3,$4,$5,$6,$7)",correlation.ToString());
+            publicationPending=false;
             if (state is not ("published" or "auth_revoked" or "stale"))
                 return await ReadTerminalAsync(tenant,connection,operation,correlation,ct)
                     ?? new("retry_required","DIRECT_CREDENTIAL_RETRY_REQUIRED",correlation,operation);
@@ -219,7 +236,20 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
             }
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
-        { return new("retry_required","DIRECT_CREDENTIAL_UNAVAILABLE",correlation,operation); }
+        {
+            if (publicationPending)
+                return await TryReadTerminalAsync(tenant,connection,operation,correlation,ct)
+                    ?? new("unknown","DIRECT_CREDENTIAL_COMMIT_UNKNOWN",correlation,operation);
+            return new("retry_required","DIRECT_CREDENTIAL_UNAVAILABLE",correlation,operation);
+        }
+    }
+
+    private async Task<DirectProvisionResult?> TryReadTerminalAsync(Guid tenant, Guid connection,
+        Guid operation, Guid correlation, CancellationToken ct)
+    {
+        try { return await ReadTerminalAsync(tenant,connection,operation,correlation,ct); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException) { return null; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
     }
 
     private async Task<DirectProvisionResult?> ReadTerminalAsync(Guid tenant, Guid connection,

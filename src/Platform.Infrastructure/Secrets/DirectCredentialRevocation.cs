@@ -14,6 +14,7 @@ public sealed class DirectCredentialRevocation(NpgsqlDataSource database)
             request==Guid.Empty || expectedVersion<1 || slot is not ("inbound-hmac" or "outbound-api-key"))
             return new("failed","DIRECT_CREDENTIAL_INVALID",correlation);
         var commitPending=false;
+        var operation=Guid.Empty;
         try
         {
             await using var db=await database.OpenConnectionAsync(ct);
@@ -21,6 +22,7 @@ public sealed class DirectCredentialRevocation(NpgsqlDataSource database)
             var result=await DirectCredentialStore.RevokeAsync(db,tx,tenant,connection,slot,request,expectedVersion,issuer,subject,correlation.ToString(),ct);
             if (result.OperationId is null)
                 return new(result.Status,result.Status switch { "stale"=>"VERSION_CONFLICT", "conflict"=>"DIRECT_CREDENTIAL_CONFLICT", "not_found"=>"DIRECT_CREDENTIAL_NOT_FOUND", _=>"DIRECT_CREDENTIAL_UNAVAILABLE" },correlation);
+            operation=result.OperationId.Value;
             commitPending=true;
             await tx.CommitAsync(CancellationToken.None);
             return new(result.Status,"DIRECT_CREDENTIAL_REVOKED",correlation,result.OperationId);
@@ -28,6 +30,13 @@ public sealed class DirectCredentialRevocation(NpgsqlDataSource database)
         catch (UnauthorizedAccessException) { return new("failed","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
         catch (PostgresException ex) when (ex.SqlState=="42501") { return new("failed","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
-        { return new(commitPending ? "unknown" : "retry_required",commitPending ? "DIRECT_CREDENTIAL_COMMIT_UNKNOWN" : "DIRECT_CREDENTIAL_UNAVAILABLE",correlation); }
+        {
+            if (commitPending && operation!=Guid.Empty)
+            {
+                var observed=await DirectCredentialCommitLookup.ReadAsync(database,issuer,subject,tenant,connection,operation,correlation,ct);
+                return observed?.State=="revoked" ? observed : new("unknown","DIRECT_CREDENTIAL_COMMIT_UNKNOWN",correlation);
+            }
+            return new("retry_required","DIRECT_CREDENTIAL_UNAVAILABLE",correlation);
+        }
     }
 }
