@@ -43,8 +43,10 @@ public sealed class InstallationCatalogTests
                 "issuer", "subject", Guid.NewGuid(), default);
             Assert.Equal("INSTALLATION_SCOPE_DENIED", await Approve(["admin"]));
             var race = await Task.WhenAll(Approve(["read"]), Approve(["read"]));
-            Assert.Contains("INSTALLATION_APPROVED", race);
-            Assert.Contains("INSTALLATION_STALE", race);
+            Assert.All(race, reason => Assert.Equal("PUBLISHER_TRUST_UNAVAILABLE", reason));
+            Assert.Equal(0L, await Query(owner, "SELECT count(*) FROM audit.entries WHERE action='installation.approved'"));
+            // Seed a historical approval to exercise catalog filtering independently.
+            await Query(owner, "UPDATE integration.installations SET approved_hash=$1,granted_scopes=ARRAY['read'] WHERE tenant_id=$2 AND id=$3", hash, tenant, installation);
             Assert.Equal(new[] { "read" }, (string[])(await Query(owner,
                 "SELECT granted_scopes FROM integration.installations WHERE tenant_id=$1 AND id=$2", tenant, installation))!);
             Task<object?> Catalog() => Query(app, "SELECT descriptor->>'type' FROM platform.catalog_descriptors($1,$2,'issuer','subject')",
@@ -95,6 +97,12 @@ public sealed class InstallationCatalogTests
             var accepted = await store.StageAsync(tenant, fresh, source, verifier, remote.Policy(), "issuer","subject",correlation, default);
             Assert.Equal("INSTALLATION_STAGED", accepted.Reason);
             Assert.Equal(correlation, accepted.CorrelationId);
+            var retired = new ManifestVerifier([]);
+            Assert.Null(retired.Verify(firstRelease, sidecar, source));
+            var stagedRevision = (long)(await Query(owner, "SELECT revision FROM integration.installations WHERE id=$1", fresh))!;
+            Assert.Equal("PUBLISHER_TRUST_UNAVAILABLE", await store.ApproveAsync(tenant, fresh,
+                System.Security.Cryptography.SHA256.HashData(firstRelease), stagedRevision, [],
+                "issuer", "subject", Guid.NewGuid(), default));
             var original = (byte[])(await Query(owner, """
                 SELECT sidecar FROM integration.manifest_proofs WHERE tenant_id=$1 AND installation_id=$2
                     AND module_id='com.example.demo' AND key_id='key-1' AND manifest_source=$3

@@ -26,6 +26,9 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
         Assert.Equal(rotated.Reference, retry.Reference);
         Assert.Equal("conflict", (await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound,
             nextOperation, RandomNumberGenerator.GetBytes(32), default)).State);
+        var ordinary = await Service().ProvisionAsync("issuer", "subject", tenant, installation,
+            SecretDirection.Inbound, nextOperation, nextValue, default);
+        Assert.Equal("PROVISION_NOT_FOUND", ordinary.Reason);
         Assert.NotEqual(old, rotated.Reference);
         Assert.Equal(SecretStatus.Success, (await Read(old)).Status);
         Assert.Equal(SecretStatus.Success, (await Read(rotated.Reference!.Value)).Status);
@@ -135,6 +138,26 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
         Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE correlation_id=$1 AND action='secret.binding.quarantined'", result.CorrelationId.ToString()));
         var retry = await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound, next, value, default);
         Assert.Equal("quarantined", retry.State);
+    }
+
+    [Fact]
+    public async Task InterruptedRotationResumesOnlyThroughItsOwnRetryOrReconciliation()
+    {
+        var previous = await Active();
+        var next = Guid.NewGuid();
+        var lostResponse = Service((t, i, d) => new AfterWrite(Store(t, i, d),
+            () => Task.FromException(new HttpRequestException())));
+        var pending = await new SecretLifecycle(database, Store, lostResponse).RotateAsync("issuer", "subject",
+            tenant, installation, previous, SecretDirection.Inbound, next, value, default);
+        Assert.Equal("reconcile", pending.State);
+        var rejected = await Service().ProvisionAsync("issuer", "subject", tenant, installation,
+            SecretDirection.Inbound, next, value, default);
+        Assert.Equal("PROVISION_NOT_FOUND", rejected.Reason);
+        Assert.Equal(true, await Sql("SELECT expires_at IS NULL FROM integration.credential_bindings WHERE reference_id=$1", previous.Id));
+        var resumed = await new SecretReconciler(Service()).ReconcileAsync("issuer", "subject", tenant,
+            installation, SecretDirection.Inbound, next, default);
+        Assert.Equal("active", resumed.State);
+        Assert.Equal(true, await Sql("SELECT expires_at IS NOT NULL FROM integration.credential_bindings WHERE reference_id=$1", previous.Id));
     }
 
     private sealed class AfterWrite(IOperationSecretStore store, Func<Task> after) : IOperationSecretStore
