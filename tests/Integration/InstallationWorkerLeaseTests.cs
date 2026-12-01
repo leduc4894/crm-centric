@@ -521,6 +521,23 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                 }
                 finally { await issuer.SetPausedAsync(false,default); }
                 Assert.Equal("INSTALL_RETIREMENT_PROVIDER_UNAVAILABLE",await Run("invalid"));
+                var before=Assert.IsType<long>(await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1",tenant));
+                var options=new NpgsqlConnectionStringBuilder(session.ConnectionString) { SslMode=SslMode.Disable,Pooling=false };
+                await using (var proxy=await PostgresCommitDropProxy.StartAsync(options.Host!,options.Port))
+                {
+                    options.Host="127.0.0.1"; options.Port=proxy.Port; options.PersistSecurityInfo=false;
+                    await using var interrupted=await session.CloneWithAsync(options.ConnectionString);
+                    await interrupted.OpenAsync();
+                    // The first commit selects an effect; the second commits its provider observation.
+                    proxy.DropCommitAcknowledgement(2);
+                    var uncertain=await InstallationPreparationRetirement.RunCoreAsync(interrupted,role,db.ApplicationRole,tenant,installation,cancellingRevision,retirement,
+                        (target,ct)=>disable.DisableAsync(module.Token,target.Realm,target.ClientUuid,target.ClientId,target.CorrelationId,ct),()=>true,default);
+                    Assert.True(proxy.DroppedCommit);
+                    Assert.Equal("INSTALL_RETIREMENT_STORE_UNAVAILABLE",uncertain.Reason);
+                    Assert.Equal(cancellationCorrelation,uncertain.CorrelationId);
+                }
+                Assert.Equal(before+1,await Exec(owner,"SELECT count(*) FROM platform.preparation_retirement_receipts WHERE tenant_id=$1",tenant));
+                Assert.Equal("pending",await Cancel());
             }
             using (var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(12)))
             {
