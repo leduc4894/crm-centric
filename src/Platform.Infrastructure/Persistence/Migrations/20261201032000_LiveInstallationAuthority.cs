@@ -51,7 +51,7 @@ public sealed class LiveInstallationAuthority : Migration
         {{Reads(true)}}
         """);
 
-    private static string Reads(bool enabled) => $$"""
+    internal static string Reads(bool enabled, bool lineage = false) => $$"""
         CREATE OR REPLACE FUNCTION platform.catalog_descriptors(t uuid,i uuid,iss text,sub text)
         RETURNS TABLE(kind text,descriptor jsonb) LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $f$
         BEGIN
@@ -76,6 +76,7 @@ public sealed class LiveInstallationAuthority : Migration
             {{(enabled ? "IF NOT integration.live_installation_authority(t,i) THEN RETURN; END IF;" : "")}}
             RETURN QUERY SELECT b.direction,b.operation_id,b.payload_mac FROM integration.credential_bindings b
                 WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r AND b.status='active'
+                  {{(lineage ? "AND (b.direction<>'inbound' OR integration.proved_inbound_binding(t,i,r))" : "")}}
                   AND b.operation_id IS NOT NULL AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())
                 FOR SHARE OF b;
         END $f$;
@@ -88,7 +89,7 @@ public sealed class LiveInstallationAuthority : Migration
             {{(enabled ? "live:=integration.live_installation_authority(t,i);" : "")}}
             RETURN QUERY SELECT b.reference_id,b.direction,b.key_id,
                 CASE WHEN b.status='active' AND b.expires_at<=clock_timestamp() THEN 'expired'
-                    WHEN b.status='active' AND NOT live THEN 'ineligible'
+                    WHEN b.status='active' AND (NOT live {{(lineage ? "OR (b.direction='inbound' AND NOT integration.proved_inbound_binding(t,i,r))" : "")}}) THEN 'ineligible'
                     ELSE b.status END
             FROM integration.credential_bindings b WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r FOR SHARE OF b;
         END $f$;
@@ -104,10 +105,10 @@ public sealed class LiveInstallationAuthority : Migration
                 FROM integration.credential_bindings b WHERE b.installation_id=i AND b.key_id=k AND b.direction='inbound';
             IF FOUND THEN
                 tenant_id:=binding.tenant_id; reference_id:=binding.reference_id; status:=binding.status;
-                {{(enabled ? """
+                {{(enabled ? $"""
                 IF status='active' THEN
                     PERFORM set_config('crm.tenant_id',tenant_id::text,true);
-                    IF NOT integration.live_installation_authority(tenant_id,i) THEN status:='ineligible';
+                    IF NOT integration.live_installation_authority(tenant_id,i) {(lineage ? "OR NOT integration.proved_inbound_binding(tenant_id,i,binding.reference_id)" : "")} THEN status:='ineligible';
                     ELSE
                         SELECT CASE WHEN b.revoked_at IS NOT NULL OR b.expires_at<=clock_timestamp() THEN 'revoked' ELSE b.status END
                             INTO status FROM integration.credential_bindings b WHERE b.tenant_id=binding.tenant_id AND b.installation_id=i

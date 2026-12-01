@@ -8,7 +8,7 @@ internal static class TrustedInstallationFixture
 {
     // Model the persisted result of a separately verified activation as the migration owner.
     // No application role can set the operation pointer, attest consumption or write these rows.
-    internal static async Task AttachAsync(NpgsqlConnection owner, Guid tenant, Guid installation)
+    internal static async Task AttachAsync(NpgsqlConnection owner, Guid tenant, Guid installation, string? proofKeyId = null)
     {
         async Task<object?> Query(string sql, params object[] args)
         {
@@ -39,10 +39,14 @@ internal static class TrustedInstallationFixture
                 manifest_source,source_hash,sidecar,actor_issuer,actor_subject,correlation_id)
             VALUES($1,$2,sha256($3),$4,'fixture',sha256($5),$6,sha256(convert_to($6,'UTF8')),$7,'issuer','subject',gen_random_uuid())
             """,tenant,installation,bytes,module,publicKey,origin+"/manifest",sidecar);
-        await Query("""
-            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,status,operation_id,payload_mac)
-            VALUES($1,$2,'inbound','activation-fixture','active',gen_random_uuid(),sha256('fixture'::bytea))
-            """,tenant,installation);
+        if (proofKeyId is null)
+        {
+            proofKeyId = "activation-fixture";
+            await Query("""
+                INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,status,operation_id,payload_mac)
+                VALUES($1,$2,'inbound',$3,'active',gen_random_uuid(),sha256('fixture'::bytea))
+                """,tenant,installation,proofKeyId);
+        }
         await Query("UPDATE integration.installations SET approved_hash=sha256($3),candidate_hash=sha256($3) WHERE tenant_id=$1 AND id=$2",tenant,installation,bytes);
         var op = Guid.NewGuid();
         await Query("""
@@ -53,8 +57,8 @@ internal static class TrustedInstallationFixture
                 x.granted_scopes,'/modules/'||$4||'/installations/'||x.id,b.reference_id,b.operation_id,b.key_id,
                 sha256('nonce'::bytea),1700000000,1700000300,gen_random_uuid(),'consumed'
             FROM integration.installations x JOIN integration.credential_bindings b ON (b.tenant_id,b.installation_id)=(x.tenant_id,x.id)
-            WHERE x.tenant_id=$1 AND x.id=$2 AND b.key_id='activation-fixture'
-            """,tenant,installation,op,module,publicKey,origin,bytes);
+            WHERE x.tenant_id=$1 AND x.id=$2 AND b.key_id=$8
+            """,tenant,installation,op,module,publicKey,origin,bytes,proofKeyId);
         await Query("""
             UPDATE integration.installations SET active_proof_operation=$3,approved_hash=sha256($4),candidate_hash=sha256($4),
                 state='active',revision=revision+1 WHERE tenant_id=$1 AND id=$2

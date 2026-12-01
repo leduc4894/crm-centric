@@ -53,7 +53,7 @@ public abstract class SecretStoreIntegrationFixture : IAsyncLifetime
             json.GetProperty("wrap_info").GetProperty("token").GetString()!);
     }
 
-    protected Task AttachTrustAsync() => TrustedInstallationFixture.AttachAsync(owner, tenant, installation);
+    protected Task AttachTrustAsync() => TrustedInstallationFixture.AttachAsync(owner, tenant, installation, operation.ToString());
 
     protected async Task<(string RoleId,string Wrapper)> ReadOnlyChallengeCredentialsAsync(SecretReference reference)
     {
