@@ -107,6 +107,8 @@
     "ListActionRunsResponse.cs",
     "ListAuditRequest.cs",
     "ListAuditResponse.cs",
+    "IApiOrganizationClient.cs",
+    "ApiOrganizationClient.cs",
     "IApiDefaultClient.cs",
     "ApiDefaultClient.cs",
     "Models/JsonUuid.cs",
@@ -920,6 +922,6 @@
   "generatorVersion": "5.8.8+ce4c7ce4cf80499e40e9690bd1261c337683194a",
   "includePaths": [],
   "rootNamespace": "Crm.Client",
-  "specFileHash": "7d5085f200f02b982a0df582ff019a9193a04a960903cecd48ba33c3922f339b",
+  "specFileHash": "121f2b2dacd7979d2a2f0ece2a3531f405b951c0f3fbc2818872a07f4b0e97d8",
   "specVersion": "3.1"
 }

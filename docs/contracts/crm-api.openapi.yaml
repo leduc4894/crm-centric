@@ -12,6 +12,8 @@ paths:
   /api/v1/organization/default:
     get:
       operationId: getDefaultOrganization
+      tags:
+      - Organization
       summary: Get the configured organization for an authorized staff member
       responses:
         '200':
