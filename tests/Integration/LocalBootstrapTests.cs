@@ -109,8 +109,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         foreach (var value in new[] { File.ReadAllText(secrets.ApplicationFile), File.ReadAllText(secrets.MigratorFile) })
             Assert.False((logs.Stdout + logs.Stderr).Contains(value, StringComparison.Ordinal), "Credential appeared in database logs.");
     }
-    [Fact]
-    public async Task Workload_bootstrap_checks_exact_grants_on_warm_restart()
+    private string CreateWorkloadSecretFiles()
     {
         var directory = secrets.DirectoryPath;
         foreach (var role in new[] { "discovery", "approval", "proof", "reconcile", "prepare", "dispatch", "restart" })
@@ -120,6 +119,48 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
             if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
+        return directory;
+    }
+
+    [Fact]
+    public async Task Isolated_bootstrap_rejects_reused_admin_password_before_provisioning()
+    {
+        var directory = CreateWorkloadSecretFiles();
+        var admin = new NpgsqlConnectionStringBuilder(database.GetConnectionString());
+        File.WriteAllText(Path.Combine(directory, "crm_proof_password"), admin.Password!);
+        AssertSafe(await Bootstrap(directory), false);
+        await using var connection = new NpgsqlConnection(admin.ConnectionString);
+        await connection.OpenAsync();
+        await using var check = new NpgsqlCommand("""
+            SELECT to_regnamespace('_local') IS NULL
+              AND NOT EXISTS(SELECT FROM pg_database WHERE datname='crm')
+              AND NOT EXISTS(SELECT FROM pg_roles WHERE rolname IN ('crm_app','crm_migrator','crm_proof'))
+            """, connection);
+        Assert.True(await check.ExecuteScalarAsync() is true);
+    }
+
+    [Theory]
+    [InlineData("crm_app")]
+    [InlineData("crm_migrator")]
+    public async Task Isolated_bootstrap_rejects_inbound_base_role_membership(string role)
+    {
+        var directory = CreateWorkloadSecretFiles();
+        AssertSafe(await Bootstrap(directory), true);
+        Assert.Equal(0, (await MigratorProcess.RunAsync(Connection("crm_migrator"), "crm_app")).ExitCode);
+        AssertSafe(await Bootstrap(directory, provision: true), true);
+        await Sql($"CREATE ROLE fixture_member NOLOGIN; GRANT {role} TO fixture_member");
+        Assert.True(await Check($"SELECT pg_has_role('fixture_member','{role}','SET')"));
+        AssertSafe(await Bootstrap(directory), false);
+        AssertSafe(await Bootstrap(directory, provision: true), false);
+        Assert.True(await Check($"SELECT pg_has_role('fixture_member','{role}','SET')"));
+        await Sql($"REVOKE {role} FROM fixture_member");
+        AssertSafe(await Bootstrap(directory), true);
+    }
+
+    [Fact]
+    public async Task Workload_bootstrap_checks_exact_grants_on_warm_restart()
+    {
+        var directory = CreateWorkloadSecretFiles();
         AssertSafe(await Bootstrap(directory, provision: true), false);
         await using (var maintenance = new NpgsqlConnection(database.GetConnectionString()))
         {
