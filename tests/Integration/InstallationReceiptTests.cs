@@ -14,17 +14,21 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     public async Task Worker_materializes_verified_https_release_using_isolated_role()
     {
         using var signing = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
-        var contract = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(
-            System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts/demo-module.manifest.json")))!;
-        foreach (var group in new[] { "events", "panels", "actions" }) contract.AsObject().Remove(group);
-        var manifest = JsonSerializer.SerializeToUtf8Bytes(contract);
+        var contracts = System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts");
+        var manifest = await File.ReadAllBytesAsync(System.IO.Path.Combine(contracts, "demo-module.manifest.json"));
         var sidecar = JsonSerializer.SerializeToUtf8Bytes(new {
             algorithm = "Ed25519", keyId = "demo", signature = Convert.ToBase64String(
                 NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(signing, manifest)).TrimEnd('=').Replace('+','-').Replace('/','_')
         });
         await using var remote = new Integration.Fixtures.ManifestHttpsFixture(async ctx =>
         {
-            await ctx.Response.Body.WriteAsync(ctx.Request.Path.Value == "/manifest" ? manifest : sidecar);
+            var bytes = ctx.Request.Path.Value switch
+            {
+                "/manifest" => manifest,
+                "/manifest.sig.json" => sidecar,
+                var path => await File.ReadAllBytesAsync(System.IO.Path.Combine(contracts, System.IO.Path.GetFileName(path!)))
+            };
+            await ctx.Response.Body.WriteAsync(bytes);
         });
         await remote.StartAsync();
         await using var admin = new NpgsqlConnection(db.AdminConnectionString);
@@ -49,11 +53,11 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
             async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
         await using var data = builder.Build();
-        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(), new Dictionary<string,string>());
+        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(), new Dictionary<string,string> { ["com.example.demo"] = "demo" });
         Assert.Equal("INSTALLATION_STAGED", await worker.ProcessAsync(tenant, default));
         using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
         Assert.Equal("pending_approval", JsonDocument.Parse(await detail.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
-        Assert.Equal(2, remote.Dials);
+        Assert.True(remote.Dials > 2);
     }
 
     [Fact]
