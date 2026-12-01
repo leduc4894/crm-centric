@@ -1,0 +1,11 @@
+# ADR-022 initial installation challenge
+
+On wave-3, the controller confirmed approval for local Plan 2 implementation and the signed [installation protocol](../architecture/12-ADR-022-INSTALLATION-PROTOCOL-DRAFT.md). The [callback contract](../contracts/MODULE-CALLBACKS.md) and [Plan 2](../superpowers/plans/2026-12-01-wave-3-plan-2-connections-openbao.md) govern this slice. Production OpenBao remains gated on an official patched image.
+
+Commit `88e696d` added the internal CRM response verifier in InstallationChallenge.cs and InstallationChallengeProofTests.cs. It uses the published frame ending in LF, strict response field and digest validation, TTL checks and constant-time HMAC comparison. The verifier takes the bound challenge values and pending key as inputs. No worker invokes it yet. The database activation fence remains in place.
+
+RED compilation produced CS0246 for the missing challenge type. A separate RED key-length test reproduced CHALLENGE_PROOF_INVALID on an undersized binding. After correction, `.local/ci-dotnet/dotnet test tests/Integration -c Release --no-restore --filter 'FullyQualifiedName~InstallationChallengeProofTests|FullyQualifiedName~InstallationSecurityTests'` passed 14/14. Staged whitespace validation passed. No database activation, OpenBao integration, remote E2E, acceptance drills, full suite or deployment was run in this slice.
+
+Activation has an outstanding security dependency. The current platform.catalog_descriptors and platform.read_secret_binding functions do not check the live publisher anchor revision. Revocation persists publisher_revocation_work, but there is no reconciler processing that queue in src. Enabling activation before fixing these paths could keep catalog and credential access available after revocation. Preserve proof-before-activation while implementing and testing those gates. Then implement durable challenge dispatch, bounded reservations and remediation, isolated pending-key retrieval, transactionally fenced activation, and independent receiver tests including concurrent revoke, uninstall and unknown commit. The new verifier alone provides no claim of completed challenge delivery or Plan 2 acceptance.
+
+The handoff is committed separately from the implementation. The matching SDD report lives under the ignored plan workspace. No deployment, push or merge.
