@@ -1459,11 +1459,18 @@ paths:
       summary: installModule
       responses:
         '202':
-          description: Durably accepted or idempotently scheduled
+          description: Immutable receipt returned after confirmed commit, including exact-key/URL replay.
+          headers:
+            Location:
+              required: true
+              description: Relative tenant-scoped detail path for the receipt ID.
+              schema:
+                type: string
+                pattern: ^/api/v1/integrations/installations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Installation'
+                $ref: '#/components/schemas/InstallationReceipt'
         '400':
           $ref: '#/components/responses/Problem'
         '401':
@@ -1485,11 +1492,21 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
       description: Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No
-        credentials active until approval and signed challenge.
+        credentials active until approval and signed challenge. Invalid or missing key returns 400 INSTALL_REQUEST_KEY_INVALID.
+        Reusing the key with a different exact URL returns 409 INSTALL_REQUEST_CONFLICT. On unknown commit return
+        503 INSTALL_REQUEST_UNAVAILABLE and retry with the same key and URL.
       x-required-scopes:
       - integrations.install
       parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: One canonical lowercase UUID scoped to the authenticated tenant.
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
       requestBody:
         required: true
         content:
@@ -1506,9 +1523,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Installation'
+                $ref: '#/components/schemas/InstallationDetail'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -1555,6 +1573,7 @@ paths:
                 $ref: '#/components/schemas/Installation'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -1657,6 +1676,7 @@ paths:
                 $ref: '#/components/schemas/Installation'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -3054,6 +3074,52 @@ components:
           maxLength: 2048
       required:
       - manifestUrl
+    InstallationReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [discovered]
+    InstallationDiscoveryFailure:
+      type: object
+      additionalProperties: false
+      required: [id, state, reasonToken, correlationId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [discovery_failed]
+        reasonToken:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    InstallationTombstone:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [uninstalled]
+    InstallationDetail:
+      oneOf:
+      - $ref: '#/components/schemas/InstallationReceipt'
+      - $ref: '#/components/schemas/InstallationDiscoveryFailure'
+      - $ref: '#/components/schemas/InstallationTombstone'
+      - $ref: '#/components/schemas/Installation'
     Installation:
       type: object
       additionalProperties: false
@@ -3071,7 +3137,6 @@ components:
         state:
           type: string
           enum:
-          - discovered
           - validated
           - pending_approval
           - active
@@ -3842,7 +3907,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Installation'
+            $ref: '#/components/schemas/InstallationDetail'
         nextCursor:
           type:
           - string

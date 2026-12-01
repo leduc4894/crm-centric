@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Installation challenge v1 response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "challengeId",
+    "proof"
+  ],
+  "properties": {
+    "challengeId": {
+      "format": "uuid",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "proof": {
+      "minLength": 64,
+      "maxLength": 64,
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

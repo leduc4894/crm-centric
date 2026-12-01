@@ -22,59 +22,51 @@ public readonly partial struct Installation
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum1 = "discovered"u8.ToArray();
+            public static readonly byte[] Enum1 = "validated"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson1 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"discovered\""u8]);
+            public static readonly StateEntity EnumJson1 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"validated\""u8]);
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum2 = "validated"u8.ToArray();
+            public static readonly byte[] Enum2 = "pending_approval"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson2 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"validated\""u8]);
+            public static readonly StateEntity EnumJson2 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"pending_approval\""u8]);
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum3 = "pending_approval"u8.ToArray();
+            public static readonly byte[] Enum3 = "active"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson3 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"pending_approval\""u8]);
+            public static readonly StateEntity EnumJson3 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"active\""u8]);
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum4 = "active"u8.ToArray();
+            public static readonly byte[] Enum4 = "degraded"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson4 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"active\""u8]);
+            public static readonly StateEntity EnumJson4 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"degraded\""u8]);
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum5 = "degraded"u8.ToArray();
+            public static readonly byte[] Enum5 = "disabled"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson5 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"degraded\""u8]);
+            public static readonly StateEntity EnumJson5 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"disabled\""u8]);
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum6 = "disabled"u8.ToArray();
+            public static readonly byte[] Enum6 = "uninstalled"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson6 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"disabled\""u8]);
-            /// <summary>
-            /// A constant for the <c>enum</c> keyword.
-            /// </summary>
-            public static readonly byte[] Enum7 = "uninstalled"u8.ToArray();
-            /// <summary>
-            /// A constant for the <c>enum</c> keyword.
-            /// </summary>
-            public static readonly StateEntity EnumJson7 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"uninstalled\""u8]);
+            public static readonly StateEntity EnumJson6 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"uninstalled\""u8]);
         }
 
         /// <summary>
@@ -83,81 +75,70 @@ public readonly partial struct Installation
         public static class EnumValues
         {
             /// <summary>
-            /// Gets the string "discovered"
-            /// as a <see cref="StateEntity"/>.
-            /// </summary>
-            public static StateEntity Discovered { get; } = Constants.EnumJson1;
-            /// <summary>
-            /// Gets the string "discovered"
-            /// as a UTF8 byte array.
-            /// </summary>
-            public static ReadOnlySpan<byte> DiscoveredUtf8 => Constants.Enum1;
-
-            /// <summary>
             /// Gets the string "validated"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Validated { get; } = Constants.EnumJson2;
+            public static StateEntity Validated { get; } = Constants.EnumJson1;
             /// <summary>
             /// Gets the string "validated"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> ValidatedUtf8 => Constants.Enum2;
+            public static ReadOnlySpan<byte> ValidatedUtf8 => Constants.Enum1;
 
             /// <summary>
             /// Gets the string "pending_approval"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity PendingApproval { get; } = Constants.EnumJson3;
+            public static StateEntity PendingApproval { get; } = Constants.EnumJson2;
             /// <summary>
             /// Gets the string "pending_approval"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> PendingApprovalUtf8 => Constants.Enum3;
+            public static ReadOnlySpan<byte> PendingApprovalUtf8 => Constants.Enum2;
 
             /// <summary>
             /// Gets the string "active"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Active { get; } = Constants.EnumJson4;
+            public static StateEntity Active { get; } = Constants.EnumJson3;
             /// <summary>
             /// Gets the string "active"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> ActiveUtf8 => Constants.Enum4;
+            public static ReadOnlySpan<byte> ActiveUtf8 => Constants.Enum3;
 
             /// <summary>
             /// Gets the string "degraded"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Degraded { get; } = Constants.EnumJson5;
+            public static StateEntity Degraded { get; } = Constants.EnumJson4;
             /// <summary>
             /// Gets the string "degraded"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> DegradedUtf8 => Constants.Enum5;
+            public static ReadOnlySpan<byte> DegradedUtf8 => Constants.Enum4;
 
             /// <summary>
             /// Gets the string "disabled"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Disabled { get; } = Constants.EnumJson6;
+            public static StateEntity Disabled { get; } = Constants.EnumJson5;
             /// <summary>
             /// Gets the string "disabled"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> DisabledUtf8 => Constants.Enum6;
+            public static ReadOnlySpan<byte> DisabledUtf8 => Constants.Enum5;
 
             /// <summary>
             /// Gets the string "uninstalled"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Uninstalled { get; } = Constants.EnumJson7;
+            public static StateEntity Uninstalled { get; } = Constants.EnumJson6;
             /// <summary>
             /// Gets the string "uninstalled"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> UninstalledUtf8 => Constants.Enum7;
+            public static ReadOnlySpan<byte> UninstalledUtf8 => Constants.Enum6;
         }
 
         /// <summary>
@@ -170,33 +151,29 @@ public readonly partial struct Installation
         public enum KnownValues
         {
             /// <summary>
-            /// Corresponds to the JSON string "discovered".
-            /// </summary>
-            Discovered = 0,
-            /// <summary>
             /// Corresponds to the JSON string "validated".
             /// </summary>
-            Validated = 1,
+            Validated = 0,
             /// <summary>
             /// Corresponds to the JSON string "pending_approval".
             /// </summary>
-            PendingApproval = 2,
+            PendingApproval = 1,
             /// <summary>
             /// Corresponds to the JSON string "active".
             /// </summary>
-            Active = 3,
+            Active = 2,
             /// <summary>
             /// Corresponds to the JSON string "degraded".
             /// </summary>
-            Degraded = 4,
+            Degraded = 3,
             /// <summary>
             /// Corresponds to the JSON string "disabled".
             /// </summary>
-            Disabled = 5,
+            Disabled = 4,
             /// <summary>
             /// Corresponds to the JSON string "uninstalled".
             /// </summary>
-            Uninstalled = 6,
+            Uninstalled = 5,
         }
 
         /// <summary>
@@ -208,13 +185,12 @@ public readonly partial struct Installation
         {
             return value switch
             {
-                KnownValues.Discovered => Constants.EnumJson1,
-                KnownValues.Validated => Constants.EnumJson2,
-                KnownValues.PendingApproval => Constants.EnumJson3,
-                KnownValues.Active => Constants.EnumJson4,
-                KnownValues.Degraded => Constants.EnumJson5,
-                KnownValues.Disabled => Constants.EnumJson6,
-                KnownValues.Uninstalled => Constants.EnumJson7,
+                KnownValues.Validated => Constants.EnumJson1,
+                KnownValues.PendingApproval => Constants.EnumJson2,
+                KnownValues.Active => Constants.EnumJson3,
+                KnownValues.Degraded => Constants.EnumJson4,
+                KnownValues.Disabled => Constants.EnumJson5,
+                KnownValues.Uninstalled => Constants.EnumJson6,
                 _ => throw new InvalidOperationException(),
             };
         }
@@ -243,41 +219,35 @@ public readonly partial struct Installation
         {
             if (this.ValueEquals(Constants.Enum1))
             {
-                result = KnownValues.Discovered;
+                result = KnownValues.Validated;
                 return true;
             }
 
             if (this.ValueEquals(Constants.Enum2))
             {
-                result = KnownValues.Validated;
+                result = KnownValues.PendingApproval;
                 return true;
             }
 
             if (this.ValueEquals(Constants.Enum3))
             {
-                result = KnownValues.PendingApproval;
+                result = KnownValues.Active;
                 return true;
             }
 
             if (this.ValueEquals(Constants.Enum4))
             {
-                result = KnownValues.Active;
+                result = KnownValues.Degraded;
                 return true;
             }
 
             if (this.ValueEquals(Constants.Enum5))
             {
-                result = KnownValues.Degraded;
-                return true;
-            }
-
-            if (this.ValueEquals(Constants.Enum6))
-            {
                 result = KnownValues.Disabled;
                 return true;
             }
 
-            if (this.ValueEquals(Constants.Enum7))
+            if (this.ValueEquals(Constants.Enum6))
             {
                 result = KnownValues.Uninstalled;
                 return true;

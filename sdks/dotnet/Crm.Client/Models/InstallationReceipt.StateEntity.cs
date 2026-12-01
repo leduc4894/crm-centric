@@ -12,22 +12,20 @@ using global::Corvus.Text.Json.Internal;
 
 namespace Crm.Client.Models;
 
-public readonly partial struct InstallationPage
+public readonly partial struct InstallationReceipt
 {
     /// <summary>
     /// Generated from JSON Schema.
     /// </summary>
     [DebuggerDisplay("{DebuggerDisplay,nq}")]
-    public readonly partial struct InstallationArray
+    public readonly partial struct StateEntity
 #if NET8_0_OR_GREATER
-        : IJsonElement<InstallationArray>,
-          global::System.Collections.Generic.IReadOnlyCollection<Crm.Client.Models.Installation>,
+        : IJsonElement<StateEntity>,
           IFormattable,
           ISpanFormattable,
           IUtf8SpanFormattable
 #else
-        : IJsonElement<InstallationArray>,
-          global::System.Collections.Generic.IReadOnlyCollection<Crm.Client.Models.Installation>,
+        : IJsonElement<StateEntity>,
           IFormattable
 #endif
     {
@@ -36,7 +34,7 @@ public readonly partial struct InstallationPage
         private readonly int _idx;
 
         #pragma warning restore CS8618 // JsonDocument nullability
-        internal InstallationArray(IJsonDocument parent, int idx)
+        internal StateEntity(IJsonDocument parent, int idx)
         {
             Debug.Assert(idx >= 0);
             _parent = parent;
@@ -46,51 +44,19 @@ public readonly partial struct InstallationPage
         /// <summary>
         /// Gets the default instance.
         /// </summary>
-        public static InstallationArray DefaultInstance { get; }
+        public static StateEntity DefaultInstance { get; }
 
-        /// <summary>
-        /// Gets the rank of the array.
-        /// </summary>
-        public static int Rank => 1;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out string? value) { CheckValidInstance(); return _parent.TryGetString(_idx, JsonTokenType.String, out value); }
 
-        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.this[int]"/>
-        public Crm.Client.Models.Installation this[int index]
-        {
-            get
-            {
-                CheckValidInstance();
-                return _parent.GetArrayIndexElement<Crm.Client.Models.Installation>(_idx, index);
-            }
-        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UnescapedUtf8JsonString GetUtf8String() { CheckValidInstance(); return _parent.GetUtf8JsonString(_idx, JsonTokenType.String); }
 
-        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.GetArrayLength()"/>
-        public int GetArrayLength()
-        {
-            CheckValidInstance();
-            return _parent.GetArrayLength(_idx);
-        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UnescapedUtf16JsonString GetUtf16String() { CheckValidInstance(); return _parent.GetUtf16JsonString(_idx, JsonTokenType.String); }
 
-        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.EnumerateArray()"/>
-        public ArrayEnumerator<Crm.Client.Models.Installation> EnumerateArray()
-        {
-            CheckValidInstance();
-            return EnumeratorCreator.CreateArrayEnumerator<Crm.Client.Models.Installation>(_parent, _idx);
-        }
-
-        /// <summary>
-        /// Gets an enumerator over the items of the array, for <c>foreach</c>. It does not allocate.
-        /// </summary>
-        /// <returns>The enumerator.</returns>
-        public ArrayEnumerator<Crm.Client.Models.Installation> GetEnumerator() => EnumerateArray();
-
-        /// <inheritdoc/>
-        global::System.Collections.Generic.IEnumerator<Crm.Client.Models.Installation> global::System.Collections.Generic.IEnumerable<Crm.Client.Models.Installation>.GetEnumerator() => EnumerateArray();
-
-        /// <inheritdoc/>
-        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() => EnumerateArray();
-
-        /// <inheritdoc/>
-        int global::System.Collections.Generic.IReadOnlyCollection<Crm.Client.Models.Installation>.Count => GetArrayLength();
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string? GetString() { CheckValidInstance(); return _parent.GetString(_idx, JsonTokenType.String); }
 
         /// <inheritdoc/>
         public JsonValueKind ValueKind => TokenType.ToValueKind();
@@ -98,26 +64,29 @@ public readonly partial struct InstallationPage
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static explicit operator string(StateEntity value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
+
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-        public static bool operator ==(in InstallationArray left, in InstallationArray right)
+        public static bool operator ==(in StateEntity left, in StateEntity right)
         {
             return left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-        public static bool operator !=(in InstallationArray left, in InstallationArray right)
+        public static bool operator !=(in StateEntity left, in StateEntity right)
         {
             return !left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-        public static bool operator ==(in InstallationArray left, in JsonElement right)
+        public static bool operator ==(in StateEntity left, in JsonElement right)
         {
             return left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-        public static bool operator !=(in InstallationArray left, in JsonElement right)
+        public static bool operator !=(in StateEntity left, in JsonElement right)
         {
             return !left.Equals(right);
         }
@@ -128,7 +97,7 @@ public readonly partial struct InstallationPage
         /// <param name="instance">The instance of this type.</param>
         /// <returns>An instance of JsonElement, initialized from the <see cref="IJsonElement{T}"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static implicit operator JsonElement(InstallationArray instance)
+        public static implicit operator JsonElement(StateEntity instance)
         {
             return JsonElement.From(instance);
         }
@@ -139,14 +108,14 @@ public readonly partial struct InstallationPage
         /// <param name="instance">The instance of this type as a JsonElement.</param>
         /// <returns>An instance of the type, initialized from the <see cref="JsonElement"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static implicit operator InstallationArray(JsonElement instance)
+        public static implicit operator StateEntity(JsonElement instance)
         {
-            return InstallationArray.From(instance);
+            return StateEntity.From(instance);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.From{T}(in T)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static InstallationArray From<T>(in T instance)
+        public static StateEntity From<T>(in T instance)
             where T : struct, IJsonElement<T>
         {
             return new(instance.ParentDocument, instance.ParentDocumentIndex);
@@ -155,53 +124,53 @@ public readonly partial struct InstallationPage
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{byte}, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static InstallationArray ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
+        public static StateEntity ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<InstallationArray>(utf8Json, options);
+            return JsonElementHelpers.ParseValue<StateEntity>(utf8Json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{char}, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static InstallationArray ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
+        public static StateEntity ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<InstallationArray>(json, options);
+            return JsonElementHelpers.ParseValue<StateEntity>(json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(string, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static InstallationArray ParseValue(string json, JsonDocumentOptions options = default)
+        public static StateEntity ParseValue(string json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<InstallationArray>(json, options);
+            return JsonElementHelpers.ParseValue<StateEntity>(json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ref Utf8JsonReader)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
-        public static InstallationArray ParseValue(ref Utf8JsonReader reader)
+        public static StateEntity ParseValue(ref Utf8JsonReader reader)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<InstallationArray>(ref reader);
+            return JsonElementHelpers.ParseValue<StateEntity>(ref reader);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryParseValue(ref Utf8JsonReader, out JsonElement?)"/>
-        public static bool TryParseValue(ref Utf8JsonReader reader, out InstallationArray? result)
+        public static bool TryParseValue(ref Utf8JsonReader reader, out StateEntity? result)
         {
-            return JsonElementHelpers.TryParseValue<InstallationArray>(ref reader, out result);
+            return JsonElementHelpers.TryParseValue<StateEntity>(ref reader, out result);
         }
 
         /// <inheritdoc/>
         public override bool Equals(object? obj)
         {
             return
-                (obj is IJsonElement value && Equals(new InstallationArray(value.ParentDocument, value.ParentDocumentIndex))) ||
+                (obj is IJsonElement value && Equals(new StateEntity(value.ParentDocument, value.ParentDocumentIndex))) ||
                 (obj is null && this.IsNull());
         }
 
@@ -210,6 +179,45 @@ public readonly partial struct InstallationPage
             where T : struct, IJsonElement
         {
             return JsonElementHelpers.DeepEquals(this, other);
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ValueEquals(ReadOnlySpan{byte})"/>
+        public bool ValueEquals(ReadOnlySpan<byte> utf8Text)
+        {
+            CheckValidInstance();
+
+            if (TokenType != JsonTokenType.String)
+            {
+                return false;
+            }
+
+            return _parent.TextEquals(_idx, utf8Text, isPropertyName: false, shouldUnescape: true);
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ValueEquals(ReadOnlySpan{char})"/>
+        public bool ValueEquals(ReadOnlySpan<char> text)
+        {
+            CheckValidInstance();
+
+            if (TokenType != JsonTokenType.String)
+            {
+                return false;
+            }
+
+            return _parent.TextEquals(_idx, text, isPropertyName: false);
+        }
+
+        /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ValueEquals(string)"/>
+        public bool ValueEquals(string text)
+        {
+            CheckValidInstance();
+
+            if (TokenType != JsonTokenType.String)
+            {
+                return false;
+            }
+
+            return _parent.TextEquals(_idx, text, isPropertyName: false);
         }
 
         /// <inheritdoc/>
@@ -283,11 +291,11 @@ public readonly partial struct InstallationPage
         void IJsonElement.CheckValidInstance() => CheckValidInstance();
 
 #if NET
-        static InstallationArray IJsonElement<InstallationArray>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
+        static StateEntity IJsonElement<StateEntity>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
 #endif
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-        private string DebuggerDisplay => $"InstallationArray: ValueKind = {ValueKind} : \"{ToString()}\"";
+        private string DebuggerDisplay => $"StateEntity: ValueKind = {ValueKind} : \"{ToString()}\"";
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         IJsonDocument IJsonElement.ParentDocument => _parent;
@@ -302,7 +310,7 @@ public readonly partial struct InstallationPage
         JsonValueKind IJsonElement.ValueKind => ValueKind;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Clone()"/>
-        public InstallationArray Clone()
+        public StateEntity Clone()
         {
             CheckValidInstance();
             if (!_parent.IsDisposable)
@@ -311,16 +319,16 @@ public readonly partial struct InstallationPage
                 return this;
             }
 
-            return _parent.CloneElement<InstallationArray>(_idx);
+            return _parent.CloneElement<StateEntity>(_idx);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Freeze()"/>
-        public InstallationArray Freeze()
+        public StateEntity Freeze()
         {
             CheckValidInstance();
             if (_parent is global::Corvus.Text.Json.Internal.IMutableJsonDocument mutable)
             {
-                return mutable.FreezeElement<InstallationArray>(_idx);
+                return mutable.FreezeElement<StateEntity>(_idx);
             }
 
             return this;

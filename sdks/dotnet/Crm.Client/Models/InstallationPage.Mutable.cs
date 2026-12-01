@@ -122,11 +122,11 @@ public readonly partial struct InstallationPage
         /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
         /// </para>
         /// </remarks>
-        public Crm.Client.Models.InstallationPage.InstallationArray.Mutable Items
+        public Crm.Client.Models.InstallationPage.InstallationDetailArray.Mutable Items
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ItemsUtf8, out Crm.Client.Models.InstallationPage.InstallationArray.Mutable value))
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ItemsUtf8, out Crm.Client.Models.InstallationPage.InstallationDetailArray.Mutable value))
                 {
                     return value;
                 }
@@ -182,7 +182,7 @@ public readonly partial struct InstallationPage
         /// Set the <c>items</c> property.
         /// </summary>
         /// <param name="value">The value of the property to add.</param>
-        public void SetItems(scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source value)
+        public void SetItems(scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source value)
         {
             CheckValidInstance();
 
@@ -213,7 +213,7 @@ public readonly partial struct InstallationPage
         /// Set the <c>items</c> property.
         /// </summary>
         /// <param name="value">The value of the property to add.</param>
-        public void SetItems<TContext>(in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> value)
+        public void SetItems<TContext>(in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> value)
 #if NET9_0_OR_GREATER
             where TContext : allows ref struct
 #endif
@@ -421,7 +421,7 @@ public readonly partial struct InstallationPage
         private readonly Kind _kind;
         private readonly JsonElement _jsonElement;
         private readonly Builder.Build? _objectBuilder;
-        private readonly Crm.Client.Models.InstallationPage.InstallationArray.Source _createArg1;
+        private readonly Crm.Client.Models.InstallationPage.InstallationDetailArray.Source _createArg1;
         private readonly Crm.Client.Models.InstallationPage.NextCursorEntity.Source _createArg2;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
@@ -435,7 +435,7 @@ public readonly partial struct InstallationPage
 
         internal Source(Crm.Client.Models.InstallationPage.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2)
+        internal Source(scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2)
         {
             _createArg1 = arg1;
             _createArg2 = arg2;
@@ -587,7 +587,7 @@ public readonly partial struct InstallationPage
         TContext _context;
         Source _source;
         private readonly Builder.Build<TContext>? _objectBuilder;
-        private readonly Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> _createArg1;
+        private readonly Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> _createArg1;
         private readonly Crm.Client.Models.InstallationPage.NextCursorEntity.Source _createArg2;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
@@ -599,7 +599,7 @@ public readonly partial struct InstallationPage
 
         internal Source(scoped in TContext context, Crm.Client.Models.InstallationPage.Builder.Build<TContext> value) {_context = context; _objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2)
+        internal Source(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2)
         {
             _context = context;
             _createArg1 = arg1;
@@ -753,7 +753,7 @@ public readonly partial struct InstallationPage
 
         internal static void Create(
             ref ComplexValueBuilder builder,
-            in Crm.Client.Models.InstallationPage.InstallationArray.Source items,
+            in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source items,
             in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
         {
             items.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.Items, ref builder);
@@ -763,7 +763,7 @@ public readonly partial struct InstallationPage
         /// <summary>
         /// Creates an instance of a <see cref="InstallationPage"/>.
         /// </summary>
-        public void Create(in Crm.Client.Models.InstallationPage.InstallationArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
+        public void Create(in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
         {
             Create(ref _builder, items, nextCursor);
         }
@@ -771,7 +771,7 @@ public readonly partial struct InstallationPage
         internal static void Create<TContext>(
             in TContext context,
             ref ComplexValueBuilder builder,
-            in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> items,
+            in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> items,
             in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
@@ -786,7 +786,7 @@ public readonly partial struct InstallationPage
         /// </summary>
         public void Create<TContext>(
             in TContext context,
-            in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> items,
+            in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> items,
             in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
@@ -818,14 +818,14 @@ public readonly partial struct InstallationPage
             o.EndObject();
         }
 
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue(scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2, ref ComplexValueBuilder o)
         {
             o.StartObject();
             Create(ref o, arg1, arg2);
             o.EndObject();
         }
 
-        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> arg1, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source arg2, ref ComplexValueBuilder o)
 #if NET9_0_OR_GREATER
             where TContext : allows ref struct
 #endif
@@ -871,7 +871,7 @@ public readonly partial struct InstallationPage
     /// <param name="items">The value of the <c>"items"</c> property.</param>
     /// <param name="nextCursor">The value of the <c>"nextCursor"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source items, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
+    public static Source Build(scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source items, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
     {
         return new Source(items, nextCursor);
     }
@@ -884,7 +884,7 @@ public readonly partial struct InstallationPage
     /// <param name="items">The value of the <c>"items"</c> property.</param>
     /// <param name="nextCursor">The value of the <c>"nextCursor"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> items, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
+    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> items, scoped in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -989,7 +989,7 @@ public readonly partial struct InstallationPage
     /// <param name="nextCursor">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.InstallationPage.InstallationArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
     {
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
@@ -1012,7 +1012,7 @@ public readonly partial struct InstallationPage
     /// <param name="nextCursor">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1122,7 +1122,7 @@ public readonly partial struct InstallationPage
     /// <param name="nextCursor">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<InstallationPage> Create(in Crm.Client.Models.InstallationPage.InstallationArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
+    public static ParsedJsonDocument<InstallationPage> Create(in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
         try
@@ -1151,7 +1151,7 @@ public readonly partial struct InstallationPage
     /// <param name="nextCursor">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<InstallationPage> Create<TContext>(in TContext context, in Crm.Client.Models.InstallationPage.InstallationArray.Source<TContext> items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
+    public static ParsedJsonDocument<InstallationPage> Create<TContext>(in TContext context, in Crm.Client.Models.InstallationPage.InstallationDetailArray.Source<TContext> items, in Crm.Client.Models.InstallationPage.NextCursorEntity.Source nextCursor, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif

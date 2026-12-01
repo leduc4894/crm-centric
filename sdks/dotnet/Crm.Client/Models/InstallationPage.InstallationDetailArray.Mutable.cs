@@ -14,7 +14,7 @@ namespace Crm.Client.Models;
 
 public readonly partial struct InstallationPage
 {
-    public readonly partial struct InstallationArray
+    public readonly partial struct InstallationDetailArray
     {
         public partial struct Mutable
 #if NET8_0_OR_GREATER
@@ -87,7 +87,7 @@ public readonly partial struct InstallationPage
             /// <param name="instance">The instance of this type.</param>
             /// <returns>A mutable instance.</returns>
             /// <exception cref="FormatException">Thrown if the instance is not backed by a mutable document.</exception>
-            public static explicit operator Mutable(InstallationArray instance)
+            public static explicit operator Mutable(InstallationDetailArray instance)
             {
                 if (instance._parent is not IMutableJsonDocument doc)
                 {
@@ -102,9 +102,9 @@ public readonly partial struct InstallationPage
             /// Converts to an immutable instance of the <see cref="Mutable"/> type.
             /// </summary>
             /// <param name="instance">The <see cref="Mutable"/> instance.</param>
-            /// <returns>An immutable instance of a <see cref="InstallationArray"/>, initialized from the <see cref="Mutable"/> value.</returns>
+            /// <returns>An immutable instance of a <see cref="InstallationDetailArray"/>, initialized from the <see cref="Mutable"/> value.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static implicit operator InstallationArray(Mutable instance)
+            public static implicit operator InstallationDetailArray(Mutable instance)
             {
                 return new(instance._parent, instance._idx);
             }
@@ -118,12 +118,12 @@ public readonly partial struct InstallationPage
             }
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.this[int]"/>
-            public Crm.Client.Models.Installation.Mutable this[int index]
+            public Crm.Client.Models.InstallationDetail.Mutable this[int index]
             {
                 get
                 {
                     CheckValidInstance();
-                    return _parent.GetArrayIndexElement<Crm.Client.Models.Installation.Mutable>(_idx, index);
+                    return _parent.GetArrayIndexElement<Crm.Client.Models.InstallationDetail.Mutable>(_idx, index);
                 }
             }
 
@@ -135,17 +135,17 @@ public readonly partial struct InstallationPage
             }
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.EnumerateArray()"/>
-            public ArrayEnumerator<Crm.Client.Models.Installation.Mutable> EnumerateArray()
+            public ArrayEnumerator<Crm.Client.Models.InstallationDetail.Mutable> EnumerateArray()
             {
                 CheckValidInstance();
-                return EnumeratorCreator.CreateArrayEnumerator<Crm.Client.Models.Installation.Mutable>(_parent, _idx);
+                return EnumeratorCreator.CreateArrayEnumerator<Crm.Client.Models.InstallationDetail.Mutable>(_parent, _idx);
             }
 
             /// <inheritdoc/>
             public override bool Equals(object? obj)
             {
                 return
-                    (obj is IJsonElement value && Equals(new InstallationArray(value.ParentDocument, value.ParentDocumentIndex))) ||
+                    (obj is IJsonElement value && Equals(new InstallationDetailArray(value.ParentDocument, value.ParentDocumentIndex))) ||
                     (obj is null && this.IsNull());
             }
 
@@ -236,7 +236,7 @@ public readonly partial struct InstallationPage
 #endif
 
             [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-            private string DebuggerDisplay => $"InstallationArray.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
+            private string DebuggerDisplay => $"InstallationDetailArray.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
             /// <summary>
             ///   Sets the value of an array element at the specified index.
             /// </summary>
@@ -259,7 +259,7 @@ public readonly partial struct InstallationPage
             ///   </para>
             /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public void SetItem(int itemIndex, in Crm.Client.Models.Installation.Source value)
+            public void SetItem(int itemIndex, in Crm.Client.Models.InstallationDetail.Source value)
             {
                 CheckValidInstance();
 
@@ -306,7 +306,7 @@ public readonly partial struct InstallationPage
             ///   </para>
             /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public void InsertItem(int itemIndex, scoped in Crm.Client.Models.Installation.Source value)
+            public void InsertItem(int itemIndex, scoped in Crm.Client.Models.InstallationDetail.Source value)
             {
                 CheckValidInstance();
 
@@ -332,7 +332,7 @@ public readonly partial struct InstallationPage
             ///   The parent <see cref="JsonDocument"/> has been disposed.
             /// </exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public void AddItem(scoped in Crm.Client.Models.Installation.Source value)
+            public void AddItem(scoped in Crm.Client.Models.InstallationDetail.Source value)
             {
                 InsertItem(GetArrayLength(), in value);
             }
@@ -502,10 +502,10 @@ public readonly partial struct InstallationPage
             /// <exception cref="ObjectDisposedException">
             ///   The parent <see cref="JsonDocument"/> has been disposed.
             /// </exception>
-            public bool Remove(in Crm.Client.Models.Installation item)
+            public bool Remove(in Crm.Client.Models.InstallationDetail item)
             {
                 CheckValidInstance();
-                if (!JsonElementHelpers.RemoveFirstUnsafe<Mutable, Crm.Client.Models.Installation>(this, in item))
+                if (!JsonElementHelpers.RemoveFirstUnsafe<Mutable, Crm.Client.Models.InstallationDetail>(this, in item))
                 {
                     return false;
                 }
@@ -539,10 +539,10 @@ public readonly partial struct InstallationPage
             ///   </para>
             /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public void RemoveWhere(JsonPredicate<Crm.Client.Models.Installation> predicate)
+            public void RemoveWhere(JsonPredicate<Crm.Client.Models.InstallationDetail> predicate)
             {
                 CheckValidInstance();
-                JsonElementHelpers.RemoveWhereUnsafe<Mutable, Crm.Client.Models.Installation>(this, predicate);
+                JsonElementHelpers.RemoveWhereUnsafe<Mutable, Crm.Client.Models.InstallationDetail>(this, predicate);
                 _documentVersion = _parent.Version;
             }
 
@@ -559,7 +559,7 @@ public readonly partial struct InstallationPage
             /// <exception cref="ObjectDisposedException">
             ///   The parent <see cref="JsonDocument"/> has been disposed.
             /// </exception>
-            public bool Replace(in Crm.Client.Models.Installation oldItem, in Crm.Client.Models.Installation.Source newItem)
+            public bool Replace(in Crm.Client.Models.InstallationDetail oldItem, in Crm.Client.Models.InstallationDetail.Source newItem)
             {
                 CheckValidInstance();
 
@@ -568,11 +568,11 @@ public readonly partial struct InstallationPage
                     return Remove(in oldItem);
                 }
 
-                var enumerator = EnumeratorCreator.CreateArrayEnumerator<Crm.Client.Models.Installation>(_parent, _idx);
+                var enumerator = EnumeratorCreator.CreateArrayEnumerator<Crm.Client.Models.InstallationDetail>(_parent, _idx);
 
                 while (enumerator.MoveNext())
                 {
-                    Crm.Client.Models.Installation current = enumerator.Current;
+                    Crm.Client.Models.InstallationDetail current = enumerator.Current;
                     if (JsonElementHelpers.DeepEquals(in current, in oldItem))
                     {
                         ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 30);
@@ -603,17 +603,17 @@ public readonly partial struct InstallationPage
             JsonValueKind IJsonElement.ValueKind => ValueKind;
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Clone()"/>
-            public readonly InstallationArray Clone()
+            public readonly InstallationDetailArray Clone()
             {
                 CheckValidInstance();
-                return _parent.CloneElement<InstallationArray>(_idx);
+                return _parent.CloneElement<InstallationDetailArray>(_idx);
             }
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Freeze()"/>
-            public readonly InstallationArray Freeze()
+            public readonly InstallationDetailArray Freeze()
             {
                 CheckValidInstance();
-                return _parent.FreezeElement<InstallationArray>(_idx);
+                return _parent.FreezeElement<InstallationDetailArray>(_idx);
             }
         }
 
@@ -639,9 +639,9 @@ public readonly partial struct InstallationPage
                 _kind = jsonElement.ValueKind == JsonValueKind.Undefined ? Kind.Unknown : Kind.JsonElement;
             }
 
-            internal Source(Crm.Client.Models.InstallationPage.InstallationArray.Builder.Build value) {_arrayBuilder = value; _kind = Kind.Builder; }
+            internal Source(Crm.Client.Models.InstallationPage.InstallationDetailArray.Builder.Build value) {_arrayBuilder = value; _kind = Kind.Builder; }
 
-            public static implicit operator Source(InstallationArray instance) => new(JsonElement.From(instance));
+            public static implicit operator Source(InstallationDetailArray instance) => new(JsonElement.From(instance));
 
             internal void AddAsProperty(ReadOnlySpan<byte> utf8Name, ref ComplexValueBuilder valueBuilder, bool escapeName = true, bool nameRequiresUnescaping = false)
             {
@@ -758,7 +758,7 @@ public readonly partial struct InstallationPage
 
             public static implicit operator Source<TContext>(Source source) => new (source);
 
-            internal Source(scoped in TContext context, Crm.Client.Models.InstallationPage.InstallationArray.Builder.Build<TContext> value) {_context = context; _arrayBuilder = value; _kind = Kind.Builder; }
+            internal Source(scoped in TContext context, Crm.Client.Models.InstallationPage.InstallationDetailArray.Builder.Build<TContext> value) {_context = context; _arrayBuilder = value; _kind = Kind.Builder; }
 
             internal void AddAsProperty(ReadOnlySpan<byte> utf8Name, ref ComplexValueBuilder valueBuilder, bool escapeName = true, bool nameRequiresUnescaping = false)
             {
@@ -872,7 +872,7 @@ public readonly partial struct InstallationPage
             /// <summary>
             /// Add an item to the array.
             /// </summary>
-            public void AddItem(in Crm.Client.Models.Installation.Source value)
+            public void AddItem(in Crm.Client.Models.InstallationDetail.Source value)
             {
                 value.AddAsItem(ref _builder);
             }
@@ -880,7 +880,7 @@ public readonly partial struct InstallationPage
             /// <summary>
             /// Add an item to the array.
             /// </summary>
-            public void AddItem<TContext>(in Crm.Client.Models.Installation.Source<TContext> value)
+            public void AddItem<TContext>(in Crm.Client.Models.InstallationDetail.Source<TContext> value)
 #if NET9_0_OR_GREATER
                 where TContext : allows ref struct
 #endif
@@ -1051,7 +1051,7 @@ public readonly partial struct InstallationPage
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.CreateBuilder(JsonWorkspace)"/>
         public JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace)
         {
-            return workspace.CreateBuilder<InstallationArray, Mutable>(this);
+            return workspace.CreateBuilder<InstallationDetailArray, Mutable>(this);
         }
 
         /// <summary>
@@ -1060,7 +1060,7 @@ public readonly partial struct InstallationPage
         /// <param name="value">The value with which to initialize the document.</param>
         /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
         /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
-        public static ParsedJsonDocument<InstallationArray> Create(
+        public static ParsedJsonDocument<InstallationDetailArray> Create(
             scoped in Source value, int initialCapacity = 30)
         {
             ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
@@ -1070,7 +1070,7 @@ public readonly partial struct InstallationPage
                 value.AddAsItem(ref cvb);
                 Debug.Assert(cvb.MemberCount == 1);
                 ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-                return documentBuilder.ToParsedJsonDocument<InstallationArray>();
+                return documentBuilder.ToParsedJsonDocument<InstallationDetailArray>();
             }
             finally
             {
@@ -1084,7 +1084,7 @@ public readonly partial struct InstallationPage
         /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
         /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
         /// <returns>An empty <see cref="ParsedJsonDocument{T}"/>. The caller must dispose it.</returns>
-        public static ParsedJsonDocument<InstallationArray> Create(
+        public static ParsedJsonDocument<InstallationDetailArray> Create(
             int initialCapacity = 30, int initialValueBufferSize = 8192)
         {
             ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
@@ -1094,7 +1094,7 @@ public readonly partial struct InstallationPage
                 cvb.StartArray();
                 cvb.EndArray();
                 ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-                return documentBuilder.ToParsedJsonDocument<InstallationArray>();
+                return documentBuilder.ToParsedJsonDocument<InstallationDetailArray>();
             }
             finally
             {
@@ -1109,7 +1109,7 @@ public readonly partial struct InstallationPage
         /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
         /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
         /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
-        public static ParsedJsonDocument<InstallationArray> Create(
+        public static ParsedJsonDocument<InstallationDetailArray> Create(
             scoped in Builder.Build value, int initialCapacity = 30, int initialValueBufferSize = 8192)
         {
             ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent(initialValueBufferSize);
@@ -1120,7 +1120,7 @@ public readonly partial struct InstallationPage
                 source.AddAsItem(ref cvb);
                 Debug.Assert(cvb.MemberCount == 1);
                 ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-                return documentBuilder.ToParsedJsonDocument<InstallationArray>();
+                return documentBuilder.ToParsedJsonDocument<InstallationDetailArray>();
             }
             finally
             {
@@ -1137,7 +1137,7 @@ public readonly partial struct InstallationPage
         /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
         /// <param name="initialValueBufferSize">The initial size in bytes of the value buffer.</param>
         /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
-        public static ParsedJsonDocument<InstallationArray> Create<TContext>(
+        public static ParsedJsonDocument<InstallationDetailArray> Create<TContext>(
             scoped in TContext context, scoped in Builder.Build<TContext> value, int initialCapacity = 30, int initialValueBufferSize = 8192)
             #if NET9_0_OR_GREATER
             where TContext : allows ref struct
@@ -1151,7 +1151,7 @@ public readonly partial struct InstallationPage
                 source.AddAsItem(ref cvb);
                 Debug.Assert(cvb.MemberCount == 1);
                 ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-                return documentBuilder.ToParsedJsonDocument<InstallationArray>();
+                return documentBuilder.ToParsedJsonDocument<InstallationDetailArray>();
             }
             finally
             {

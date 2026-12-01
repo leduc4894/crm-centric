@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "moduleId": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "manifestHash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "discovered",
+        "validated",
+        "pending_approval",
+        "active",
+        "degraded",
+        "disabled",
+        "uninstalled"
+      ]
+    },
+    "requestedScopes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-zA-Z0-9.-]{0,127}$"
+      }
+    },
+    "grantedScopes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-zA-Z0-9.-]{0,127}$"
+      }
+    },
+    "lastHealthAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "id",
+    "moduleId",
+    "version",
+    "manifestHash",
+    "state",
+    "requestedScopes",
+    "grantedScopes",
+    "lastHealthAt"
+  ]
+}

@@ -12,27 +12,27 @@ using global::Corvus.Text.Json.Internal;
 
 namespace Crm.Client.Models;
 
-public readonly partial struct InstallationPage
+public readonly partial struct InstallationDiscoveryFailure
 {
-    public readonly partial struct InstallationArray
-        : IJsonElement<InstallationArray>
+    public readonly partial struct ReasonTokenEntity
+        : IJsonElement<ReasonTokenEntity>
     {
         public static partial class JsonSchema
         {
             /// <summary>
             /// Gets a provider for the schema location from which this type was generated.
             /// </summary>
-            public static readonly JsonSchemaPathProvider SchemaLocationProvider = static (buffer, out written) => JsonSchemaEvaluation.TryCopyMessage("/components/schemas/InstallationPage/properties/items"u8, buffer, out written);
+            public static readonly JsonSchemaPathProvider SchemaLocationProvider = static (buffer, out written) => JsonSchemaEvaluation.TryCopyMessage("/components/schemas/InstallationDiscoveryFailure/properties/reasonToken"u8, buffer, out written);
 
             /// <summary>
             /// Gets the schema location from which this type was generated, as a JSON Pointer within <see cref="SchemaDocument"/>.
             /// </summary>
-            public const string SchemaLocation = "/components/schemas/InstallationPage/properties/items";
+            public const string SchemaLocation = "/components/schemas/InstallationDiscoveryFailure/properties/reasonToken";
 
             /// <summary>
             /// Gets the schema location from which this type was generated as a UTF-8 string.
             /// </summary>
-            public static ReadOnlySpan<byte> SchemaLocationUtf8 => "/components/schemas/InstallationPage/properties/items"u8;
+            public static ReadOnlySpan<byte> SchemaLocationUtf8 => "/components/schemas/InstallationDiscoveryFailure/properties/reasonToken"u8;
 
             /// <summary>
             /// Gets the schema document from which this type was generated, relative to the base location for generation.
@@ -48,7 +48,7 @@ public readonly partial struct InstallationPage
             /// </summary>
             public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "crm-api.openapi.yaml"u8;
 
-            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(140);
+            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(142);
 
             internal static bool Evaluate(
                 IJsonDocument parentDocument,

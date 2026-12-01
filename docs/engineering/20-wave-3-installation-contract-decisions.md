@@ -1,6 +1,6 @@
 # Wave 3 Plan 2 — Quyết định còn thiếu cho installation
 
-**Trạng thái:** Đề xuất để review, chưa được phê duyệt và không thay contract hiện hành. Implementation nội bộ hiện không mở public installation flow; approval trả `PUBLISHER_TRUST_UNAVAILABLE` cho đến khi có operator trust source có thể phối hợp với revoke. P0/DemoModule không thay đổi. [Plan 2](../superpowers/plans/2026-12-01-wave-3-plan-2-connections-openbao.md) · [contract gate](19-wave-3-contract-decision-gate.md) · [callback v1](../contracts/MODULE-CALLBACKS.md).
+**Trạng thái:** Người dùng đã duyệt [ADR-022](../architecture/12-ADR-022-INSTALLATION-PROTOCOL-DRAFT.md), gồm thay thế v1 breaking và hoãn cross-origin cho flow đầu. Các phương án dưới đây là lịch sử quyết định. Cutover vẫn cần consumer owners và bằng chứng migration/rollback. Implementation nội bộ hiện không mở public installation flow; approval trả `PUBLISHER_TRUST_UNAVAILABLE` cho đến khi có operator trust source có thể phối hợp với revoke. P0/DemoModule không thay đổi. [Plan 2](../superpowers/plans/2026-12-01-wave-3-plan-2-connections-openbao.md) · [contract gate](19-wave-3-contract-decision-gate.md) · [callback v1](../contracts/MODULE-CALLBACKS.md).
 
 ## 1. Tiếp nhận installation bất đồng bộ
 
@@ -32,4 +32,4 @@
 
 ## Gate và bước tiếp theo
 
-Chọn 1A/1B và 3A/3B; duyệt hướng đặc tả challenge và operator trust rồi lập ADR/protocol/consumer tests với exact wire bytes trước runtime. Nếu thay đổi breaking, phê duyệt ADR, migration/rollback và consumer tests theo AGENTS.md. Trước production, chờ image OpenBao chính thức đã vá theo quyết định người dùng, pin và scan lại; image hiện tại chỉ dùng test cô lập. Task 7, Plan 2 exit, Wave 3, remote DemoModule và P0 vẫn OPEN.
+Đã chọn 1A và 3B, signed challenge và operator trust. Kiểm chứng protocol/consumer với exact wire bytes trước runtime. Nếu thay đổi breaking, phê duyệt ADR, migration/rollback và consumer tests theo AGENTS.md. Trước production, chờ image OpenBao chính thức đã vá theo quyết định người dùng, pin và scan lại; image hiện tại chỉ dùng test cô lập. Task 7, Plan 2 exit, Wave 3, remote DemoModule và P0 vẫn OPEN.

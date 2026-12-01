@@ -68,3 +68,30 @@ class InstallationReceiptTests(unittest.TestCase):
             validator = Draft202012Validator(schema, format_checker=FormatChecker())
             self.assertTrue(validator.is_valid(vector[member]))
             self.assertFalse(validator.is_valid(dict(vector[member], unknown=True)))
+
+    def test_frozen_legacy_consumer(self):
+        import json
+        schema = json.loads((ROOT / "tests/Contract/fixtures/installation-before-adr022.json").read_text())
+        legacy = Draft202012Validator(schema, format_checker=FormatChecker())
+        active = dict(id=ID, state="active", moduleId="demo.module", version="1.0.0",
+                      manifestHash="0"*64, requestedScopes=[], grantedScopes=[], lastHealthAt=None)
+        pending = {"id": ID, "state": "discovered"}
+        failed = dict(id=ID, state="discovery_failed", reasonToken="FETCH_FAILED", correlationId=ID)
+        self.assertTrue(legacy.is_valid(active))
+        self.assertFalse(legacy.is_valid(pending))
+        self.assertFalse(legacy.is_valid(failed))
+        self.assertFalse(all(legacy.is_valid(row) for row in [active, pending]))
+
+    def test_conditional_mutation_surface(self):
+        detail = self.api["paths"][PATH + "/{id}"]
+        approve = self.api["paths"][PATH + "/{id}/approvals"]["post"]
+        for operation in (detail["patch"], detail["delete"], approve):
+            self.assertIn({"$ref": "#/components/parameters/IfMatch"}, operation["parameters"])
+            for status in ("400", "412", "428"):
+                self.assertIn(status, operation["responses"])
+        self.assertNotIn("content", detail["delete"]["responses"]["204"])
+        for operation in (detail["get"], detail["patch"], approve):
+            etag = operation["responses"]["200"]["headers"]["ETag"]
+            self.assertTrue(etag["required"])
+            self.assertRegex('"v1"', etag["schema"]["pattern"])
+            self.assertNotRegex('W/"v1"', etag["schema"]["pattern"])

@@ -390,7 +390,7 @@ export interface paths {
         put?: never;
         /**
          * installModule
-         * @description Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No credentials active until approval and signed challenge.
+         * @description Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No credentials active until approval and signed challenge. Invalid or missing key returns 400 INSTALL_REQUEST_KEY_INVALID. Reusing the key with a different exact URL returns 409 INSTALL_REQUEST_CONFLICT. On unknown commit return 503 INSTALL_REQUEST_UNAVAILABLE and retry with the same key and URL.
          */
         post: operations["installModule"];
         delete?: never;
@@ -883,6 +883,27 @@ export interface components {
             /** Format: uri */
             manifestUrl: string;
         };
+        InstallationReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "discovered";
+        };
+        InstallationDiscoveryFailure: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "discovery_failed";
+            reasonToken: string;
+            correlationId: string;
+        };
+        InstallationTombstone: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "uninstalled";
+        };
+        InstallationDetail: components["schemas"]["InstallationReceipt"] | components["schemas"]["InstallationDiscoveryFailure"] | components["schemas"]["InstallationTombstone"] | components["schemas"]["Installation"];
         Installation: {
             /** Format: uuid */
             id: string;
@@ -890,7 +911,7 @@ export interface components {
             version: string;
             manifestHash: string;
             /** @enum {string} */
-            state: "discovered" | "validated" | "pending_approval" | "active" | "degraded" | "disabled" | "uninstalled";
+            state: "validated" | "pending_approval" | "active" | "degraded" | "disabled" | "uninstalled";
             requestedScopes: string[];
             grantedScopes: string[];
             /** Format: date-time */
@@ -1123,7 +1144,7 @@ export interface components {
             nextCursor: string | null;
         };
         InstallationPage: {
-            items: components["schemas"]["Installation"][];
+            items: components["schemas"]["InstallationDetail"][];
             nextCursor: string | null;
         };
         ExternalLinkPage: {
@@ -2374,6 +2395,8 @@ export interface operations {
             header: {
                 /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
                 "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description One canonical lowercase UUID scoped to the authenticated tenant. */
+                "Idempotency-Key": string;
             };
             path?: never;
             cookie?: never;
@@ -2384,13 +2407,15 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Durably accepted or idempotently scheduled */
+            /** @description Immutable receipt returned after confirmed commit, including exact-key/URL replay. */
             202: {
                 headers: {
+                    /** @description Relative tenant-scoped detail path for the receipt ID. */
+                    Location: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Installation"];
+                    "application/json": components["schemas"]["InstallationReceipt"];
                 };
             };
             400: components["responses"]["Problem"];
@@ -2423,11 +2448,11 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Installation"];
+                    "application/json": components["schemas"]["InstallationDetail"];
                 };
             };
             400: components["responses"]["Problem"];
@@ -2503,7 +2528,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2548,7 +2573,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {

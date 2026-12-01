@@ -33,7 +33,7 @@ public struct GetInstallationResponse : IApiResponse<GetInstallationResponse>
     /// <summary>
     /// Gets the 200 response body.
     /// </summary>
-    public Crm.Client.Models.Installation OkBody { get; private set; }
+    public Crm.Client.Models.InstallationDetail OkBody { get; private set; }
 
     /// <summary>
     /// Gets the 400 response body.
@@ -138,7 +138,7 @@ public struct GetInstallationResponse : IApiResponse<GetInstallationResponse>
 
         if (statusCode == 200)
         {
-            var okDoc = await ParsedJsonDocument<Crm.Client.Models.Installation>.ParseAsync(contentStream, default, cancellationToken).ConfigureAwait(false);
+            var okDoc = await ParsedJsonDocument<Crm.Client.Models.InstallationDetail>.ParseAsync(contentStream, default, cancellationToken).ConfigureAwait(false);
             response.parsedDocument = okDoc;
             response.OkBody = okDoc.RootElement;
             return response;
@@ -227,7 +227,7 @@ public struct GetInstallationResponse : IApiResponse<GetInstallationResponse>
     /// </summary>
     /// <param name="result">The typed response body if the status matches.</param>
     /// <returns><see langword="true"/> if the status code is 200.</returns>
-    public bool TryGetOk(out Crm.Client.Models.Installation result)
+    public bool TryGetOk(out Crm.Client.Models.InstallationDetail result)
     {
         if (this.StatusCode == 200)
         {
@@ -427,7 +427,7 @@ public struct GetInstallationResponse : IApiResponse<GetInstallationResponse>
     /// <param name="matchDefault">Handler for a default response.</param>
     /// <returns>The result of calling the matched handler.</returns>
     public TResult MatchResult<TResult>(
-        ResponseMatcher<Crm.Client.Models.Installation, TResult> matchOk,
+        ResponseMatcher<Crm.Client.Models.InstallationDetail, TResult> matchOk,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchBadRequest,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchUnauthorized,
         ResponseMatcher<Crm.Client.Models.Problem, TResult> matchForbidden,
@@ -513,7 +513,7 @@ public struct GetInstallationResponse : IApiResponse<GetInstallationResponse>
     /// <returns>The result of calling the matched handler.</returns>
     public TResult MatchResult<TContext, TResult>(
         in TContext context,
-        ResponseMatcher<Crm.Client.Models.Installation, TContext, TResult> matchOk,
+        ResponseMatcher<Crm.Client.Models.InstallationDetail, TContext, TResult> matchOk,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchBadRequest,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchUnauthorized,
         ResponseMatcher<Crm.Client.Models.Problem, TContext, TResult> matchForbidden,

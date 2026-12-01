@@ -515,21 +515,23 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// installModule
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
     /// <param name="body">The request body..</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+    ValueTask<InstallModuleResponse> InstallModuleAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.PostApiV1IntegrationsInstallationsIdempotencyKey.Source idempotencyKey, Crm.Client.Models.InstallModule.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
 
     /// <summary>
     /// installModule
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
     /// <param name="body">The request body..</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    ValueTask<InstallModuleResponse> InstallModuleAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.PostApiV1IntegrationsInstallationsIdempotencyKey.Source idempotencyKey, Crm.Client.Models.InstallModule.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
     #if NET9_0_OR_GREATER
         where TContext : allows ref struct
     #endif
