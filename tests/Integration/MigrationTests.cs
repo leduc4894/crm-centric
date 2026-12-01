@@ -100,7 +100,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 30);
+        await AssertHistoryCountAsync(connection, 31);
         await AssertSentinelAsync(connection);
     }
 
@@ -217,7 +217,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201011000_SecretOperations", "20261201012000_CredentialLifecycle",
             "20261201013000_CredentialEligibility", "20261201014000_ManifestSnapshots",
             "20261201015000_StageManifestRelease", "20261201016000_ManifestProvenance", "20261201017000_ReviewGuards",
-            "20261201018000_PublisherAnchors", "20261201019000_PublisherLiteralOrigin", "20261201020000_InstallationRequests", "20261201021000_InstallationReceiptLifecycle", "20261201022000_DiscoveryCompletion"
+            "20261201018000_PublisherAnchors", "20261201019000_PublisherLiteralOrigin", "20261201020000_InstallationRequests", "20261201021000_InstallationReceiptLifecycle", "20261201022000_DiscoveryCompletion", "20261201023000_InstallationProofFence"
         }, migrations);
     }
 }
