@@ -27,6 +27,7 @@ export function ConnectionEditor(scope: Scope) {
   const inputs = useRef<Record<Slot, HTMLInputElement | null>>({ 'outbound-api-key': null, 'inbound-hmac': null });
   const lock = useRef(false);
   async function request(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}) {
+    if (!scope.secure) throw new Failure('WEB_CONNECTION_HTTPS_REQUIRED', crypto.randomUUID(), 0);
     if (!scope.current() || scope.signal.aborted) throw new DOMException('Aborted', 'AbortError');
     const timeout = AbortSignal.timeout(10000);
     const response = await fetch('/api/v1/integrations/connections' + path, { method, signal: AbortSignal.any([scope.signal, timeout]), credentials: 'omit', redirect: 'error', cache: 'no-store', headers: { Authorization: 'Bearer ' + scope.token, 'X-Tenant-Id': scope.tenantId, Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -40,12 +41,19 @@ export function ConnectionEditor(scope: Scope) {
       if (response.status === 403 && error.reason === 'TENANT_ACCESS_DENIED') scope.denyMembership(error.correlation);
       throw error;
     }
+    const expected = method === 'PUT' || method === 'DELETE' ? 202 : method === 'POST' && path === '' ? 201 : 200;
+    if (response.status !== expected) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return { data, etag: response.headers.get('etag') };
   }
   function parseConnection(data: unknown): Connection {
     if (!object(data) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || data.state !== 'draft' || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return data as Connection;
   }
+  function parseOperation(data: unknown): Operation {
+    if (!object(data) || Object.keys(data).some(key => !['id', 'status', 'reasonToken', 'correlationId'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(String(data.status)) || (data.reasonToken !== undefined && (typeof data.reasonToken !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(data.reasonToken))) || (data.correlationId !== undefined && (typeof data.correlationId !== 'string' || !uuid.test(data.correlationId))) || (['retry_required', 'failed'].includes(String(data.status)) && (data.reasonToken === undefined || data.correlationId === undefined))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    return data as Operation;
+  }
+  function clearSelection() { setItems([]); setEtag(null); setOperation(null); for (const input of Object.values(inputs.current)) if (input) input.value = ''; }
   async function refresh(id: string) {
     const result = await request('/' + id + '/credentials');
     if (!object(result.data) || !Array.isArray(result.data.items) || result.data.items.length > 2 || !result.data.items.every((v: unknown) => object(v) && slots.some(s => s.id === v.slot) && ['pending', 'active', 'revoked', 'retry_required'].includes(String(v.status)) && Number.isSafeInteger(v.version) && (v.version as number) > 0 && (v.keyId === null || (typeof v.keyId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.keyId)))) || !result.etag || !tag.test(result.etag)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
@@ -63,10 +71,10 @@ export function ConnectionEditor(scope: Scope) {
   }
   function create(e: FormEvent) { e.preventDefault(); void run(async () => {
     const result = await request('', 'POST', { name, baseUrl: url });
-    const value = parseConnection(result.data); setConnection(value); setOpenId(value.id); setName(''); setUrl(''); await refresh(value.id);
+    const value = parseConnection(result.data); clearSelection(); setConnection(value); setOpenId(value.id); setName(''); setUrl(''); await refresh(value.id);
   }, true); }
   function open(e: FormEvent) { e.preventDefault(); if (!uuid.test(openId)) return; void run(async () => {
-    const result = await request('/' + openId); const value = parseConnection(result.data); setConnection(value); setItems([]); setEtag(null); setOperation(null); await refresh(value.id);
+    const result = await request('/' + openId); const value = parseConnection(result.data); clearSelection(); setConnection(value); await refresh(value.id);
   }); }
   function mutate(slot: Slot, remove: boolean) {
     if (!connection || !etag || !scope.secure || uncertain) return;
@@ -74,20 +82,20 @@ export function ConnectionEditor(scope: Scope) {
     if (!remove && !value) return;
     void run(async () => {
       const result = await request('/' + connection.id + '/credentials/' + slot, remove ? 'DELETE' : 'PUT', remove ? undefined : { slot, value }, { 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() });
-      if (!object(result.data) || typeof result.data.id !== 'string' || !uuid.test(result.data.id) || typeof result.data.status !== 'string') throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
-      setOperation(result.data as Operation); await refresh(connection.id);
+      setOperation(parseOperation(result.data)); await refresh(connection.id);
     }, true);
   }
   function poll() { if (!connection || !operation) return; void run(async () => {
     const result = await request('/' + connection.id + '/credential-operations/' + operation.id);
-    if (!object(result.data) || result.data.id !== operation.id || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(String(result.data.status))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
-    setOperation(result.data as Operation); await refresh(connection.id);
+    const value = parseOperation(result.data); if (value.id !== operation.id) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    setOperation(value); await refresh(connection.id);
   }); }
   function test(slot: Slot) { if (!connection || !etag || uncertain) return; void run(async () => {
     const result = await request('/' + connection.id + '/credentials/' + slot + '/test', 'POST', undefined, { 'If-Match': etag });
     if (!object(result.data) || !['ready', 'unavailable', 'failed'].includes(String(result.data.status))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     setNotice('Kiểm tra: ' + result.data.status + ' · ' + reason(result.data.reasonToken) + ' · ' + correlation(result.data.correlationId));
   }); }
+  if (!scope.secure) return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p role="alert">Cần truy cập CRM qua HTTPS để quản lý kết nối.</p></section>;
   return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p>Tạo kết nối trực tiếp tới API của ứng dụng. Kết nối mới luôn là bản nháp; lưu credential không kích hoạt luồng dữ liệu.</p>
     <div className="contact-card"><form className="contact-form" onSubmit={create}><h3>Tạo kết nối</h3><label>Tên kết nối<input required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label><label>Base URL HTTPS<input required type="url" pattern="https://.*" maxLength={2048} value={url} onChange={e => setUrl(e.target.value)} /></label><button type="submit" disabled={busy || uncertain}>Tạo bản nháp</button></form></div>
     <div className="contact-card"><form className="contact-form" onSubmit={open}><h3>Mở kết nối đã tạo</h3><p>Hiện chưa có danh sách kết nối. Dùng ID đã lưu để mở lại.</p><label>ID kết nối<input value={openId} onChange={e => setOpenId(e.target.value)} /></label><button disabled={busy || !uuid.test(openId)}>Mở kết nối</button></form></div>
