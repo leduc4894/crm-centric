@@ -720,6 +720,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a draft direct connection */
+        post: operations["createDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a draft direct connection */
+        get: operations["getDirectConnection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1188,6 +1222,27 @@ export interface components {
             status: "pending" | "accepted" | "revoked" | "expired";
             /** @description Single-use secret returned once, no logs/list/audit. Persist hash only. */
             token: string;
+        };
+        DirectConnectionCreate: components["schemas"]["direct-connection-create.schema"];
+        DirectConnection: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uri */
+            baseUrl: string;
+            /** @enum {string} */
+            state: "draft";
+            /** Format: int64 */
+            version: number;
+        };
+        /**
+         * Direct connection creation request
+         * @description Configuration metadata only; authorization, tenant context, secret storage and network destination policy are enforced separately.
+         */
+        "direct-connection-create.schema": {
+            name: string;
+            /** Format: uri */
+            baseUrl: string;
         };
     };
     responses: {
@@ -3271,6 +3326,74 @@ export interface operations {
             413: components["responses"]["Problem"];
             415: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["direct-connection-create.schema"];
+            };
+        };
+        responses: {
+            /** @description Draft connection metadata */
+            201: {
+                headers: {
+                    ETag: string;
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            415: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    getDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Draft connection metadata */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };

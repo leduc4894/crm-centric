@@ -919,4 +919,38 @@ public interface IApiDefaultClient : IAsyncDisposable
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
     /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
     ValueTask<ListAuditResponse> ListAuditAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema.Source limit = default, Crm.Client.Models.Schema1.Source cursor = default, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
+    /// <summary>
+    /// Create a draft direct connection
+    /// </summary>
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<CreateDirectConnectionResponse> CreateDirectConnectionAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.DirectConnectionCreateSchema.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
+    /// <summary>
+    /// Create a draft direct connection
+    /// </summary>
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<CreateDirectConnectionResponse> CreateDirectConnectionAsync<TContext>(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.DirectConnectionCreateSchema.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    #if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+    #endif
+    ;
+
+    /// <summary>
+    /// Read a draft direct connection
+    /// </summary>
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="id">The id parameter.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<GetDirectConnectionResponse> GetDirectConnectionAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.JsonUuid.Source id, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
 }

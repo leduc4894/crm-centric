@@ -179,7 +179,7 @@ class ContractTests(unittest.TestCase):
         self.invalid("demo-event.schema.json", event)
 
     def test_openapi_is_valid_and_operation_ids_unique(self):
-        validate(self.api)
+        validate(self.api, base_uri=(CONTRACTS / "crm-api.openapi.yaml").as_uri())
         ids = [op["operationId"] for path in self.api["paths"].values()
                for method, op in path.items() if method in {"get", "post", "put", "patch", "delete"}]
         self.assertEqual(len(ids), len(set(ids)))

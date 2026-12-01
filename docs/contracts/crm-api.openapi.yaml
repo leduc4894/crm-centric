@@ -2520,6 +2520,81 @@ paths:
       - $ref: '#/components/parameters/TenantContext'
       - $ref: '#/components/parameters/Limit'
       - $ref: '#/components/parameters/Cursor'
+  /api/v1/integrations/connections:
+    post:
+      operationId: createDirectConnection
+      summary: Create a draft direct connection
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectConnectionCreate'
+      responses:
+        '201':
+          description: Draft connection metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnection'
+          headers:
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+            Location:
+              required: true
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        'default':
+          $ref: '#/components/responses/Problem'
+  /api/v1/integrations/connections/{id}:
+    get:
+      operationId: getDirectConnection
+      summary: Read a draft direct connection
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Draft connection metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnection'
+          headers:
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        'default':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -4057,3 +4132,15 @@ components:
       - expiresAt
       - status
       - token
+    DirectConnectionCreate:
+      $ref: './direct-connection-create.schema.json'
+    DirectConnection:
+      type: object
+      additionalProperties: false
+      required: [id, name, baseUrl, state, version]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        baseUrl: {type: string, format: uri}
+        state: {type: string, enum: [draft]}
+        version: {type: integer, format: int64, minimum: 1}
