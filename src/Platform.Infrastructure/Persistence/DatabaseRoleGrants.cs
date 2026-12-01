@@ -93,8 +93,13 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('stage_verified_release','can_stage_manifest','stage_manifest_release','catalog_descriptors','approve_snapshot','quarantine_lost_predecessor','rotation_intent','manage_secret','eligible_secret','secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('enroll_publisher','revoke_publisher','stage_verified_release','can_stage_manifest','stage_manifest_release','catalog_descriptors','approve_snapshot','quarantine_lost_predecessor','rotation_intent','manage_secret','eligible_secret','secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
+                  )
+                  AND NOT EXISTS (
+                    SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
+                      AND p.proname IN ('enroll_publisher','revoke_publisher')
+                      AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
@@ -104,7 +109,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE (n.nspname='integration' AND c.relname IN ('installations','credential_bindings','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                    WHERE (n.nspname='integration' AND c.relname IN ('installations','credential_bindings','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
                        OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))

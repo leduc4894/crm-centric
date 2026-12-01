@@ -11,6 +11,47 @@ namespace Integration;
 public class PublisherAnchorTests
 {
     [Fact]
+    public async Task ApplicationBoundaryRejectsGlobalPublisherPrivileges()
+    {
+        var fixture = new PostgresFixture();
+        await fixture.InitializeAsync();
+        try
+        {
+            await using var owner = new NpgsqlConnection(fixture.MigrationConnectionString);
+            await owner.OpenAsync();
+            await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+                .UseNpgsql(owner, options => options.MigrationsHistoryTable(PlatformDbContext.HistoryTable,
+                    PlatformDbContext.HistorySchema)).Options);
+            await context.Database.MigrateAsync();
+            await DatabaseRoleGrants.ApplyAsync(owner, fixture.ApplicationRole, default);
+            var appRole = PostgresFixture.Quote(fixture.ApplicationRole);
+            await using var admin = new NpgsqlConnection(fixture.AdminConnectionString);
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE test_trust_admin NOLOGIN; GRANT test_trust_admin TO {appRole} WITH INHERIT FALSE, SET TRUE");
+            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE test_inherited NOLOGIN; GRANT test_inherited TO {appRole} WITH INHERIT TRUE, SET FALSE");
+            foreach (var (privilege, recipient) in new[]
+            {
+                ("EXECUTE ON FUNCTION platform.enroll_publisher(text,text,bytea,text[],uuid)", appRole),
+                ("EXECUTE ON FUNCTION platform.revoke_publisher(text,text,uuid)", "PUBLIC"),
+                ("EXECUTE ON FUNCTION platform.revoke_publisher(text,text,uuid)", "test_trust_admin"),
+                ("SELECT (revision) ON integration.publisher_anchors", "test_inherited"),
+                ("UPDATE (revoked) ON integration.publisher_anchors", appRole),
+                ("MAINTAIN ON integration.publisher_anchors", appRole),
+                ("INSERT ON integration.publisher_anchor_audit", "PUBLIC"),
+                ("DELETE ON integration.publisher_revocation_work", "test_trust_admin")
+            })
+            {
+                await PostgresFixture.ExecuteAsync(admin, $"GRANT {privilege} TO {recipient}");
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default));
+                await PostgresFixture.ExecuteAsync(admin, $"REVOKE {privilege} FROM {recipient}");
+                await DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default);
+            }
+        }
+        finally { await fixture.DisposeAsync(); }
+    }
+
+    [Fact]
     public async Task RevocationIsAuditedAndApplicationCannotManageTrust()
     {
         var fixture = new PostgresFixture(durableCommits: true);
@@ -60,6 +101,14 @@ public class PublisherAnchorTests
             Assert.Equal("PUBLISHER_KEY_ID_RESERVED", await changeKey.ExecuteScalarAsync());
             await using var noncanonical = new NpgsqlCommand(enroll.Replace("demo.example.net", "0x7f000001"), admin);
             Assert.Equal("PUBLISHER_ANCHOR_INVALID", await noncanonical.ExecuteScalarAsync());
+            await using var invalidLiteral = new NpgsqlCommand(enroll.Replace("demo.example.net", "[192.0.2.1]").Replace("key1", "unused"), admin);
+            Assert.Equal("PUBLISHER_ANCHOR_INVALID", await invalidLiteral.ExecuteScalarAsync());
+            await using (var probe = await admin.BeginTransactionAsync())
+            {
+                await using var validLiteral = new NpgsqlCommand(enroll.Replace("demo.example.net", "[2001:db8::1]").Replace("key1", "unused"), admin, probe);
+                Assert.Equal("PUBLISHER_ENROLLED", await validLiteral.ExecuteScalarAsync());
+                await probe.RollbackAsync();
+            }
             await using var history = new NpgsqlCommand("SELECT count(*) FROM integration.publisher_anchor_audit WHERE revision IN (1,2) AND actor='anchor_operator'", owner);
             Assert.Equal(2L, await history.ExecuteScalarAsync());
             var rollback = await Assert.ThrowsAsync<PostgresException>(() =>
