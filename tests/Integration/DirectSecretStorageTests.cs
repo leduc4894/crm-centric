@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Platform.Infrastructure.Secrets;
 using Xunit;
@@ -27,7 +28,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         return (connection,new OpenBaoIdentity(bao.Address,bao.Authority,"direct-writer",roleId.GetProperty("data").GetProperty("role_id").GetString()!,wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!));
     }
 
-    private async Task<NpgsqlDataSource> CreateWorkerAsync(int maxPoolSize=100, int timeout=15)
+    private async Task<NpgsqlDataSource> CreateWorkerAsync(int maxPoolSize=100, int timeout=15, Action<string>? capture=null)
     {
         var login = "direct_worker_"+Guid.NewGuid().ToString("N");
         var password = Guid.NewGuid().ToString("N");
@@ -35,7 +36,9 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         await using (var cmd=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}", adminDb)) await cmd.ExecuteNonQueryAsync();
         await using (var owner=new NpgsqlConnection(postgres.MigrationConnectionString))
         { await owner.OpenAsync(); await Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,login,postgres.ApplicationRole,default); }
-        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password,MaxPoolSize=maxPoolSize,Timeout=timeout}.ConnectionString);
+        var connectionString=new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password,MaxPoolSize=maxPoolSize,Timeout=timeout}.ConnectionString;
+        capture?.Invoke(connectionString);
+        return NpgsqlDataSource.Create(connectionString);
     }
 
     [Fact]
@@ -790,6 +793,172 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             }
             finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(snapshot); }
         }
+    }
+
+    private static void WritePrivateFile(string path, byte[] bytes)
+    {
+        using var stream=new FileStream(path,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite });
+        stream.Write(bytes);
+    }
+
+    [Fact]
+    public async Task WorkerIdentityReloadsOnlyWhenOperatorReplacesProtectedWrapper()
+    {
+        var (connection,setupIdentity)=await DirectSetupAsync(); using(setupIdentity)
+        {
+            using var admin=bao.CreateOperatorClient();
+            var role=await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/direct-writer/role-id");
+            var roleId=role.GetProperty("data").GetProperty("role_id").GetString()!;
+            async Task<string> Wrap()
+            {
+                using var request=new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/direct-writer/secret-id");
+                request.Headers.Add("X-Vault-Wrap-TTL","5m"); using var response=await admin.SendAsync(request);response.EnsureSuccessStatusCode();
+                return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("wrap_info").GetProperty("token").GetString()!;
+            }
+            var directory=Directory.CreateTempSubdirectory("direct-worker-identity-");
+            try
+            {
+                var path=Path.Combine(directory.FullName,"wrapped");
+                WritePrivateFile(path,System.Text.Encoding.UTF8.GetBytes(await Wrap()));
+                using var provider=new ProtectedBaoIdentityProvider(bao.Address,bao.Authority,"direct-writer",roleId,path);
+                var first=provider.Get(); Assert.Same(first,provider.Get());
+                File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.GroupRead);
+                Assert.Throws<UnauthorizedAccessException>(()=>provider.Get());
+                File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+                var firstStore=new OpenBaoDirectSecretStore(first,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+                Assert.Equal(SecretStatus.NotFound,(await firstStore.ReadAsync(Guid.NewGuid(),default)).Status);
+                File.Delete(path); Assert.Same(first,provider.Get());
+                var replacement=Path.Combine(directory.FullName,"replacement");
+                WritePrivateFile(replacement,System.Text.Encoding.UTF8.GetBytes(await Wrap())); File.Move(replacement,path,true);
+                var second=provider.Get(); Assert.NotSame(first,second);
+                Assert.Equal(SecretStatus.OperatorRequired,(await firstStore.ReadAsync(Guid.NewGuid(),default)).Status);
+                var secondStore=new OpenBaoDirectSecretStore(second,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+                Assert.Equal(SecretStatus.NotFound,(await secondStore.ReadAsync(Guid.NewGuid(),default)).Status);
+            }
+            finally { directory.Delete(true); }
+        }
+    }
+
+    private sealed class CaptureCleanupLog : Microsoft.Extensions.Logging.ILogger<OpenBaoDirectSecretCleanup>
+    {
+        public readonly List<string> Messages=new();
+        public IDisposable? BeginScope<TState>(TState state) where TState:notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level)=>true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level,Microsoft.Extensions.Logging.EventId eventId,TState state,Exception? exception,Func<TState,Exception?,string> formatter)
+        { Messages.Add(formatter(state,exception)); if (exception is not null) Messages.Add(exception.ToString()); }
+    }
+
+    [Fact]
+    public async Task CleanupReportsOperatorReissueWhenWrappedIdentityIsUnavailable()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        using(var missing=new OpenBaoIdentity(bao.Address,bao.Authority,"direct-writer","unused",null))
+        {
+            var log=new CaptureCleanupLog();
+            var cleanup=new OpenBaoDirectSecretCleanup(missing,tenant,connection,"inbound-hmac",log);
+            Assert.False(await cleanup.DeleteAsync(Guid.NewGuid(),default));
+            var message=Assert.Single(log.Messages);
+            Assert.Contains("OPENBAO_REISSUE_REQUIRED",message); Assert.True(Guid.TryParse(message.Split(' ')[^1],out _));
+        }
+    }
+
+    [Fact]
+    public async Task ConfiguredInProcessWorkerRecoversUsingSeparateProtectedIdentities()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            string? workerConnection=null;
+            await using var worker=await CreateWorkerAsync(capture: value=>workerConnection=value);
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            var initial=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending=await initial.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            using var admin=bao.CreateOperatorClient();
+            async Task<(string Id,string Wrap)> Role(string name,string policy)
+            {
+                using (var p=await admin.PostAsJsonAsync("v1/sys/policies/acl/"+name,new { policy })) p.EnsureSuccessStatusCode();
+                using (var r=await admin.PostAsJsonAsync("v1/auth/approle/role/"+name,new {token_policies=name,token_ttl=900,token_max_ttl=3600,secret_id_num_uses=1,secret_id_ttl=300})) r.EnsureSuccessStatusCode();
+                var id=await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/"+name+"/role-id");
+                using var request=new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/"+name+"/secret-id"); request.Headers.Add("X-Vault-Wrap-TTL","5m");
+                using var response=await admin.SendAsync(request);response.EnsureSuccessStatusCode();
+                var wrapped=await response.Content.ReadFromJsonAsync<JsonElement>();
+                return (id.GetProperty("data").GetProperty("role_id").GetString()!,wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!);
+            }
+            var read=await Role("direct-host-reader",$"path \"secret/data/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"read\"] }}");
+            var clean=await Role("direct-host-cleaner",$"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"update\"] }}");
+            var directory=Directory.CreateTempSubdirectory("direct-worker-host-");
+            try
+            {
+                string Text(string name,string text) { var path=Path.Combine(directory.FullName,name);WritePrivateFile(path,System.Text.Encoding.UTF8.GetBytes(text));return path; }
+                var macPath=Path.Combine(directory.FullName,"mac");WritePrivateFile(macPath,key);
+                var entries=new Dictionary<string,string?>
+                {
+                    ["DirectCredentials:Worker:DatabaseFile"]=Text("database",workerConnection!),
+                    ["DirectCredentials:Worker:FingerprintFile"]=macPath,
+                    ["DirectCredentials:Worker:BaoOrigin"]=bao.Address.ToString(),
+                    ["DirectCredentials:Worker:AuthorityFile"]=Text("ca",bao.Authority.ExportCertificatePem()),
+                    ["DirectCredentials:Worker:ReaderRole"]="direct-host-reader",
+                    ["DirectCredentials:Worker:ReaderRoleIdFile"]=Text("reader-id",read.Id),
+                    ["DirectCredentials:Worker:ReaderWrapperFile"]=Text("reader-wrap",read.Wrap),
+                    ["DirectCredentials:Worker:CleanupRole"]="direct-host-cleaner",
+                    ["DirectCredentials:Worker:CleanupRoleIdFile"]=Text("cleaner-id",clean.Id),
+                    ["DirectCredentials:Worker:CleanupWrapperFile"]=Text("cleaner-wrap",clean.Wrap),
+                    ["DirectCredentials:Worker:IntervalSeconds"]="30"
+                };
+                entries["DirectCredentials:Worker:CleanupRole"]="direct-host-reader";
+                var rejectedConfig=new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(entries).Build();
+                await using (var rejected=new Platform.Api.Operations.DirectCredentialWorkerHost(rejectedConfig,NullLoggerFactory.Instance))
+                    await Assert.ThrowsAsync<InvalidOperationException>(()=>rejected.StartAsync(default));
+                entries["DirectCredentials:Worker:CleanupRole"]="direct-host-cleaner";
+                var config=new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(entries).Build();
+                await using var host=new Platform.Api.Operations.DirectCredentialWorkerHost(config,NullLoggerFactory.Instance);
+                await host.StartAsync(default);
+                try
+                {
+                    var until=DateTime.UtcNow.AddSeconds(15); object? state=null;
+                    while (DateTime.UtcNow<until)
+                    {
+                        state=await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value);
+                        if ((string?)state=="published") break;
+                        await Task.Delay(100);
+                    }
+                    Assert.Equal("published",state);
+                }
+                finally { await host.StopAsync(default); }
+            }
+            finally { directory.Delete(true); }
+        }
+    }
+
+    [Fact]
+    public void DirectWorkerHostRegistrationIsExplicitAndRejectsInvalidSwitch()
+    {
+        var services=new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        var disabled=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>()).Build();
+        Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,disabled);
+        Assert.DoesNotContain(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
+        var enabled=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="true" }).Build();
+        Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,enabled);
+        Assert.Contains(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
+        var invalid=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="unexpected" }).Build();
+        Assert.Throws<InvalidOperationException>(()=>Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(new Microsoft.Extensions.DependencyInjection.ServiceCollection(),invalid));
+    }
+
+    [Fact]
+    public async Task MigratorGrantsOnlyValidatedSeparateWorkerRoleWhenConfigured()
+    {
+        var login="direct_host_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(postgres.AdminConnectionString);await admin.OpenAsync();
+        await using(var command=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}",admin)) await command.ExecuteNonQueryAsync();
+        var result=await MigratorProcess.RunAsync(postgres.MigrationConnectionString,postgres.ApplicationRole,environment:new Dictionary<string,string?> { ["Database__DirectWorkerRole"]=login });
+        Assert.Equal(0,result.ExitCode);
+        await using var query=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.list_direct_worker_tenants(uuid,integer)','EXECUTE'),has_table_privilege($1,'platform.tenants','SELECT')",admin);
+        query.Parameters.AddWithValue(login);
+        await using (var row=await query.ExecuteReaderAsync()) { Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.False(row.GetBoolean(1)); }
+        var rejected=await MigratorProcess.RunAsync(postgres.MigrationConnectionString,postgres.ApplicationRole,environment:new Dictionary<string,string?> { ["Database__DirectWorkerRole"]=postgres.ApplicationRole });
+        Assert.NotEqual(0,rejected.ExitCode);
+        await using var denied=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.list_direct_worker_tenants(uuid,integer)','EXECUTE')",admin);
+        denied.Parameters.AddWithValue(postgres.ApplicationRole); Assert.Equal(false,await denied.ExecuteScalarAsync());
     }
 
 }

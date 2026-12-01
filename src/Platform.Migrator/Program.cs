@@ -32,10 +32,11 @@ if (args.Length > 0)
 }
 DatabaseOptions configuration;
 var applicationRole = Environment.GetEnvironmentVariable("Database__ApplicationRole");
+var directWorkerRole = Environment.GetEnvironmentVariable("Database__DirectWorkerRole");
 try
 {
     configuration = DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
-    if (string.IsNullOrWhiteSpace(applicationRole)) throw new ArgumentException();
+    if (string.IsNullOrWhiteSpace(applicationRole) || directWorkerRole is not null && string.IsNullOrWhiteSpace(directWorkerRole)) throw new ArgumentException();
 }
 catch
 {
@@ -55,6 +56,11 @@ try
     await using var context = new PlatformDbContext(options);
     await context.Database.MigrateAsync();
     await DatabaseRoleGrants.ApplyAsync(connection, applicationRole, CancellationToken.None);
+    if (directWorkerRole is not null)
+    {
+        await DirectWorkerRoleGrants.ApplyAsync(connection,directWorkerRole,applicationRole,CancellationToken.None);
+        await DatabaseRoleGrants.ValidateAsync(connection,applicationRole,CancellationToken.None,requireContactSchema:true);
+    }
     ProcessDiagnostic.Write(Console.Out, "crm-migrate", "migration_completed", correlationId, status: "migrated");
     return 0;
 }

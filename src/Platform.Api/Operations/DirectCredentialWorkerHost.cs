@@ -1,0 +1,119 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Npgsql;
+using Platform.Infrastructure.Configuration;
+using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Secrets;
+
+namespace Platform.Api.Operations;
+
+// Opt-in in-process worker. Workload identities remain separate and cannot issue SecretIDs.
+public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILoggerFactory logs, IHostApplicationLifetime? lifetime = null) : IHostedService, IAsyncDisposable
+{
+    private readonly ILogger<DirectCredentialWorkerHost> logger=logs.CreateLogger<DirectCredentialWorkerHost>();
+    private NpgsqlDataSource? database;
+    private ProtectedBaoIdentityProvider? reader, cleaner;
+    private X509Certificate2? authority;
+    private CancellationTokenSource? stop;
+    private Task? running;
+
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (running is not null) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+        byte[]? mac=null;
+        try
+        {
+            string Setting(string name) => configuration["DirectCredentials:Worker:"+name] is { Length: > 0 } text
+                ? text : throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+            string ReadText(string name)
+            {
+                var bytes=DirectWorkerSecretFile.Read(Setting(name));
+                try { return new UTF8Encoding(false,true).GetString(bytes).TrimEnd('\r','\n'); }
+                finally { CryptographicOperations.ZeroMemory(bytes); }
+            }
+            var databaseOptions=DatabaseOptions.Parse(ReadText("DatabaseFile"));
+            mac=DirectWorkerSecretFile.Read(Setting("FingerprintFile"));
+            if (mac.Length<32) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+            var address=new Uri(Setting("BaoOrigin"),UriKind.Absolute);
+            var readerRole=Setting("ReaderRole"); var cleanerRole=Setting("CleanupRole");
+            var readerId=ReadText("ReaderRoleIdFile"); var cleanerId=ReadText("CleanupRoleIdFile");
+            var readerFile=Setting("ReaderWrapperFile"); var cleanerFile=Setting("CleanupWrapperFile");
+            if (string.IsNullOrWhiteSpace(readerId) || string.IsNullOrWhiteSpace(cleanerId) || readerRole==cleanerRole || readerId==cleanerId || Path.GetFullPath(readerFile)==Path.GetFullPath(cleanerFile))
+                throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+            if (!int.TryParse(Setting("IntervalSeconds"),out var seconds) || seconds is <30 or >3600)
+                throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+            if (configuration["DirectCredentials:Worker:AuthorityFile"] is { Length: > 0 } authorityFile)
+            {
+                var pem=DirectWorkerSecretFile.Read(authorityFile);
+                try { authority=X509Certificate2.CreateFromPem(new UTF8Encoding(false,true).GetString(pem)); }
+                finally { CryptographicOperations.ZeroMemory(pem); }
+            }
+            database=NpgsqlDataSource.Create(databaseOptions.ConnectionString);
+            await using (var db=await database.OpenConnectionAsync(cancellationToken))
+                await DirectWorkerRoleGrants.ValidateSelfAsync(db,cancellationToken);
+            reader=new(address,authority,readerRole,readerId,readerFile);
+            cleaner=new(address,authority,cleanerRole,cleanerId,cleanerFile);
+            _=reader.Get(); _=cleaner.Get(); // Validate protected files before starting the loop.
+            var provisioner=new DirectCredentialProvisioner(database,database,(t,c,s)=>
+                new OpenBaoDirectSecretStore(GetIdentity(reader),t,c,s,logs.CreateLogger<OpenBaoDirectSecretStore>()),mac);
+            var cleanup=new DirectCredentialCleanup(database,(t,c,s)=>
+                new OpenBaoDirectSecretCleanup(GetIdentity(cleaner),t,c,s,logs.CreateLogger<OpenBaoDirectSecretCleanup>()));
+            var source=new DirectCredentialTenantSource(database);
+            var worker=new DirectCredentialRecoveryWorker(provisioner,cleanup,logs.CreateLogger<DirectCredentialRecoveryWorker>());
+            stop=new CancellationTokenSource();
+            running=ObserveAsync(worker.RunStreamAsync(source.EnumerateAsync,TimeSpan.FromSeconds(seconds),stop.Token),stop.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        { await DisposeAsync(); throw; }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        { await DisposeAsync(); throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID"); }
+        finally { if (mac is not null) CryptographicOperations.ZeroMemory(mac); }
+    }
+
+    private OpenBaoIdentity GetIdentity(ProtectedBaoIdentityProvider provider)
+    {
+        try { return provider.Get(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            logger.LogWarning("Direct worker needs identity reissue {Reason} {CorrelationId}","OPENBAO_REISSUE_REQUIRED",Guid.NewGuid());
+            throw;
+        }
+    }
+
+    private async Task ObserveAsync(Task operation,CancellationToken ct)
+    {
+        try { await operation; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        { logger.LogError("Direct worker stopped {Reason} {CorrelationId}","DIRECT_WORKER_STOPPED",Guid.NewGuid()); lifetime?.StopApplication(); }
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        stop?.Cancel();
+        if (running is not null) await running.WaitAsync(cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        stop?.Cancel();
+        if (running is not null) { await running; running=null; }
+        reader?.Dispose(); reader=null;
+        cleaner?.Dispose(); cleaner=null;
+        if (database is not null) { await database.DisposeAsync(); database=null; }
+        authority?.Dispose(); authority=null;
+        stop?.Dispose(); stop=null;
+    }
+}
+
+public static class DirectCredentialWorkerRegistration
+{
+    public static void Add(IServiceCollection services, IConfiguration configuration)
+    {
+        var setting=configuration["DirectCredentials:Worker:Enabled"];
+        if (setting is null) return;
+        if (!bool.TryParse(setting,out var enabled)) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+        if (enabled) services.AddHostedService<DirectCredentialWorkerHost>();
+    }
+}

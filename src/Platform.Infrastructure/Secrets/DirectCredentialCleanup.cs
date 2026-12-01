@@ -21,7 +21,13 @@ public sealed class OpenBaoDirectSecretCleanup(OpenBaoIdentity identity, Guid te
             using var response = await identity.SendAsync(request, ct);
             return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
         }
-        catch (Exception ex) when (ex is HttpRequestException or BaoFailure || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        catch (BaoFailure ex)
+        {
+            var reason=ex.Status==SecretStatus.OperatorRequired ? "OPENBAO_REISSUE_REQUIRED" : "DIRECT_CREDENTIAL_CLEANUP_UNAVAILABLE";
+            logger.LogWarning("Direct credential cleanup failed {Reason} {CorrelationId}", reason, Guid.NewGuid());
+            return false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested)
         {
             logger.LogWarning("Direct credential cleanup failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_CLEANUP_UNAVAILABLE", Guid.NewGuid());
             return false;

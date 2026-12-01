@@ -12,6 +12,12 @@ using System.Diagnostics;
 
 var builder = WebApplication.CreateBuilder(args);
 PlatformLogging.Configure(builder.Logging, "crm-api");
+try { DirectCredentialWorkerRegistration.Add(builder.Services,builder.Configuration); }
+catch (InvalidOperationException)
+{
+    ProcessDiagnostic.Write(Console.Error,"crm-api","configuration_failed",Guid.NewGuid().ToString("N"),reasonToken:"DIRECT_WORKER_CONFIGURATION_INVALID");
+    return 1;
+}
 builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
 {
     var configuration = services.GetRequiredService<IConfiguration>();
