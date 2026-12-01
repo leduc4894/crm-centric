@@ -169,7 +169,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             CREATE ROLE approval_verifier LOGIN PASSWORD '{password}';
             GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO approval_verifier;
             GRANT USAGE ON SCHEMA platform TO approval_verifier;
-            GRANT EXECUTE ON FUNCTION {read}, {finish} TO approval_verifier;
+            GRANT EXECUTE ON FUNCTION {read}, {finish}, platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text),
+                platform.reapproval_result(uuid,uuid,text,text) TO approval_verifier;
             """);
         await using var access = new NpgsqlCommand("SELECT has_function_privilege($1,$2,'EXECUTE')", admin);
         access.Parameters.AddWithValue(db.ApplicationRole);
@@ -193,7 +194,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         using (var fenced = await Approve(body)) await Problem(fenced, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
         var login = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = "approval_verifier", Password = password };
         await RestartApiAsync("enabled", login.ConnectionString);
-        using (var unrelated = await Send(HttpMethod.Get, path)) Assert.Equal(HttpStatusCode.NotFound, unrelated.StatusCode);
+        using (var unrelated = await Send(HttpMethod.Get, path)) Assert.Equal(HttpStatusCode.MethodNotAllowed, unrelated.StatusCode);
         using (var anonymous = await Send(HttpMethod.Post, target, body, anonymous: true)) Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         using (var agent = await Send(HttpMethod.Post, target, body, subject: "agent", match: ["\"v2\""]))
             await Problem(agent, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
@@ -272,6 +273,14 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
             Assert.Equal("\"v4\"", repeated.Headers.ETag!.Tag);
             const string reopenBody = """{"state":"active"}""";
+            using (var fallback = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]))
+                await Problem(fallback, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+            await RestartApiAsync("enabled", login.ConnectionString);
+            using (var routedDisable = await Send(HttpMethod.Patch, path, """{"state":"disabled"}""", match: ["\"v4\""]))
+            {
+                Assert.Equal(HttpStatusCode.OK, routedDisable.StatusCode);
+                Assert.Equal("\"v4\"", routedDisable.Headers.ETag!.Tag);
+            }
             if (scenario == "approvalDisableCorruption")
             {
                 await using var damage = new NpgsqlCommand("UPDATE integration.manifest_proofs SET sidecar=$1 WHERE tenant_id=$2 AND installation_id=$3", admin);
@@ -292,8 +301,13 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
                 Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
                 using var invalid = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]);
                 await Problem(invalid, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+                await RestartApiAsync("enabled");
                 using var retained = await Send(HttpMethod.Get, path);
                 Assert.Equal("\"v4\"", retained.Headers.ETag!.Tag);
+                await using var retainedAudit = new NpgsqlCommand("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.reapproval_requested'", admin);
+                retainedAudit.Parameters.AddWithValue(tenant);
+                retainedAudit.Parameters.AddWithValue(installation);
+                Assert.Equal(0L, await retainedAudit.ExecuteScalarAsync());
                 return;
             }
             if (scenario != "approvalDisable")
@@ -314,9 +328,14 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
                 }
                 var opening = Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await using var blocked = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))", admin, tx);
+                await using var blocked = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename IN ($1,'approval_verifier') AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))", admin, tx);
                 blocked.Parameters.AddWithValue(db.ApplicationRole);
-                while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
+                await using var refresh = new NpgsqlCommand("SELECT pg_stat_clear_snapshot()", admin, tx);
+                while (await blocked.ExecuteScalarAsync(timeout.Token) is not true)
+                {
+                    await refresh.ExecuteNonQueryAsync(timeout.Token);
+                    await Task.Delay(25, timeout.Token);
+                }
                 await tx.CommitAsync();
                 using var rejected = await opening;
                 if (scenario == "approvalDisableRevoke")

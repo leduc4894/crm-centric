@@ -5,7 +5,7 @@ using NSec.Cryptography;
 
 namespace Platform.Infrastructure.Integrations;
 
-public sealed record ApprovalResult(string Reason, JsonElement? Detail = null);
+public sealed record ApprovalResult(string Reason, JsonElement? Detail = null, long? Revision = null);
 
 public sealed class ApprovalVerifier(NpgsqlDataSource database)
 {
@@ -27,19 +27,38 @@ public sealed class ApprovalVerifier(NpgsqlDataSource database)
     {
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
-        var evidence = new Evidence(reader.GetFieldValue<byte[]>(0), reader.GetFieldValue<byte[]>(1), reader.GetString(2),
-            reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetFieldValue<byte[]>(6),
-            reader.GetFieldValue<byte[]>(7), reader.GetInt64(8));
+        var evidence = ReadEvidence(reader);
         return await reader.ReadAsync(ct) ? null : evidence;
     }
 
-    public static async Task<bool> VerifyReapprovalAsync(NpgsqlConnection db, NpgsqlTransaction tx, Guid tenant,
-        Guid installation, long revision, string issuer, string subject, CancellationToken ct)
+    private static Evidence ReadEvidence(NpgsqlDataReader reader) =>
+        new(reader.GetFieldValue<byte[]>(0), reader.GetFieldValue<byte[]>(1), reader.GetString(2),
+            reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetFieldValue<byte[]>(6),
+            reader.GetFieldValue<byte[]>(7), reader.GetInt64(8));
+
+    public async Task<ApprovalResult> ReopenAsync(Guid tenant, Guid installation, long revision, string issuer,
+        string subject, Guid correlation, CancellationToken ct)
     {
-        await using var command = Command(db, tx, "SELECT * FROM platform.reapproval_evidence($1,$2,$3,$4,$5)",
-            tenant, installation, revision, issuer, subject);
-        var evidence = await ReadEvidenceAsync(command, ct);
-        return evidence is not null && Authenticate(evidence);
+        await using var db = await database.OpenConnectionAsync(ct);
+        await using var tx = await db.BeginTransactionAsync(ct);
+        await SetTenant(db, tx, tenant, ct);
+        await using var request = Command(db, tx, "SELECT platform.request_installation_reapproval($1,$2,$3,$4,$5,$6)",
+            tenant, installation, revision, issuer, subject, correlation.ToString("D"));
+        var reason = await request.ExecuteScalarAsync(ct) as string ?? throw new InvalidDataException();
+        if (reason != "PENDING_APPROVAL") return new(reason);
+
+        await using var result = Command(db, tx, "SELECT * FROM platform.reapproval_result($1,$2,$3,$4)", tenant, installation, issuer, subject);
+        ApprovalResult response;
+        await using (var row = await result.ExecuteReaderAsync(ct))
+        {
+            if (!await row.ReadAsync(ct) || !Authenticate(ReadEvidence(row))) return new("PUBLISHER_TRUST_UNAVAILABLE");
+            using var document = JsonDocument.Parse(row.GetString(10));
+            response = new(reason, document.RootElement.Clone(), row.GetInt64(9));
+            if (await row.ReadAsync(ct)) return new("PUBLISHER_TRUST_UNAVAILABLE");
+        }
+        ct.ThrowIfCancellationRequested();
+        await tx.CommitAsync(CancellationToken.None);
+        return response;
     }
 
     public async Task<ApprovalResult> ApproveAsync(Guid tenant, Guid installation, long revision, string issuer,

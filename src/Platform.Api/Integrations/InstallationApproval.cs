@@ -12,8 +12,16 @@ internal static partial class InstallationEndpoints
     {
         if (protocol is not ("enabled" or "read-only")) return;
         var route = endpoints.MapGroup(Path).RequireAuthorization().WithMetadata(new RequireAccessToken());
-        if (protocol == "enabled") route.MapPost("/{id:guid}/approvals", ApproveAsync);
-        else route.MapPost("/{id:guid}/approvals", PausedAsync);
+        if (protocol == "enabled")
+        {
+            route.MapPost("/{id:guid}/approvals", ApproveAsync);
+            route.MapPatch("/{id:guid}", ConditionalAsync);
+        }
+        else
+        {
+            route.MapPost("/{id:guid}/approvals", PausedAsync);
+            route.MapPatch("/{id:guid}", PausedAsync);
+        }
     }
 
     private static async Task ApproveAsync(HttpContext ctx, IConfiguration config, Guid id)

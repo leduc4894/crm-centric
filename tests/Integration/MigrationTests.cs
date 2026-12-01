@@ -15,6 +15,42 @@ public sealed class MigrationTests : IAsyncLifetime
     public Task InitializeAsync() => database.InitializeAsync();
     public Task DisposeAsync() => database.DisposeAsync();
 
+    [Fact]
+    public async Task Reapproval_upgrade_removes_legacy_grants_and_rollback_keeps_the_verifier_fence()
+    {
+        const string previous = "20261201041000_InstallationReapproval";
+        const string request = "platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text)";
+        const string evidence = "platform.reapproval_evidence(uuid,uuid,bigint,text,text)";
+        await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(previous);
+        var appRole = PostgresFixture.Quote(database.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {appRole}; GRANT EXECUTE ON FUNCTION {request},{evidence} TO {appRole}");
+        // The deployed migrator validates existing privileges before applying the next migration.
+        await DatabaseRoleGrants.ValidateAsync(owner, database.ApplicationRole, default);
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(owner, database.ApplicationRole, default);
+        await using var app = new NpgsqlConnection(database.ApplicationConnectionString);
+        await app.OpenAsync();
+        await using var acl = new NpgsqlCommand("SELECT has_function_privilege(current_user,$1,'EXECUTE') OR has_function_privilege(current_user,$2,'EXECUTE')", app);
+        acl.Parameters.AddWithValue(request);
+        acl.Parameters.AddWithValue(evidence);
+        Assert.Equal(false, await acl.ExecuteScalarAsync());
+        await migrator.MigrateAsync(previous);
+        Assert.Equal(false, await acl.ExecuteScalarAsync());
+        // A downgraded bootstrap can regrant the old signature. The authenticated login still has no verifier authority.
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT EXECUTE ON FUNCTION {request} TO {appRole}");
+        await using var retry = new NpgsqlCommand("SELECT platform.request_installation_reapproval(gen_random_uuid(),gen_random_uuid(),1,'issuer','owner','test')", app);
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => retry.ExecuteScalarAsync());
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        Assert.Equal("REAPPROVAL_AUTHORITY_DENIED", denied.MessageText);
+        await migrator.MigrateAsync();
+        Assert.Equal(false, await acl.ExecuteScalarAsync());
+    }
+
     [Theory]
     [InlineData("integration", "INSERT,UPDATE", "TABLES")]
     [InlineData("platform", "EXECUTE", "FUNCTIONS")]
@@ -172,7 +208,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 49);
+        await AssertHistoryCountAsync(connection, 50);
         await AssertSentinelAsync(connection);
     }
 
@@ -291,7 +327,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201015000_StageManifestRelease", "20261201016000_ManifestProvenance", "20261201017000_ReviewGuards",
             "20261201018000_PublisherAnchors", "20261201019000_PublisherLiteralOrigin", "20261201020000_InstallationRequests", "20261201021000_InstallationReceiptLifecycle", "20261201022000_DiscoveryCompletion", "20261201023000_InstallationProofFence", "20261201024000_InstallationClassification", "20261201025000_DiscoveryLease", "20261201026000_DiscoveryPublication", "20261201027000_PendingProofKey", "20261201028000_ProofKeyEligibility", "20261201029000_TrustBoundApproval", "20261201030000_ApprovalPrecondition",
             "20261201031000_PublisherRevocationReconciliation", "20261201032000_LiveInstallationAuthority",
-            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority", "20261201041000_InstallationReapproval"
+            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority", "20261201041000_InstallationReapproval", "20261201042000_IsolatedReapproval"
         }, migrations);
     }
 }

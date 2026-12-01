@@ -83,6 +83,7 @@ internal static partial class InstallationEndpoints
     private static async Task ConditionalAsync(HttpContext ctx, IConfiguration config, Guid id)
     {
         long? patchRevision = null;
+        Guid selectedTenant = default;
         await TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
         {
             await using var command = new NpgsqlCommand("SELECT platform.installation_precondition(@t,@i,@iss,@sub)", db, tx);
@@ -104,6 +105,7 @@ internal static partial class InstallationEndpoints
                 {
                     await commit();
                     patchRevision = expected;
+                    selectedTenant = tenant;
                 }
                 else
                     await Error(ctx, 503, "PUBLISHER_TRUST_UNAVAILABLE");
@@ -124,32 +126,46 @@ internal static partial class InstallationEndpoints
         var state = RequestedState(body);
         if (state is null) { await Error(ctx, 400, "REQUEST_INVALID"); return; }
 
+        if (state == "active")
+        {
+            if (config["Integrations:ServiceRole"] != "approval-verifier")
+            { await Error(ctx, 503, "PUBLISHER_TRUST_UNAVAILABLE"); return; }
+            ApprovalResult result;
+            try
+            {
+                result = await ctx.RequestServices.GetRequiredService<ApprovalVerifier>().ReopenAsync(selectedTenant, id, revision,
+                    ctx.User.FindFirst("iss")!.Value, ctx.User.FindFirst("sub")!.Value, Guid.Parse(ctx.TraceIdentifier), ctx.RequestAborted);
+            }
+            catch (Exception error) when (error is NpgsqlException or TimeoutException or InvalidDataException)
+            { await Error(ctx, 503, "INSTALL_REQUEST_UNAVAILABLE"); return; }
+            if (result.Detail is not {} detail || result.Revision is not long committed)
+            {
+                var status = result.Reason switch { "NOT_FOUND" => 404, "VERSION_CONFLICT" => 412, "INSTALLATION_STATE_INVALID" => 409, _ => 503 };
+                await Error(ctx, status, result.Reason);
+                return;
+            }
+            ctx.Response.Headers.ETag = MembershipPreconditions.Format(committed);
+            await ctx.Response.WriteAsJsonAsync(detail, ctx.RequestAborted);
+            return;
+        }
+
         await TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
         {
-            await using var change = new NpgsqlCommand(state == "active"
-                ? "SELECT platform.request_installation_reapproval(@t,@i,@v,@iss,@sub,@c)"
-                : "SELECT platform.disable_installation(@t,@i,@v,@iss,@sub,@c)", db, tx);
+            await using var change = new NpgsqlCommand("SELECT platform.disable_installation(@t,@i,@v,@iss,@sub,@c)", db, tx);
             change.Parameters.AddWithValue("t", tenant);
             change.Parameters.AddWithValue("i", id);
             change.Parameters.AddWithValue("v", revision);
             change.Parameters.AddWithValue("c", ctx.TraceIdentifier);
             Actor(change, ctx);
             var reason = (string?)await change.ExecuteScalarAsync(ctx.RequestAborted);
-            if (reason is not ("DISABLED" or "PENDING_APPROVAL"))
+            if (reason != "DISABLED")
             {
                 await tx.RollbackAsync(ctx.RequestAborted);
                 var status = reason switch { "NOT_FOUND" => 404, "VERSION_CONFLICT" => 412, "INSTALLATION_STATE_INVALID" => 409, _ => 503 };
-                await Error(ctx, status, status == 503 && reason != "PUBLISHER_TRUST_UNAVAILABLE" ? "INSTALL_REQUEST_UNAVAILABLE" : reason!);
+                await Error(ctx, status, status == 503 ? "INSTALL_REQUEST_UNAVAILABLE" : reason!);
                 return;
             }
             var row = (await ReadAsync(ctx, db, tx, tenant, id, null, 1)).Single();
-            if (reason == "PENDING_APPROVAL" && !await ApprovalVerifier.VerifyReapprovalAsync(db, tx, tenant,
-                id, row.Revision, ctx.User.FindFirst("iss")!.Value, ctx.User.FindFirst("sub")!.Value, ctx.RequestAborted))
-            {
-                await tx.RollbackAsync(ctx.RequestAborted);
-                await Error(ctx, 503, "PUBLISHER_TRUST_UNAVAILABLE");
-                return;
-            }
             await commit();
             ctx.Response.Headers.ETag = MembershipPreconditions.Format(row.Revision);
             await ctx.Response.WriteAsJsonAsync(row.Detail, ctx.RequestAborted);

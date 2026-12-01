@@ -14,10 +14,25 @@ public sealed class InstallationReapproval : Migration
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PreviousActions}},'installation.reapproval_requested'));
 
-        CREATE FUNCTION platform.request_installation_reapproval(t uuid,i uuid,v bigint,iss text,sub text,c text)
+        {{RequestFunction("")}}
+        CREATE FUNCTION platform.reapproval_evidence(t uuid,i uuid,v bigint,iss text,sub text)
+        RETURNS TABLE(manifest bytea,sidecar bytea,source text,origin text,module text,signing_key text,public_key bytea,
+            fingerprint bytea,anchor_revision bigint)
+        LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $f$
+            SELECT e.* FROM platform.approval_evidence(t,i,v,iss,sub) e
+            WHERE EXISTS(SELECT FROM audit.entries WHERE tenant_id=t AND target_id=i AND action='installation.reapproval_requested'
+                AND summary=jsonb_build_object('revision',v)::text)
+        $f$;
+        REVOKE ALL ON FUNCTION platform.reapproval_evidence(uuid,uuid,bigint,text,text) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text) FROM PUBLIC;
+        """);
+
+    internal static string RequestFunction(string authorityCheck) => $$"""
+        CREATE OR REPLACE FUNCTION platform.request_installation_reapproval(t uuid,i uuid,v bigint,iss text,sub text,c text)
         RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE current_row integration.installations; verified_hash bytea;
         BEGIN
+            {{authorityCheck}}
             IF platform.binding_manager(t,iss,sub) IS NOT TRUE THEN RETURN 'NOT_FOUND'; END IF;
             SELECT s.manifest_hash INTO verified_hash FROM integration.installations x
                 JOIN integration.manifest_snapshots s ON (s.tenant_id,s.installation_id,s.manifest_hash)=(t,i,x.candidate_hash)
@@ -48,17 +63,7 @@ public sealed class InstallationReapproval : Migration
                 VALUES(gen_random_uuid(),t,iss,sub,'installation.reapproval_requested',i,jsonb_build_object('revision',v+1),c);
             RETURN 'PENDING_APPROVAL';
         END $f$;
-        CREATE FUNCTION platform.reapproval_evidence(t uuid,i uuid,v bigint,iss text,sub text)
-        RETURNS TABLE(manifest bytea,sidecar bytea,source text,origin text,module text,signing_key text,public_key bytea,
-            fingerprint bytea,anchor_revision bigint)
-        LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $f$
-            SELECT e.* FROM platform.approval_evidence(t,i,v,iss,sub) e
-            WHERE EXISTS(SELECT FROM audit.entries WHERE tenant_id=t AND target_id=i AND action='installation.reapproval_requested'
-                AND summary=jsonb_build_object('revision',v)::text)
-        $f$;
-        REVOKE ALL ON FUNCTION platform.reapproval_evidence(uuid,uuid,bigint,text,text) FROM PUBLIC;
-        REVOKE ALL ON FUNCTION platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text) FROM PUBLIC;
-        """);
+        """;
 
     protected override void Down(MigrationBuilder migrations) => migrations.Sql($$"""
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
