@@ -14,6 +14,7 @@ public sealed class OpenBaoServerTests
     {
         await using var server = new OpenBaoFixture();
         await server.StartAsync();
+        await server.AssertDedicatedNetworkAsync();
         using var untrusted = new HttpClient { BaseAddress = server.Address };
         await Assert.ThrowsAsync<HttpRequestException>(() => untrusted.GetAsync("v1/sys/health"));
         await server.InitializeAsync();

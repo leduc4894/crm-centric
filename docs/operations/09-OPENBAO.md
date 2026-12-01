@@ -4,7 +4,7 @@
 
 ## Local operations test
 
-On a disposable Linux Docker host, run `dotnet test tests/Integration -c Release --filter FullyQualifiedName~OpenBaoOperationsTests`. Each case creates a separate Compose project, drops Linux capabilities and uses verified TLS, a private bridge, a random loopback port, and a dedicated Raft volume backed by a private host tmpfs directory. Restart preserves Raft state within the test. Teardown removes the volume and test keys. These files cannot recover a host reboot. A single host or node has no failover. Host administrators and anyone with Docker socket access can reach workload memory and storage.
+On a disposable Linux Docker host, run `dotnet test tests/Integration -c Release --filter FullyQualifiedName~OpenBaoOperationsTests`. Each case creates a separate Compose project, drops Linux capabilities and uses verified TLS, a private bridge, a random loopback port, and a dedicated Raft volume backed by a private host tmpfs directory. The other OpenBao integration fixtures also create a dedicated, single-container bridge for each test and remove it during cleanup. Restart preserves Raft state within the Compose test. Teardown removes the volume and test keys. These files cannot recover a host reboot. A single host or node has no failover. Host administrators and anyone with Docker socket access can reach workload memory and storage.
 
 ## Custody and manual restart
 

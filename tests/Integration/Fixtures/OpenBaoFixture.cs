@@ -12,12 +12,19 @@ public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisp
     private readonly string fixtureDirectory = Path.Combine("/dev/shm", "crm-bao-" + Guid.NewGuid().ToString("N"));
     private string tlsDirectory => Path.Combine(fixtureDirectory, "tls");
     private string container = "";
+    private string? networkId;
     private string[] shares = [];
     private string? operatorToken;
     public Uri Address { get; private set; } = null!;
     public X509Certificate2 Authority { get; private set; } = null!;
 
     public async Task StartAsync()
+    {
+        try { await StartContainerAsync(); }
+        catch { await DisposeAsync(); throw; }
+    }
+
+    private async Task StartContainerAsync()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         Directory.CreateDirectory(fixtureDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -50,7 +57,11 @@ public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisp
         }
         else
         {
-            await ContainerImages.Docker("run", "-d", "--name", name, "--user", uid + ":" + gid,
+            var network = await ContainerImages.Docker("network", "create",
+                "--opt", "com.docker.network.bridge.enable_ip_masquerade=false", "--label",
+                "io.crm-centric.ci-owner=" + (Environment.GetEnvironmentVariable("CI_RESOURCE_OWNER") ?? "local"), name + "_fixture");
+            networkId = network.Output.Trim();
+            await ContainerImages.Docker("run", "-d", "--name", name, "--network", networkId, "--user", uid + ":" + gid,
                 "--cap-drop", "ALL", "--publish", "127.0.0.1::8200",
                 "--tmpfs", $"/openbao/data:rw,noexec,nosuid,nodev,uid={uid},gid={gid},mode=0700",
                 "--volume", tlsDirectory + ":/openbao/tls:ro",
@@ -93,6 +104,15 @@ public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisp
                 ["BAO_TEST_GID"] = ContainerImages.RuntimeGid,
                 ["BAO_TEST_DIR"] = fixtureDirectory
             });
+
+    public async Task AssertDedicatedNetworkAsync()
+    {
+        var attached = await ContainerImages.Docker("inspect", "--format",
+            "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}", container);
+        Xunit.Assert.Equal(name + "_fixture", attached.Output.Trim());
+        var peers = await ContainerImages.Docker("network", "inspect", "--format", "{{len .Containers}}", attached.Output.Trim());
+        Xunit.Assert.Equal("1", peers.Output.Trim());
+    }
 
     public async Task RestartSealedAsync()
     {
@@ -194,6 +214,11 @@ public sealed class OpenBaoFixture(bool useIsolatedCompose = false) : IAsyncDisp
             var existing = await ContainerImages.Docker("ps", "-aq", "--filter", "name=^/" + name + "$");
             if (!string.IsNullOrWhiteSpace(existing.Output))
                 await ContainerImages.Docker("rm", "--force", "--volumes", name);
+            if (networkId is not null)
+            {
+                await ContainerImages.Docker("network", "rm", networkId);
+                networkId = null;
+            }
         }
         finally
         {

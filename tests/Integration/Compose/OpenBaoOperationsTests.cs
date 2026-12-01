@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Integration.Fixtures;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -15,16 +16,13 @@ namespace Integration.Compose;
 public sealed class OpenBaoOperationsTests : IAsyncLifetime
 {
     private readonly OpenBaoFixture server = new(useIsolatedCompose: true);
-    public async Task InitializeAsync()
-    {
-        try { await server.StartAsync(); }
-        catch { await server.DisposeAsync(); throw; }
-    }
+    public Task InitializeAsync() => server.StartAsync();
     public Task DisposeAsync() => server.DisposeAsync().AsTask();
 
     [Fact]
     public async Task RestartIsSealedUntilOperatorUnseals()
     {
+        await server.AssertDedicatedNetworkAsync();
         await server.InitializeAsync();
         await server.UnsealAsync();
         using var client = server.CreateOperatorClient();
@@ -97,20 +95,37 @@ public sealed class OpenBaoOperationsTests : IAsyncLifetime
         using var old = await Issue();
         await Task.Delay(TimeSpan.FromSeconds(3));
         Assert.Equal(SecretStatus.OperatorRequired, (await Read(old)).Status);
+        await Set(role, new { token_policies = "inbound", token_ttl = 900, token_max_ttl = 3600, secret_id_num_uses = 1, secret_id_ttl = 300 });
         using var fresh = await Issue();
         var tenant = Guid.NewGuid();
         var installation = Guid.NewGuid();
         var probe = SecretReference.Create();
         var store = new OpenBaoSecretStore(fresh, tenant, installation, SecretDirection.Inbound, NullLogger<OpenBaoSecretStore>.Instance);
-        var check = new OpenBaoIntegrationReadiness(new(store, probe));
-        var missing = await check.CheckHealthAsync(new(), default);
+        await using var factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = "Host=127.0.0.1;Database=unreachable;Username=fixture" });
+        await using var api = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddScoped(_ => new OpenBaoReadinessBinding(store, probe))));
+        using var client = api.CreateClient();
+        var checks = api.Services.GetRequiredService<HealthCheckService>();
+        async Task<HealthReportEntry> ProbeAsync()
+        {
+            var report = await checks.CheckHealthAsync(registration => registration.Tags.Contains("integration"));
+            var entry = Assert.Single(report.Entries);
+            Assert.Equal("openbao-integration", entry.Key);
+            Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(entry.Value.Data["correlationId"]));
+            using var live = await client.GetAsync("/health/live");
+            Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+            return entry.Value;
+        }
+        var missing = await ProbeAsync();
         Assert.Equal(HealthStatus.Unhealthy, missing.Status);
         Assert.Equal("SECRET_NOT_FOUND", missing.Description);
         await Set($"secret/data/inbound/{tenant:D}/{installation:D}/{probe.Id:D}",
             new { data = new { value = Convert.ToBase64String("ready"u8) } });
-        Assert.Equal(HealthStatus.Healthy, (await check.CheckHealthAsync(new(), default)).Status);
+        Assert.Equal(HealthStatus.Healthy, (await ProbeAsync()).Status);
         await server.SealAsync();
-        Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new(), default)).Status);
+        var sealedResult = await ProbeAsync();
+        Assert.Equal(HealthStatus.Unhealthy, sealedResult.Status);
+        Assert.Equal("OPENBAO_UNAVAILABLE", sealedResult.Description);
     }
 
     [Fact]
