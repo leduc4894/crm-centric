@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Platform.Infrastructure.Integrations;
 
 public sealed class EndpointPolicy
 {
+    private readonly X509Certificate2? authority;
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> resolve;
     private readonly Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect;
     private static readonly System.Net.IPNetwork[] Reserved = """
@@ -18,8 +20,9 @@ public sealed class EndpointPolicy
     public EndpointPolicy() : this(Dns.GetHostAddressesAsync, DialAsync) { }
 
     internal EndpointPolicy(Func<string, CancellationToken, Task<IPAddress[]>> resolve,
-        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect)
+        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect, X509Certificate2? authority = null)
     {
+        this.authority = authority;
         this.resolve = resolve;
         this.connect = connect;
     }
@@ -42,11 +45,17 @@ public sealed class EndpointPolicy
 
     public async Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, CancellationToken cancellation)
     {
-        using var client = new HttpClient(new SocketsHttpHandler
+        using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.Zero,
             ConnectCallback = (context, token) => ConnectAsync(context.DnsEndPoint, token)
-        });
+        };
+        if (authority != null) handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
+        {
+            TrustMode = X509ChainTrustMode.CustomRootTrust, CustomTrustStore = { authority },
+            RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true
+        };
+        using var client = new HttpClient(handler);
         return await FetchAsync(uri, origins, limit, client, cancellation);
     }
 

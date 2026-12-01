@@ -82,7 +82,7 @@ internal static class ManifestSchemas
             var root = document.RootElement;
             if (!SchemaContract.Value.Validate(bytes)) throw new InvalidDataException("SCHEMA_INVALID");
             var budget = 8192;
-            Walk(root, root, 0, panel, ref budget);
+            Walk(root, root, 0, panel, [], ref budget);
         }
         catch (JsonException ex)
         {
@@ -132,7 +132,7 @@ internal static class ManifestSchemas
         return target;
     }
 
-    private static void Walk(JsonElement root, JsonElement schema, int depth, bool panel, ref int budget)
+    private static void Walk(JsonElement root, JsonElement schema, int depth, bool panel, HashSet<JsonElement> validatedTargets, ref int budget)
     {
         if (depth > 8 || --budget < 0) throw new InvalidDataException("SCHEMA_DEPTH_INVALID");
         if (schema.ValueKind is JsonValueKind.True or JsonValueKind.False && !panel) return;
@@ -150,7 +150,9 @@ internal static class ManifestSchemas
             if (name == "$ref")
             {
                 var target = ResolvePointer(root, value.GetString()!);
-                Walk(root, target, depth + 1, panel, ref budget);
+                if (validatedTargets.Add(target) && !SchemaContract.Value.Validate(target.GetRawText()))
+                    throw new InvalidDataException("SCHEMA_INVALID");
+                Walk(root, target, depth + 1, panel, validatedTargets, ref budget);
                 continue;
             }
             if (panel && name is not ("$schema" or "$defs" or "title" or "description" or "type" or "additionalProperties"
@@ -165,14 +167,14 @@ internal static class ManifestSchemas
             if (panel && name == "format" && value.GetString() is not ("date" or "date-time"))
                 throw new InvalidDataException("PANEL_SCHEMA_UNSUPPORTED");
             if (name is "properties" or "patternProperties" or "$defs" or "dependentSchemas")
-                foreach (var child in value.EnumerateObject()) Walk(root, child.Value, depth + 1, panel, ref budget);
+                foreach (var child in value.EnumerateObject()) Walk(root, child.Value, depth + 1, panel, validatedTargets, ref budget);
             if (name is "allOf" or "oneOf" or "anyOf" or "prefixItems")
-                foreach (var child in value.EnumerateArray()) Walk(root, child, depth + 1, panel, ref budget);
+                foreach (var child in value.EnumerateArray()) Walk(root, child, depth + 1, panel, validatedTargets, ref budget);
             if (name is "not" or "if" or "then" or "else" or "items" or "contains" or "propertyNames"
                 or "unevaluatedItems" or "unevaluatedProperties" or "additionalProperties")
             {
                 if (name == "additionalProperties" && value.ValueKind == JsonValueKind.False) continue;
-                Walk(root, value, depth + 1, panel, ref budget);
+                Walk(root, value, depth + 1, panel, validatedTargets, ref budget);
             }
         }
     }

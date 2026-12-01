@@ -55,7 +55,7 @@ public sealed class SecretBindingTests : IAsyncLifetime
     public async Task TenantCannotReadOrMutateOtherTenantReference()
     {
         await Bind();
-        Assert.Equal(4L, await Sql(owner,"SELECT count(*) FROM pg_class WHERE relnamespace='integration'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
+        Assert.Equal(5L, await Sql(owner,"SELECT count(*) FROM pg_class WHERE relnamespace='integration'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
         await Sql(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
         Assert.Equal(0L,await Sql(owner,"SELECT count(*) FROM integration.credential_bindings"));
         await using var tx = await VerifiedTenantTransaction.BeginAsync(app,"issuer","subject",other,default);

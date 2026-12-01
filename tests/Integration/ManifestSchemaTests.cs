@@ -41,6 +41,18 @@ public sealed class ManifestSchemaTests
     }
 
     [Fact]
+    public async Task PercentDecodedTargetMustBeAValidSchema()
+    {
+        var manifest = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(Contracts, "demo-module.manifest.json")))!;
+        byte[] bytes = """{"x-targets":{"%61":{"type":"string"},"a":{"type":"invalid"}},"$ref":"#/x-targets/%61"}"""u8.ToArray();
+        manifest["events"]![0]!["schema"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Task<byte[]> Fetch(Uri uri, CancellationToken token) => uri.AbsolutePath.EndsWith("demo-event.schema.json")
+            ? Task.FromResult(bytes) : File.ReadAllBytesAsync(Path.Combine(Contracts, Path.GetFileName(uri.AbsolutePath)), token);
+        Assert.Equal("SCHEMA_INVALID", (await Assert.ThrowsAsync<InvalidDataException>(() =>
+            ManifestSchemas.ReadAsync(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(manifest), Source, "demo", Fetch, default))).Message);
+    }
+
+    [Fact]
     public async Task ManifestHashAndScopesPinned()
     {
         var manifest = await File.ReadAllBytesAsync(Path.Combine(Contracts, "demo-module.manifest.json"));

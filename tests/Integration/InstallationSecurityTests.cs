@@ -1,3 +1,4 @@
+using Integration.Fixtures;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,6 +10,27 @@ namespace Integration;
 
 public sealed class InstallationSecurityTests
 {
+    [Fact]
+    public async Task TransportVerifiesHostnameAndResolvesEveryRedirect()
+    {
+        await using var fixture = new ManifestHttpsFixture(ctx =>
+        {
+            ctx.Response.Redirect("/next");
+            return Task.CompletedTask;
+        });
+        await fixture.StartAsync();
+        var wrongHost = new Uri("https://other.example.net/manifest");
+        await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Policy().FetchAsync(wrongHost, [wrongHost], 4096, default));
+        Assert.Equal(0, fixture.Requests);
+        int lookups = 0;
+        var policy = fixture.Policy(_ => [++lookups == 1 ? IPAddress.Parse("8.8.8.8") : IPAddress.Loopback]);
+        var origin = ManifestHttpsFixture.Source;
+        await Assert.ThrowsAsync<HttpRequestException>(() => policy.FetchAsync(origin, [origin], 4096, default));
+        Assert.Equal(2, lookups);
+        Assert.Equal(2, fixture.Dials);
+        Assert.Equal(1, fixture.Requests);
+    }
+
     [Fact]
     public async Task DnsRebindAndForbiddenRedirectNeverConnect()
     {

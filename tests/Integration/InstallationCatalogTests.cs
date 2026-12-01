@@ -2,6 +2,8 @@ using Integration.Fixtures;
 using Platform.Infrastructure.Integrations;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NSec.Cryptography;
+using Microsoft.AspNetCore.Http;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -69,8 +71,61 @@ public sealed class InstallationCatalogTests
             }
             var fresh = Guid.NewGuid();
             await Query(owner, "INSERT INTO integration.installations(tenant_id,id) VALUES($1,$2)", tenant,fresh);
-            Task<string> Stage(string version, string name = "Demo") => store.StageVerifiedAsync(tenant, fresh, Release(version,name), pins,
-                "issuer", "subject", Guid.NewGuid(), default);
+            using var signingKey = Key.Create(SignatureAlgorithm.Ed25519);
+            var source = ManifestHttpsFixture.Source;
+            var verifier = new ManifestVerifier([new("com.example.demo", "key-1", source, signingKey.PublicKey)],
+                new Dictionary<string,string> { ["com.example.demo"] = "demo" });
+            byte[] Sidecar(byte[] bytes, Key? key = null, string keyId = "key-1") => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                algorithm = "Ed25519", keyId, signature = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(key ?? signingKey, bytes))
+                    .TrimEnd('=').Replace('+','-').Replace('/','_')
+            });
+            var firstRelease = Release("1.9.0");
+            var sidecar = Sidecar(firstRelease);
+            var files = pins.ToDictionary(pin => pin.Uri.AbsolutePath, pin => pin.Bytes);
+            files["/manifest"] = firstRelease;
+            files["/manifest.sig.json"] = sidecar;
+            await using var remote = new ManifestHttpsFixture(async ctx =>
+            {
+                if (!files.TryGetValue(ctx.Request.Path.Value!, out var bytes)) { ctx.Response.StatusCode = 404; return; }
+                await ctx.Response.Body.WriteAsync(bytes);
+            });
+            await remote.StartAsync();
+            var correlation = Guid.NewGuid();
+            var accepted = await store.StageAsync(tenant, fresh, source, verifier, remote.Policy(), "issuer","subject",correlation, default);
+            Assert.Equal("INSTALLATION_STAGED", accepted.Reason);
+            Assert.Equal(correlation, accepted.CorrelationId);
+            var original = (byte[])(await Query(owner, """
+                SELECT sidecar FROM integration.manifest_proofs WHERE tenant_id=$1 AND installation_id=$2
+                    AND module_id='com.example.demo' AND key_id='key-1' AND manifest_source=$3
+                """, tenant, fresh, source.AbsoluteUri))!;
+            Assert.Equal(sidecar, original);
+            using var nextKey = Key.Create(SignatureAlgorithm.Ed25519);
+            var overlap = new ManifestVerifier([new("com.example.demo","key-1",source,signingKey.PublicKey),
+                new("com.example.demo","key-2",source,nextKey.PublicKey)], new Dictionary<string,string> { ["com.example.demo"]="demo" });
+            var rotated = Sidecar(firstRelease, nextKey, "key-2");
+            files["/manifest.sig.json"] = rotated;
+            var repeated = await store.StageAsync(tenant, fresh, source, overlap, remote.Policy(), "issuer","subject",correlation, default);
+            Assert.Equal("INSTALLATION_STAGED", repeated.Reason);
+            Assert.Equal(2L, await Query(owner, "SELECT count(DISTINCT key_fingerprint) FROM integration.manifest_proofs WHERE installation_id=$1", fresh));
+            Assert.Equal(rotated, (byte[])(await Query(owner, "SELECT sidecar FROM integration.manifest_proofs WHERE installation_id=$1 AND key_id='key-2'", fresh))!);
+            Assert.Equal("MANIFEST_SIGNATURE_INVALID", (await store.StageAsync(tenant, fresh, source, verifier, remote.Policy(),
+                "issuer","subject",correlation, default)).Reason);
+            Assert.Equal(false, await Query(app, "SELECT has_function_privilege(current_user,'platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)','EXECUTE')"));
+            var missing = await store.StageAsync(tenant, fresh, new Uri(source,"/missing"),verifier,remote.Policy(),
+                "issuer","subject",correlation, default);
+            Assert.Equal("INSTALLATION_FETCH_FAILED", missing.Reason);
+            Assert.Equal(correlation, missing.CorrelationId);
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.StageAsync(tenant, fresh, source, verifier,
+                remote.Policy(), "issuer","subject", correlation,cancelled.Token));
+            Task<string> Stage(string version, string name = "Demo")
+            {
+                var bytes = Release(version,name);
+                return store.StageVerifiedAsync(tenant, fresh, bytes, pins, verifier.Authenticate(bytes, Sidecar(bytes), source)!,
+                    "issuer", "subject", Guid.NewGuid(), default);
+            }
             Assert.Equal("INSTALLATION_STAGED", await Stage("1.9.0"));
             Assert.Equal("INSTALLATION_STAGED", await Stage("1.9.0"));
             Assert.Equal("INSTALLATION_STAGED", await Stage("1.10.0"));
