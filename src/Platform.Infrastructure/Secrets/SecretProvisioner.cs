@@ -155,7 +155,7 @@ public sealed class SecretProvisioner
         }
     }
 
-    private async Task<(string State, string Reason)> VerifyStorageAsync(IOperationSecretStore store,
+    internal async Task<(string State, string Reason)> VerifyStorageAsync(IOperationSecretStore store,
         SecretReference reference, Guid tenant, SecretDirection direction, Guid operation, byte[] expected, ReadOnlyMemory<byte>? payload,
         CancellationToken ct)
     {
