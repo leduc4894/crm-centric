@@ -32,7 +32,9 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         var login = "direct_worker_"+Guid.NewGuid().ToString("N");
         var password = Guid.NewGuid().ToString("N");
         await using var adminDb=new NpgsqlConnection(postgres.AdminConnectionString); await adminDb.OpenAsync();
-        await using (var cmd=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}; GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)}; GRANT EXECUTE ON FUNCTION platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid), platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text), platform.retry_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid), platform.direct_credential_cleanup_slot(uuid,uuid,uuid), platform.expire_direct_credential(uuid,uuid,uuid,uuid), platform.direct_cleanup_candidates(uuid,uuid,uuid,integer), platform.direct_recovery_metadata(uuid,uuid,uuid), platform.direct_recovery_candidates(uuid,uuid,uuid,integer) TO {PostgresFixture.Quote(login)}", adminDb)) await cmd.ExecuteNonQueryAsync();
+        await using (var cmd=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}", adminDb)) await cmd.ExecuteNonQueryAsync();
+        await using (var owner=new NpgsqlConnection(postgres.MigrationConnectionString))
+        { await owner.OpenAsync(); await Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,login,postgres.ApplicationRole,default); }
         return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password}.ConnectionString);
     }
 
@@ -407,6 +409,25 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync("20261201054000_DirectCredentialPublication"));
             Assert.Equal("DIRECT_CREDENTIAL_RETIREMENT_ROLLBACK_UNSAFE",error.MessageText);
         }
+    }
+
+    [Fact]
+    public async Task WorkerRoleCannotBeApplicationRole()
+    {
+        await using var owner = new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,postgres.ApplicationRole,postgres.ApplicationRole,default));
+    }
+
+    [Fact]
+    public async Task WorkerValidationRejectsUnexpectedTableOrFunctionAccess()
+    {
+        await using var worker = await CreateWorkerAsync();
+        var login = new NpgsqlConnectionStringBuilder(worker.ConnectionString).Username!;
+        await using var owner = new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+        await using (var grant = new NpgsqlCommand($"GRANT SELECT ON integration.direct_credential_bindings TO {PostgresFixture.Quote(login)}",owner)) await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateAsync(owner,login,default));
+        await using (var fix = new NpgsqlCommand($"REVOKE SELECT ON integration.direct_credential_bindings FROM {PostgresFixture.Quote(login)}; CREATE FUNCTION platform.claim_direct_credential() RETURNS integer LANGUAGE sql AS 'SELECT 1'; REVOKE ALL ON FUNCTION platform.claim_direct_credential() FROM PUBLIC; GRANT EXECUTE ON FUNCTION platform.claim_direct_credential() TO {PostgresFixture.Quote(login)}",owner)) await fix.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateAsync(owner,login,default));
     }
 
 }
