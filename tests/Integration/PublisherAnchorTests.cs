@@ -32,6 +32,14 @@ public class PublisherAnchorTests
             foreach (var (privilege, recipient) in new[]
             {
                 ("EXECUTE ON FUNCTION platform.publish_install_discovery(uuid,uuid,bigint,uuid,bytea,jsonb,text,text,bytea,bigint,text,text,bytea,uuid)", "test_trust_admin"),
+                ("EXECUTE ON FUNCTION platform.consume_initial_challenge(uuid,uuid,uuid,bytea,uuid)", "test_inherited"),
+                ("EXECUTE ON FUNCTION platform.seal_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid[],bytea[])", "test_trust_admin"),
+                ("SELECT ON integration.challenge_attempt_commitments", appRole),
+                ("EXECUTE ON FUNCTION platform.finish_initial_challenge(uuid,uuid,uuid,text,integer,uuid)", appRole),
+                ("EXECUTE ON FUNCTION platform.initial_challenge_evidence(uuid,uuid,uuid)", "test_inherited"),
+                ("EXECUTE ON FUNCTION platform.restart_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid)", "test_trust_admin"),
+                ("EXECUTE ON FUNCTION platform.reserve_initial_challenge(uuid,uuid)", "PUBLIC"),
+                ("UPDATE ON integration.challenge_remediations", appRole),
                 ("EXECUTE ON FUNCTION integration.lock_provisioning_installation(uuid,uuid)", appRole),
                 ("EXECUTE ON FUNCTION integration.live_installation_authority(uuid,uuid)", "test_inherited"),
                 ("EXECUTE ON FUNCTION platform.reconcile_publisher_revocation(uuid)", appRole),

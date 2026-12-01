@@ -5,6 +5,8 @@ using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Observability;
 
 var correlation = Guid.NewGuid();
+if (args.FirstOrDefault() is "challenge-prepare" or "challenge-poll" or "restart-challenge")
+    return await ChallengeCommand.RunAsync(args);
 if (args.FirstOrDefault() == "reconcile-revocation")
     return await ReconcileRevocationAsync(args, correlation);
 
