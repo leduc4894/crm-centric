@@ -59,7 +59,7 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers, IRe
             if (Convert.ToBase64String(signature).TrimEnd('=').Replace('+', '-').Replace('/', '_') != encoded)
                 return null;
             var matches = trust.Where(p => p.ModuleId == moduleId && p.KeyId == keyId &&
-                p.Origin.GetLeftPart(UriPartial.Authority) == source.GetLeftPart(UriPartial.Authority)).Take(2).ToArray();
+                EndpointPolicy.CanonicalOrigin(p.Origin) == EndpointPolicy.CanonicalOrigin(source)).Take(2).ToArray();
             return matches.Length == 1 && SignatureAlgorithm.Ed25519.Verify(matches[0].Key, manifest.Span, signature)
                 ? new(moduleId, keyId, Convert.ToHexStringLower(SHA256.HashData(matches[0].Key.Export(KeyBlobFormat.RawPublicKey))),
                     source, sidecar.ToArray()) : null;

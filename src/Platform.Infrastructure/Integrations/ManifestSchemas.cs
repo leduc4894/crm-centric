@@ -69,7 +69,7 @@ internal static class ManifestSchemas
     private static Uri Origin(JsonElement value, Uri origin)
     {
         if (!Uri.TryCreate(value.GetString(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || uri.GetLeftPart(UriPartial.Authority) != origin.GetLeftPart(UriPartial.Authority))
+            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || EndpointPolicy.CanonicalOrigin(uri) != EndpointPolicy.CanonicalOrigin(origin))
             throw new InvalidDataException("ENDPOINT_ORIGIN_DENIED");
         return uri;
     }

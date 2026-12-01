@@ -11,6 +11,13 @@ namespace Integration;
 public sealed class InstallationSecurityTests
 {
     [Fact]
+    public void Unicode_and_ascii_idna_spellings_share_the_enrolled_https_origin()
+    {
+        new EndpointPolicy().RequireOrigin(new Uri("https://bücher.example:443/manifest"),
+            [new Uri("https://xn--bcher-kva.example")]);
+    }
+
+    [Fact]
     public void ProductionTransportUsesOfflineSystemTrust()
     {
         using var handler = new EndpointPolicy().CreateHandler();

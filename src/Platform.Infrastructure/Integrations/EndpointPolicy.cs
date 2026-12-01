@@ -27,10 +27,17 @@ public sealed class EndpointPolicy
         this.connect = connect;
     }
 
+    internal static string CanonicalOrigin(Uri uri)
+    {
+        var host = uri.IdnHost.ToLowerInvariant();
+        if (uri.HostNameType == UriHostNameType.IPv6) host = "[" + host + "]";
+        return uri.Scheme + "://" + host + (uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     internal void RequireOrigin(Uri uri, IReadOnlyCollection<Uri> origins)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 ||
-            uri.Fragment.Length != 0 || !origins.Any(o => o.GetLeftPart(UriPartial.Authority) == uri.GetLeftPart(UriPartial.Authority)))
+            uri.Fragment.Length != 0 || !origins.Any(o => CanonicalOrigin(o) == CanonicalOrigin(uri)))
             throw new HttpRequestException("ENDPOINT_ORIGIN_DENIED");
     }
 

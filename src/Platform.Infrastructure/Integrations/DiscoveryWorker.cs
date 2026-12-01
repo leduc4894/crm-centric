@@ -1,5 +1,5 @@
 using System.Net;
-using System.Security.Cryptography;
+using System.Diagnostics;
 using System.Text.Json;
 using Npgsql;
 using NSec.Cryptography;
@@ -8,21 +8,22 @@ namespace Platform.Infrastructure.Integrations;
 
 public sealed class DiscoveryWorker(NpgsqlDataSource database, EndpointPolicy policy, IReadOnlyDictionary<string,string> eventNamespaces)
 {
-    private sealed record Claim(Guid Installation, long Revision, string Source, Guid Lease);
+    private sealed record Claim(Guid Installation, long Revision, string Source, Guid Lease, TimeSpan Remaining);
     private sealed record Anchor(PublisherTrust Trust, long Revision);
 
-    public async Task<string> ProcessAsync(Guid tenant, CancellationToken cancellation)
+    public async Task<string> ProcessAsync(Guid tenant, CancellationToken cancellation, Guid? correlationId = null)
     {
+        var pollingStarted = Stopwatch.GetTimestamp();
         var claim = await InTenantAsync<Claim?>(tenant, async (connection, tx) =>
         {
             await using var cmd = Command(connection, tx, "select * from platform.claim_install_discovery($1)", tenant);
             await using var rows = await cmd.ExecuteReaderAsync(cancellation);
             return await rows.ReadAsync(cancellation)
-                ? new(rows.GetGuid(0), rows.GetInt64(1), rows.GetString(2), rows.GetGuid(3)) : null;
+                ? new(rows.GetGuid(0), rows.GetInt64(1), rows.GetString(2), rows.GetGuid(3), rows.GetTimeSpan(4)) : null;
         }, cancellation);
         if (claim is null) return "DISCOVERY_IDLE";
 
-        var correlation = Guid.NewGuid();
+        var correlation = correlationId ?? Guid.NewGuid();
         Task<string> Reject(string reason, bool retry = false) => InTenantAsync(tenant, async (connection, tx) =>
         {
             await using var cmd = Command(connection, tx, "select platform.reject_install_discovery($1,$2,$3,$4,$5,$6,$7)",
@@ -32,7 +33,7 @@ public sealed class DiscoveryWorker(NpgsqlDataSource database, EndpointPolicy po
         if (!Uri.TryCreate(claim.Source, UriKind.Absolute, out var source) || source.Scheme != Uri.UriSchemeHttps ||
             source.UserInfo.Length + source.Fragment.Length + source.Query.Length != 0)
             return await Reject("MANIFEST_URL_INVALID");
-        var origin = source.GetLeftPart(UriPartial.Authority);
+        var origin = EndpointPolicy.CanonicalOrigin(source);
         List<Anchor> anchors = [];
         await using (var cmd = database.CreateCommand("select * from platform.discovery_anchors($1)"))
         {
@@ -47,9 +48,13 @@ public sealed class DiscoveryWorker(NpgsqlDataSource database, EndpointPolicy po
         if (anchors.Count == 0) return await Reject("INSTALLATION_ORIGIN_DENIED");
         var verifier = new ManifestVerifier(anchors.Select(a => a.Trust), eventNamespaces);
         (byte[] Bytes, ManifestProof Proof, IReadOnlyList<PinnedSchema> Schemas) fetched;
+        using var leaseDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var remaining = claim.Remaining - Stopwatch.GetElapsedTime(pollingStarted);
+        if (remaining <= TimeSpan.Zero) return await Reject("INSTALLATION_TIMEOUT", true);
+        leaseDeadline.CancelAfter(remaining);
         try
         {
-            fetched = await verifier.FetchVerifiedAsync(source, policy, cancellation);
+            fetched = await verifier.FetchVerifiedAsync(source, policy, leaseDeadline.Token);
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return await Reject("INSTALLATION_TIMEOUT", true); }
         catch (JsonException) { return await Reject("MANIFEST_SHAPE_INVALID"); }

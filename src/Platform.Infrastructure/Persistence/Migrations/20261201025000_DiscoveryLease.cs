@@ -14,7 +14,7 @@ public sealed class DiscoveryLease : Migration
             ADD COLUMN lease_id uuid,
             ADD COLUMN lease_until timestamptz;
         CREATE FUNCTION platform.claim_install_discovery(t uuid)
-        RETURNS TABLE(installation_id uuid,revision bigint,manifest_url text,lease_id uuid)
+        RETURNS TABLE(installation_id uuid,revision bigint,manifest_url text,lease_id uuid,remaining interval)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE job record; clock_now timestamptz := clock_timestamp();
         BEGIN
@@ -25,7 +25,7 @@ public sealed class DiscoveryLease : Migration
                 JOIN integration.discovery_work w ON (w.tenant_id,w.installation_id)=(i.tenant_id,i.id)
                 WHERE i.tenant_id=t AND i.state='discovered' AND w.status='pending'
                     AND (w.lease_until IS NULL OR w.lease_until<=clock_now)
-                ORDER BY r.submitted_at,i.id LIMIT 1 FOR UPDATE OF i SKIP LOCKED;
+                ORDER BY r.submitted_at,i.id LIMIT 1 FOR UPDATE OF i,w SKIP LOCKED;
             IF NOT FOUND THEN RETURN; END IF;
             IF job.attempts>=5 OR job.deadline<=clock_now THEN
                 PERFORM platform.fail_install_discovery(t,job.id,job.revision,'DISCOVERY_RETRIES_EXHAUSTED',gen_random_uuid()::text);
@@ -37,7 +37,10 @@ public sealed class DiscoveryLease : Migration
                 deadline=coalesce(w.deadline,clock_now+interval '15 minutes'),
                 lease_until=least(coalesce(w.deadline,clock_now+interval '15 minutes'),clock_now+interval '1 minute'),
                 lease_id=claim_install_discovery.lease_id
-                WHERE w.tenant_id=t AND w.installation_id=job.id;
+                WHERE w.tenant_id=t AND w.installation_id=job.id AND w.attempts=job.attempts
+                    AND w.status='pending' AND (w.lease_until IS NULL OR w.lease_until<=clock_now);
+            IF NOT FOUND THEN RETURN; END IF;
+            remaining := least(coalesce(job.deadline,clock_now+interval '15 minutes'),clock_now+interval '1 minute')-clock_timestamp();
             RETURN NEXT;
         END $f$;
         REVOKE ALL ON FUNCTION platform.claim_install_discovery(uuid) FROM PUBLIC;

@@ -10,8 +10,14 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     private const string Path = "/api/v1/integrations/installations";
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
 
-    [Fact]
-    public async Task Worker_materializes_verified_https_release_using_isolated_role()
+    [Theory]
+    [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("revoke", "PUBLISHER_TRUST_UNAVAILABLE", "discovery_failed")]
+    [InlineData("outage", "DISCOVERY_RETRY_PENDING", "discovered")]
+    [InlineData("missing", "INSTALLATION_FETCH_FAILED", "discovery_failed")]
+    [InlineData("redirect", "INSTALLATION_REDIRECT_DENIED", "discovery_failed")]
+    [InlineData("uninstall", "INSTALLATION_STALE", "uninstalled")]
+    public async Task Worker_publishes_only_live_verified_https_release(string action, string outcome, string expectedState)
     {
         using var signing = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
         var contracts = System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts");
@@ -20,8 +26,15 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             algorithm = "Ed25519", keyId = "demo", signature = Convert.ToBase64String(
                 NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(signing, manifest)).TrimEnd('=').Replace('+','-').Replace('/','_')
         });
+        Func<Task>? afterManifest = null;
         await using var remote = new Integration.Fixtures.ManifestHttpsFixture(async ctx =>
         {
+            if (action is "outage" or "missing" or "redirect")
+            {
+                ctx.Response.StatusCode = action switch { "outage" => 503, "missing" => 404, _ => 307 };
+                return;
+            }
+            if (ctx.Request.Path.Value == "/manifest.sig.json" && afterManifest != null) await afterManifest();
             var bytes = ctx.Request.Path.Value switch
             {
                 "/manifest" => manifest,
@@ -48,16 +61,102 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         await setup.ExecuteNonQueryAsync();
         using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
         Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        afterManifest = async () =>
+        {
+            if (action == "revoke")
+            {
+                await using var revoke = new NpgsqlCommand("select platform.revoke_publisher('com.example.demo','demo',gen_random_uuid())",admin);
+                Assert.Equal("PUBLISHER_REVOKED", await revoke.ExecuteScalarAsync());
+            }
+            if (action == "uninstall")
+            {
+                using var deleted = await Send(HttpMethod.Delete, admitted.Headers.Location!.OriginalString, match: ["\"v1\""]);
+                Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+            }
+        };
         var builder = new NpgsqlDataSourceBuilder(db.AdminConnectionString);
         builder.UsePhysicalConnectionInitializer(
             c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
             async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
         await using var data = builder.Build();
         var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(), new Dictionary<string,string> { ["com.example.demo"] = "demo" });
-        Assert.Equal("INSTALLATION_STAGED", await worker.ProcessAsync(tenant, default));
+        Assert.Equal(outcome, await worker.ProcessAsync(tenant, default));
         using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
-        Assert.Equal("pending_approval", JsonDocument.Parse(await detail.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
-        Assert.True(remote.Dials > 2);
+        Assert.Equal(expectedState, JsonDocument.Parse(await detail.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
+        if (action is "outage" or "missing" or "redirect") Assert.Equal(1, remote.Dials);
+        else Assert.True(remote.Dials > 2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Discovery_closes_abandoned_attempts_after_restart(bool expireDeadline)
+    {
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        for (var n = 0; n <= (expireDeadline ? 1 : 5); n++)
+        {
+            await using var conn = new NpgsqlConnection(db.MigrationConnectionString);
+            await conn.OpenAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            await using var scope = new NpgsqlCommand("select set_config('crm.tenant_id',@tenant,true)",conn,tx);
+            scope.Parameters.AddWithValue("tenant", tenant.ToString());
+            await scope.ExecuteNonQueryAsync();
+            if (n > 0)
+            {
+                await using var clock = new NpgsqlCommand("""
+                    update integration.discovery_work set lease_until=clock_timestamp()-interval '1 second',
+                      deadline=case when @expired then clock_timestamp()-interval '1 second' else deadline end
+                    where tenant_id=@tenant
+                    """,conn,tx);
+                clock.Parameters.AddWithValue("expired",expireDeadline);
+                clock.Parameters.AddWithValue("tenant",tenant);
+                await clock.ExecuteNonQueryAsync();
+            }
+            await using var claim = new NpgsqlCommand("select lease_id from platform.claim_install_discovery(@tenant)",conn,tx);
+            claim.Parameters.AddWithValue("tenant",tenant);
+            var lease = await claim.ExecuteScalarAsync();
+            if (n == (expireDeadline ? 1 : 5)) Assert.Null(lease);
+            else Assert.IsType<Guid>(lease);
+            await tx.CommitAsync();
+        }
+        using var detail = await Send(HttpMethod.Get,admitted.Headers.Location!.OriginalString);
+        using var doc = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
+        Assert.Equal("DISCOVERY_RETRIES_EXHAUSTED",doc.RootElement.GetProperty("reasonToken").GetString());
+        Assert.Equal("\"v2\"",detail.Headers.ETag!.Tag);
+    }
+
+    [Fact]
+    public async Task Concurrent_claims_reserve_once_and_a_replaced_lease_cannot_fail_the_request()
+    {
+        using var admitted = await Send(HttpMethod.Post,Path,Body,idempotencyKeys: [Guid.NewGuid().ToString()]);
+        Assert.Equal(HttpStatusCode.Accepted,admitted.StatusCode);
+        var id = Guid.Parse(admitted.Headers.Location!.OriginalString.Split('/')[^1]);
+        async Task<object?> Run(string sql, Guid? lease = null)
+        {
+            await using var conn = new NpgsqlConnection(db.MigrationConnectionString);
+            await conn.OpenAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            await using var scope = new NpgsqlCommand("select set_config('crm.tenant_id',@tenant,true)",conn,tx);
+            scope.Parameters.AddWithValue("tenant",tenant.ToString());
+            await scope.ExecuteNonQueryAsync();
+            await using var cmd = new NpgsqlCommand(sql,conn,tx);
+            cmd.Parameters.AddWithValue("tenant",tenant);
+            cmd.Parameters.AddWithValue("id",id);
+            if (lease.HasValue) cmd.Parameters.AddWithValue("lease",lease.Value);
+            var result = await cmd.ExecuteScalarAsync();
+            await tx.CommitAsync();
+            return result;
+        }
+        const string claim = "select lease_id from platform.claim_install_discovery(@tenant)";
+        var first = Assert.IsType<Guid>(Assert.Single((await Task.WhenAll(Enumerable.Range(0,8).Select(_ => Run(claim)))).OfType<Guid>()));
+        await Run("update integration.discovery_work set lease_until=clock_timestamp()-interval '1 second' where tenant_id=@tenant and installation_id=@id");
+        var replacement = Assert.IsType<Guid>(await Run(claim));
+        Assert.NotEqual(first,replacement);
+        const string reject = "select platform.reject_install_discovery(@tenant,@id,1,@lease,'MANIFEST_SIGNATURE_INVALID',gen_random_uuid(),false)";
+        Assert.Equal("INSTALLATION_STALE",await Run(reject,first));
+        Assert.Equal("MANIFEST_SIGNATURE_INVALID",await Run(reject,replacement));
+        Assert.Equal(2,await Run("select attempts from integration.discovery_work where tenant_id=@tenant and installation_id=@id"));
     }
 
     [Fact]
