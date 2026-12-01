@@ -430,4 +430,101 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         await Assert.ThrowsAsync<InvalidOperationException>(() => Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateAsync(owner,login,default));
     }
 
+    [Theory]
+    [InlineData("direct", "UPDATE", "platform.memberships", "role")]
+    [InlineData("public", "SELECT", "integration.direct_connections", "name")]
+    [InlineData("inherited", "INSERT", "integration.direct_connections", "name")]
+    [InlineData("direct", "REFERENCES", "integration.direct_connections", "name")]
+    public async Task WorkerRoleRejectsColumnPrivilegesAndApplyLeavesNoFunctionGrants(string grantKind, string privilege, string table, string column)
+    {
+        var login="direct_column_"+Guid.NewGuid().ToString("N");
+        var group="direct_group_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(postgres.AdminConnectionString); await admin.OpenAsync();
+        await using (var create=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN NOSUPERUSER NOBYPASSRLS",admin)) await create.ExecuteNonQueryAsync();
+        if (grantKind=="inherited")
+        {
+            await using var inherit=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(group)} NOLOGIN; GRANT {PostgresFixture.Quote(group)} TO {PostgresFixture.Quote(login)}",admin);
+            await inherit.ExecuteNonQueryAsync();
+        }
+        var grantee=grantKind=="public" ? "PUBLIC" : PostgresFixture.Quote(grantKind=="inherited" ? group : login);
+        await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+        await using (var grant=new NpgsqlCommand($"GRANT {privilege} ({PostgresFixture.Quote(column)}) ON {table} TO {grantee}",owner)) await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,login,postgres.ApplicationRole,default));
+        await using var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE')",owner);
+        check.Parameters.AddWithValue(login); Assert.Equal(false,await check.ExecuteScalarAsync());
+    }
+
+    private sealed class CaptureRecoveryLog : Microsoft.Extensions.Logging.ILogger<DirectCredentialRecoveryWorker>
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Messages = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState,Exception?,string> formatter)
+        { Messages.Enqueue(formatter(state,exception)); if (exception is not null) Messages.Enqueue(exception.ToString()); }
+    }
+
+    [Fact]
+    public async Task RecoveryLoopSurvivesTenantListAndTenantErrorsWithoutLoggingExceptions()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var initial=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending=await initial.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            var recovery=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var log=new CaptureRecoveryLog();
+            var loop=new DirectCredentialRecoveryWorker(recovery,new DirectCredentialCleanup(worker,(_,_,_)=>throw new InvalidOperationException()),log);
+            var calls=0; using var stop=new CancellationTokenSource();
+            var running=loop.RunAsync(_ =>
+            {
+                if (Interlocked.Increment(ref calls)==1) throw new InvalidOperationException("PRIVATE_SENTINEL");
+                return Task.FromResult<IReadOnlyList<Guid>>(new[]{Guid.Empty,tenant});
+            },TimeSpan.FromSeconds(30),stop.Token);
+            try
+            {
+                await Task.Delay(1000); Assert.False(running.IsCompleted);
+                var until=DateTime.UtcNow.AddSeconds(48); object? state=null;
+                while (DateTime.UtcNow<until)
+                {
+                    state=await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value);
+                    if ((string?)state=="published") break;
+                    if (running.IsCompleted) await running;
+                    await Task.Delay(200);
+                }
+                Assert.Equal("published",state); Assert.True(calls>=2);
+                Assert.Contains(log.Messages,m=>m.Contains("DIRECT_CREDENTIAL_TENANT_LIST_UNAVAILABLE"));
+                Assert.Contains(log.Messages,m=>m.Contains("DIRECT_CREDENTIAL_TENANT_RECOVERY_UNAVAILABLE"));
+                Assert.All(log.Messages, message => Assert.True(Guid.TryParse(message.Split(' ')[^1], out _)));
+                Assert.DoesNotContain(log.Messages,m=>m.Contains("PRIVATE_SENTINEL"));
+            }
+            finally { stop.Cancel(); try { await running; } catch (OperationCanceledException) { } }
+        }
+    }
+
+    [Fact]
+    public async Task WorkerGrantRollsBackWhenPostGrantValidationFails()
+    {
+        var login="direct_atomic_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(postgres.AdminConnectionString); await admin.OpenAsync();
+        await using (var setup=new NpgsqlCommand($"""
+            CREATE ROLE {PostgresFixture.Quote(login)} LOGIN NOSUPERUSER NOBYPASSRLS;
+            CREATE FUNCTION public.inject_direct_worker_grant() RETURNS event_trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+              IF current_setting('review.injected',true) IS DISTINCT FROM 'yes' THEN
+                PERFORM set_config('review.injected','yes',true);
+                GRANT SELECT ON integration.direct_connections TO {PostgresFixture.Quote(login)};
+              END IF;
+            END $body$;
+            REVOKE ALL ON FUNCTION public.inject_direct_worker_grant() FROM PUBLIC;
+            CREATE EVENT TRIGGER inject_direct_worker_grant ON ddl_command_end WHEN TAG IN ('GRANT') EXECUTE FUNCTION public.inject_direct_worker_grant();
+            """,admin)) await setup.ExecuteNonQueryAsync();
+        await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,login,postgres.ApplicationRole,default));
+        await using var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE'), has_table_privilege($1,'integration.direct_connections','SELECT')",owner);
+        check.Parameters.AddWithValue(login);
+        await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.False(row.GetBoolean(0)); Assert.False(row.GetBoolean(1));
+    }
+
 }

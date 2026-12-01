@@ -9,6 +9,7 @@ public static class DirectWorkerRoleGrants
     {
         if (string.IsNullOrWhiteSpace(workerRole) || string.IsNullOrWhiteSpace(applicationRole) || workerRole == applicationRole)
             throw new InvalidOperationException("DIRECT_WORKER_ROLE_INVALID");
+        await using var transaction = await connection.BeginTransactionAsync(ct);
         await ValidateAsync(connection, workerRole, ct);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(workerRole);
         await using var grant = new NpgsqlCommand($"""
@@ -24,6 +25,8 @@ public static class DirectWorkerRoleGrants
             """, connection);
         await grant.ExecuteNonQueryAsync(ct);
         await ValidateAsync(connection, workerRole, ct);
+        ct.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
     }
 
     public static async Task ValidateAsync(NpgsqlConnection connection, string workerRole, CancellationToken ct)
@@ -38,7 +41,8 @@ public static class DirectWorkerRoleGrants
               AND (has_schema_privilege(@role,n.oid,'CREATE') OR pg_has_role(@role,n.nspowner,'MEMBER')))
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname IN ('platform','integration','audit','crm','outbox') AND c.relkind IN ('r','p','v','m','f')
-                AND (pg_has_role(@role,c.relowner,'MEMBER') OR has_table_privilege(@role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')))
+                AND (pg_has_role(@role,c.relowner,'MEMBER') OR has_table_privilege(@role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                  OR has_any_column_privilege(@role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
               WHERE n.nspname IN ('platform','integration','audit','crm','outbox')
                 AND (pg_has_role(@role,p.proowner,'MEMBER') OR

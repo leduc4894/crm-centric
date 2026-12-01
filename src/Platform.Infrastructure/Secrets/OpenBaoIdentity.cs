@@ -35,15 +35,20 @@ public sealed class OpenBaoIdentity : IDisposable
         this.roleName = roleName;
         this.roleId = roleId;
         envelope = wrappingToken;
+        client = new HttpClient(CreateTransport(authority)) { BaseAddress = address };
+    }
+
+    internal static SocketsHttpHandler CreateTransport(X509Certificate2? authority)
+    {
         var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false };
+        var policy = new X509ChainPolicy { DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck };
         if (authority is not null)
-            handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
-            {
-                TrustMode = X509ChainTrustMode.CustomRootTrust,
-                CustomTrustStore = { authority },
-                RevocationMode = X509RevocationMode.NoCheck
-            };
-        client = new HttpClient(handler) { BaseAddress = address };
+        {
+            policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            policy.CustomTrustStore.Add(authority);
+        }
+        handler.SslOptions.CertificateChainPolicy = policy;
+        return handler;
     }
 
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

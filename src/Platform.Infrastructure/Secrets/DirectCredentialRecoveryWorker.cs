@@ -34,7 +34,25 @@ public sealed class DirectCredentialRecoveryWorker(DirectCredentialProvisioner p
         using var timer = new PeriodicTimer(interval);
         do
         {
-            foreach (var tenant in await tenants(ct)) await RunTenantAsync(tenant, ct);
+            IReadOnlyList<Guid>? batch = null;
+            try { batch = await tenants(ct) ?? throw new InvalidOperationException(); }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            { logger.LogWarning("Direct credential recovery tenant list failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_TENANT_LIST_UNAVAILABLE", Guid.NewGuid()); }
+            if (batch is not null)
+            {
+                try
+                {
+                    foreach (var tenant in batch)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        try { await RunTenantAsync(tenant, ct); }
+                        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                        { logger.LogWarning("Direct credential recovery tenant failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_TENANT_RECOVERY_UNAVAILABLE", Guid.NewGuid()); }
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                { logger.LogWarning("Direct credential recovery tenant list failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_TENANT_LIST_UNAVAILABLE", Guid.NewGuid()); }
+            }
         } while (await timer.WaitForNextTickAsync(ct));
     }
 }

@@ -64,6 +64,38 @@ public sealed class OpenBaoIdentityTests : IAsyncLifetime
         new(identity, tenant, installation, direction, log);
 
     [Fact]
+    public void BaoTransportDisablesCertificateDownloadsForSystemAndCustomTrust()
+    {
+        using var system = OpenBaoIdentity.CreateTransport(null);
+        var systemPolicy = Assert.IsType<System.Security.Cryptography.X509Certificates.X509ChainPolicy>(system.SslOptions.CertificateChainPolicy);
+        Assert.True(systemPolicy.DisableCertificateDownloads);
+        Assert.Equal(System.Security.Cryptography.X509Certificates.X509ChainTrustMode.System, systemPolicy.TrustMode);
+        using var custom = OpenBaoIdentity.CreateTransport(server.Authority);
+        var customPolicy = Assert.IsType<System.Security.Cryptography.X509Certificates.X509ChainPolicy>(custom.SslOptions.CertificateChainPolicy);
+        Assert.True(customPolicy.DisableCertificateDownloads);
+        Assert.Equal(System.Security.Cryptography.X509Certificates.X509ChainTrustMode.CustomRootTrust, customPolicy.TrustMode);
+        Assert.Single(customPolicy.CustomTrustStore);
+    }
+
+    [Fact]
+    public async Task BaoTransportStillValidatesHostnameWithCustomTrust()
+    {
+        using var handler = OpenBaoIdentity.CreateTransport(server.Authority);
+        handler.ConnectCallback = async (_, ct) =>
+        {
+            var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(System.Net.IPAddress.Loopback, server.Address.Port, ct);
+                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+            }
+            catch { socket.Dispose(); throw; }
+        };
+        using var client = new HttpClient(handler);
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync($"https://mismatch.invalid:{server.Address.Port}/v1/sys/health"));
+    }
+
+    [Fact]
     public async Task AppRolePolicyDeniesOtherWorkload()
     {
         var wrap = await Wrap();
