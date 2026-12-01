@@ -86,9 +86,36 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var context = new PlatformDbContext(options);
         var applied = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
-        Assert.Equal("20261201049000_DirectConnections", applied[^1]);
-        var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[^2]));
+        Assert.Equal("20261201049000_DirectConnections", applied[^2]);
+        var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[^3]));
         Assert.Equal("DIRECT_CONNECTION_ROLLBACK_UNSAFE", rollback.MessageText);
+        Assert.Equal(1, await Count("integration.direct_connections", tenant));
+    }
+
+    [Fact]
+    public async Task UpgradePreservesExistingDraftAndAddsVerifiedMemberReadAccess()
+    {
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
+        await using var context = new PlatformDbContext(options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201049000_DirectConnections");
+        using var draft = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
+        var location = draft.Headers.Location!.ToString();
+        using var before = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
+        await Problem(before, HttpStatusCode.ServiceUnavailable, "DIRECT_CONNECTION_UNAVAILABLE");
+        await migrator.MigrateAsync();
+        using var after = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        Assert.Equal(await draft.Content.ReadAsStringAsync(), await after.Content.ReadAsStringAsync());
+        using var denied = await Send(HttpMethod.Post, Path, Body, subject: "agent", scope: Scope);
+        await Problem(denied, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+        await migrator.MigrateAsync("20261201049000_DirectConnections");
+        using var reverted = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
+        await Problem(reverted, HttpStatusCode.ServiceUnavailable, "DIRECT_CONNECTION_UNAVAILABLE");
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }
 

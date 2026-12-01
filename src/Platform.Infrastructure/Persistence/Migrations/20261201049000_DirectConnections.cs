@@ -27,13 +27,13 @@ public sealed class DirectConnections : Migration
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PreviousActions}},'connection.created'));
 
-        CREATE FUNCTION integration.check_direct_connection_access(t uuid,iss text,sub text,require_admin boolean) RETURNS void
+        CREATE FUNCTION integration.check_direct_connection_admin(t uuid,iss text,sub text) RETURNS void
         LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
         BEGIN
             IF t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid
                 OR NOT platform.lock_active_membership(iss,sub,t) OR NOT platform.lock_verified_staff(iss,sub)
-                OR (require_admin AND NOT EXISTS (SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.issuer=iss
-                    AND m.subject=sub AND m.status='active' AND m.role IN ('owner','admin'))) THEN
+                OR NOT EXISTS (SELECT FROM platform.memberships m WHERE m.tenant_id=t AND m.issuer=iss
+                    AND m.subject=sub AND m.status='active' AND m.role IN ('owner','admin')) THEN
                 RAISE insufficient_privilege;
             END IF;
         END $f$;
@@ -41,7 +41,7 @@ public sealed class DirectConnections : Migration
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE i uuid;
         BEGIN
-            PERFORM integration.check_direct_connection_access(t,iss,sub,true);
+            PERFORM integration.check_direct_connection_admin(t,iss,sub);
             INSERT INTO integration.direct_connections(tenant_id,name,base_url) VALUES(t,n,u) RETURNING id INTO i;
             INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id)
                 VALUES(gen_random_uuid(),t,iss,sub,'connection.created',i,'Draft connection created',c);
@@ -51,12 +51,12 @@ public sealed class DirectConnections : Migration
         RETURNS TABLE(name text,base_url text,state text,version bigint)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         BEGIN
-            PERFORM integration.check_direct_connection_access(t,iss,sub,false);
+            PERFORM integration.check_direct_connection_admin(t,iss,sub);
             RETURN QUERY SELECT d.name,d.base_url,d.state,d.version FROM integration.direct_connections d
                 WHERE (d.tenant_id,d.id)=(t,i);
         END $f$;
         REVOKE ALL ON integration.direct_connections FROM PUBLIC;
-        REVOKE ALL ON FUNCTION integration.check_direct_connection_access(uuid,text,text,boolean),
+        REVOKE ALL ON FUNCTION integration.check_direct_connection_admin(uuid,text,text),
             platform.create_direct_connection(uuid,text,text,text,text,text),
             platform.read_direct_connection(uuid,uuid,text,text) FROM PUBLIC;
         """);
@@ -70,7 +70,7 @@ public sealed class DirectConnections : Migration
             END IF;
         END $f$;
         DROP FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text),
-            platform.read_direct_connection(uuid,uuid,text,text),integration.check_direct_connection_access(uuid,text,text,boolean);
+            platform.read_direct_connection(uuid,uuid,text,text),integration.check_direct_connection_admin(uuid,text,text);
         DROP TABLE integration.direct_connections;
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PreviousActions}}));
