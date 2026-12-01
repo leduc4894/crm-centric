@@ -1,5 +1,7 @@
 # Internal issuer permission authority
 
+The [custody and recipient-fencing ADR](../architecture/2026-12-01-issuer-authority-custody-adr.md) records the proposed direct-preparation boundary and its unresolved feasibility. It does not authorize a production listener: an unknown provider mutation or unverified retained history keeps cancellation pending.
+
 ## Disabled-client preparation decision
 
 The issuer worker receives no Keycloak administration identity, token or client grant. The `--issuer-worker` command exits with `INSTALL_ISSUER_AUTHORITY_REQUIRED` before reading a profile. An independent authority must authenticate the caller, bind it to the current lease and signed database intent, and prepare only the disabled client. Its response may contain an outcome, reason and correlation. Authority credentials, client secrets, enablement and delivery are outside this interface. The previous permission-delegation proposal below is retained as design history.
