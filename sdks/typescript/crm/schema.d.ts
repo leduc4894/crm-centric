@@ -727,7 +727,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List direct connections for the selected tenant
+         * @description Ordered by ID; use nextCursor to continue. Concurrent changes may appear on later requests.
+         */
+        get: operations["listDirectConnections"];
         put?: never;
         /** Create a draft direct connection */
         post: operations["createDirectConnection"];
@@ -1318,6 +1322,11 @@ export interface components {
             state: "draft";
             /** Format: int64 */
             version: number;
+        };
+        DirectConnectionPage: {
+            items: components["schemas"]["DirectConnection"][];
+            /** Format: uuid */
+            nextCursor: string | null;
         };
         DirectCredentialWrite: components["schemas"]["direct-credential-write.schema"];
         DirectCredentialMetadata: {
@@ -3462,6 +3471,38 @@ export interface operations {
             413: components["responses"]["Problem"];
             415: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    listDirectConnections: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description ID of the last item from the previous page. */
+                cursor?: string;
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connection metadata without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };

@@ -2521,6 +2521,38 @@ paths:
       - $ref: '#/components/parameters/Limit'
       - $ref: '#/components/parameters/Cursor'
   /api/v1/integrations/connections:
+    get:
+      operationId: listDirectConnections
+      tags: [DirectConnections]
+      summary: List direct connections for the selected tenant
+      description: Ordered by ID; use nextCursor to continue. Concurrent changes may appear on later requests.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+      - name: cursor
+        in: query
+        description: ID of the last item from the previous page.
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Connection metadata without credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnectionPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createDirectConnection
       tags: [DirectConnections]
@@ -4442,6 +4474,17 @@ components:
         baseUrl: {type: string, format: uri}
         state: {type: string, enum: [draft]}
         version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/DirectConnection'}
+        nextCursor: {type: [string, 'null'], format: uuid}
 
     DirectCredentialWrite:
       $ref: './direct-credential-write.schema.json'

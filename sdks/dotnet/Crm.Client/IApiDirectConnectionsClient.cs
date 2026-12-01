@@ -26,6 +26,17 @@ public interface IApiDirectConnectionsClient : IAsyncDisposable
     public static Uri CreateServerUri() => new("https://crm.example.com");
 
     /// <summary>
+    /// List direct connections for the selected tenant
+    /// </summary>
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="limit">The limit parameter. Default: 25.</param>
+    /// <param name="cursor">The cursor parameter.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<ListDirectConnectionsResponse> ListDirectConnectionsAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.GetApiV1IntegrationsConnectionsLimit.Source limit = default, Crm.Client.Models.JsonUuid.Source cursor = default, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
+    /// <summary>
     /// Create a draft direct connection
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
