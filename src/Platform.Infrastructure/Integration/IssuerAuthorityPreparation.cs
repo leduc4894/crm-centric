@@ -97,6 +97,7 @@ internal static class IssuerAuthorityPreparation
         catch (BootstrapProcessingException error)
         { return potentialEffect || error.Reason=="INSTALL_COMMIT_UNKNOWN" ? Unknown() : Denied(error.Reason); }
         catch (OperationCanceledException) when (potentialEffect) { return Unknown(); }
+        catch (OperationCanceledException) { return new(IssuerProvisionResult.RemediationRequired,"INSTALL_ISSUER_AUTHORITY_UNAVAILABLE",request.Correlation); }
         catch (Exception error) when (error is NpgsqlException or TimeoutException or InvalidDataException or InvalidOperationException or ArgumentException)
         { return potentialEffect ? Unknown() : new(IssuerProvisionResult.RemediationRequired,"INSTALL_ISSUER_AUTHORITY_UNAVAILABLE",request.Correlation); }
     }

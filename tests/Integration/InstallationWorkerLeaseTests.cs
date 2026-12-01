@@ -243,6 +243,16 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var denied = await Prepare(tls.Other);
         Assert.Equal(IssuerProvisionResult.GuardRejected,denied.Result);
         Assert.Equal(request.Correlation,denied.CorrelationId);
+        using (var cancelled=new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            var stopped=await tls.ExchangeAsync(tls.Client,tls.ServerFingerprint,(stream,_) =>
+                IssuerAuthorityPreparation.PrepareAsync(authority,authorityRole,db.ApplicationRole,request,stream,[tls.Root],
+                    "https://issuer.example","modules","module-gate",vault,keycloak,module.Token,cancelled.Token));
+            Assert.Equal(IssuerProvisionResult.RemediationRequired,stopped.Result);
+            Assert.Equal("INSTALL_ISSUER_AUTHORITY_UNAVAILABLE",stopped.Reason);
+            Assert.Equal(request.Correlation,stopped.CorrelationId);
+        }
         async Task<bool> Confirm(Guid[] operations) => Assert.IsType<bool>(await Exec(authority,
             "SELECT platform.confirm_bound_issuer_preparation($1,$2,$3,$4,$5,$6,$7)",tenant,installation,work,token,
             tls.Client.GetCertHash(HashAlgorithmName.SHA256),operations,Guid.NewGuid()));
