@@ -101,7 +101,7 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
   await fixture.withContactSessions(browser, async (first: Page, second: Page, agent: Page) => {
     first.setDefaultTimeout(15_000);
     second.setDefaultTimeout(15_000);
-    await list(first);
+    await expect(first.getByRole('heading', { name: 'Liên hệ', exact: true })).toBeVisible();
     await button(first, 'Thêm liên hệ').click();
     await expect(first.getByLabel('Tên liên hệ')).toBeFocused();
     await first.getByLabel('Tên liên hệ').fill(contact);

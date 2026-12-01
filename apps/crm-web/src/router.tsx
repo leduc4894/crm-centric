@@ -1,4 +1,5 @@
-import { createRootRoute, createRoute, createRouter, type RouterHistory } from '@tanstack/react-router';
+import { Navigate, createRootRoute, createRoute, createRouter, type RouterHistory } from '@tanstack/react-router';
+import { useAuth } from './auth/AuthProvider';
 import { App } from './App';
 import { ContactShell } from './contacts/ContactShell';
 import { CustomFieldsPage } from './settings/CustomFieldsPage';
@@ -7,7 +8,10 @@ import { contactIdPattern } from './contacts/crmClient';
 const rootRoute = createRootRoute({ component: App, notFoundComponent: NotFound });
 function NotFound() { return <p>Không tìm thấy trang.</p>; }
 const platformRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => null });
-const callbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/auth/callback', component: () => null });
+const callbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/auth/callback', component: CallbackLanding });
+function CallbackLanding() {
+  return useAuth().state.status === 'authenticated' ? <Navigate to="/app/contacts" replace /> : null;
+}
 const contactsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/app/contacts', component: () => <ContactShell /> });
 const detailRoute = createRoute({ getParentRoute: () => rootRoute, path: '/app/contacts/$contactId', component: Detail });
 function Detail() {

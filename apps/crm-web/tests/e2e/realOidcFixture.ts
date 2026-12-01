@@ -92,6 +92,7 @@ export class RealOidcFixture {
     try {
       await this.start();
       const a = await this.signIn(browser, 0);
+      await expect(a.getByRole('heading', { name: 'Liên hệ', exact: true })).toBeVisible();
       await expect.poll(() => Boolean(this.tokens[0])).toBe(true);
       await expect(a.getByRole('button', { name: /^Tenant [AB]$/ })).toHaveCount(0);
       expect(this.tokens[0]?.startsWith('Bearer ')).toBeTruthy();
@@ -269,7 +270,12 @@ export class RealOidcFixture {
       if (url.href.startsWith(`${this.issuer}/protocol/openid-connect/auth`) && url.searchParams.get('code_challenge_method') === 'S256' && (url.searchParams.get('code_challenge')?.length ?? 0) >= 43) this.observedPkce = true;
       if (url.origin === webOrigin && url.pathname === '/auth/callback' && url.searchParams.has('code')) this.callbackUrl = request.url();
       if (url.origin === webOrigin && url.pathname === '/api/v1/organization/default' && request.method() === 'GET') this.tokens[index] = headers.authorization ?? '';
-      else if (headers.authorization?.startsWith('Bearer ')) this.unexpectedBearer = true;
+      else if (headers.authorization?.startsWith('Bearer ')) {
+        const expectedLandingRead = url.origin === webOrigin && url.pathname === '/api/v1/contacts' &&
+          request.method() === 'GET' && headers['x-tenant-id'] === this.tenantIds[0] &&
+          headers.authorization === this.tokens[index];
+        if (!expectedLandingRead) this.unexpectedBearer = true;
+      }
       if (url.origin === webOrigin && url.pathname.startsWith('/health/') && (headers.authorization || headers.cookie || headers['x-tenant-id'])) this.healthCredentials = true;
     });
     await page.goto(webOrigin); await page.getByRole('button', { name: 'Sign in' }).click();
