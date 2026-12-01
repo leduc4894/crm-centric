@@ -26,11 +26,33 @@ public sealed class OperatorProvisionIntent : Migration
         DECLARE s integration.operator_provision_scopes; binding record;
         BEGIN
             IF octet_length(mac) IS DISTINCT FROM 32 OR c IS NULL THEN RETURN; END IF;
+            -- Recheck the enrolled login's effective privileges, including grants added after enrollment.
+            IF NOT EXISTS(SELECT FROM pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin
+                AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+                AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+                AND NOT has_database_privilege(r.oid,current_database(),'CREATE,TEMPORARY,CONNECT WITH GRANT OPTION')
+                AND NOT has_schema_privilege(r.oid,'platform','CREATE,USAGE WITH GRANT OPTION')
+                AND NOT EXISTS(SELECT FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('platform','information_schema')
+                    AND has_schema_privilege(r.oid,n.oid,'USAGE,CREATE'))
+                AND NOT EXISTS(SELECT FROM pg_proc p WHERE p.pronamespace='platform'::regnamespace
+                    AND (has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION')
+                      OR (p.oid<>'platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)'::regprocedure
+                        AND has_function_privilege(r.oid,p.oid,'EXECUTE'))))
+                AND NOT EXISTS(SELECT FROM pg_class p WHERE p.relnamespace='platform'::regnamespace
+                    AND (has_table_privilege(r.oid,p.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                        OR has_any_column_privilege(r.oid,p.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))
+                THEN RETURN; END IF;
             PERFORM set_config('crm.tenant_id',t::text,true);
             SELECT * INTO s FROM integration.operator_provision_scopes e WHERE e.tenant_id=t AND e.installation_id=i
                 AND e.operation_id=op AND e.login_name=session_user AND e.login_oid=session_user::regrole::oid FOR UPDATE;
             IF NOT FOUND OR platform.lock_active_membership(s.issuer,s.subject,t) IS NOT TRUE THEN RETURN; END IF;
             IF NOT EXISTS(SELECT FROM integration.install_requests WHERE tenant_id=t AND installation_id=i) THEN RETURN; END IF;
+            PERFORM integration.lock_provisioning_installation(t,i);
+            PERFORM pg_advisory_xact_lock(hashtextextended(t::text || op::text,0));
+            IF s.reference_id IS NULL AND EXISTS(SELECT FROM integration.credential_bindings b
+                WHERE b.tenant_id=t AND b.operation_id=op) THEN
+                RAISE EXCEPTION 'PROVISION_SCOPE_CONFLICT' USING ERRCODE='23514';
+            END IF;
             IF s.predecessor IS NULL THEN
                 SELECT * INTO binding FROM platform.secret_intent(t,i,'inbound',op,mac,s.issuer,s.subject,c);
             ELSE

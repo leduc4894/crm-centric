@@ -22,34 +22,34 @@ public sealed class OperatorProvisioning(NpgsqlDataSource database,
             {
                 await using var connection = await database.OpenConnectionAsync(ct);
                 await using var tx = await connection.BeginTransactionAsync(ct);
-                await using var cmd = Command(connection,"SELECT * FROM platform.operator_provision_intent($1,$2,$3,$4,$5)",
+                await using var cmd = Command(connection, "SELECT * FROM platform.operator_provision_intent($1,$2,$3,$4,$5)",
                     tenant, installation, operation, mac, correlation);
                 SecretReference reference;
                 string status;
                 await using (var reader = await cmd.ExecuteReaderAsync(ct))
                 {
-                    if (!await reader.ReadAsync(ct)) return new("failed","PROVISION_NOT_FOUND",correlation);
+                    if (!await reader.ReadAsync(ct)) return new("failed", "PROVISION_NOT_FOUND", correlation);
                     reference = SecretReference.Restore(reader.GetGuid(0));
                     status = reader.GetString(1);
                 }
                 committing = true;
                 await tx.CommitAsync(CancellationToken.None);
                 committing = false;
-                return new(status,"OK",correlation,reference);
+                return new(status, "OK", correlation, reference);
             }
 
             var stage = await Stage();
-            if (!apply || stage.Reference is not {} reference || stage.State is "active" or "proof_ready") return stage;
-            var stored = await provisioner.VerifyStorageAsync(resolve(tenant,installation,SecretDirection.Inbound),
-                reference,tenant,SecretDirection.Inbound,operation,mac,key,ct);
+            if (!apply || stage.Reference is not { } reference || stage.State is "active" or "proof_ready") return stage;
+            var stored = await provisioner.VerifyStorageAsync(resolve(tenant, installation, SecretDirection.Inbound),
+                reference, tenant, SecretDirection.Inbound, operation, mac, key, ct);
             if (stored.State != "active") return new(stored.State, stored.Reason, correlation, reference);
             var current = await Stage();
             if (current.Reference != reference || current.State is "active" or "proof_ready") return current;
-            return new("PROOF_KEY_CONFIRMATION_REQUIRED","OK",correlation,reference);
+            return new("PROOF_KEY_CONFIRMATION_REQUIRED", "OK", correlation, reference);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.CheckViolation &&
             e.MessageText is "PROVISION_SCOPE_CONFLICT" or "CREDENTIAL_INELIGIBLE")
-        { return new("failed",e.MessageText,correlation); }
+        { return new("failed", e.MessageText, correlation); }
         catch (Exception e) when (e is NpgsqlException or TimeoutException)
         { return new(committing ? "unknown" : "failed", committing ? "PROVISION_COMMIT_UNKNOWN" : "PROVISION_UNAVAILABLE", correlation); }
     }
