@@ -115,6 +115,8 @@
     "ApiOrganizationClient.cs",
     "IApiDefaultClient.cs",
     "ApiDefaultClient.cs",
+    "IApiDirectConnectionsClient.cs",
+    "ApiDirectConnectionsClient.cs",
     "Models/JsonUuid.cs",
     "Models/JsonUuid.Mutable.cs",
     "Models/JsonUuid.JsonSchema.cs",
@@ -976,6 +978,9 @@
     "Models/DirectConnectionCreateSchema.NameEntity.cs",
     "Models/DirectConnectionCreateSchema.NameEntity.Mutable.cs",
     "Models/DirectConnectionCreateSchema.NameEntity.JsonSchema.cs",
+    "Models/DirectConnectionCreateSchema.NameEntity.NotEntity.cs",
+    "Models/DirectConnectionCreateSchema.NameEntity.NotEntity.Mutable.cs",
+    "Models/DirectConnectionCreateSchema.NameEntity.NotEntity.JsonSchema.cs",
     "Models/Corvus__UnionAttribute.cs",
     "Models/CorvusJsonSchemaProgram.cs",
     "Models/CorvusJsonSchemaRegularExpressions.cs"
@@ -983,6 +988,6 @@
   "generatorVersion": "5.8.8+ce4c7ce4cf80499e40e9690bd1261c337683194a",
   "includePaths": [],
   "rootNamespace": "Crm.Client",
-  "specFileHash": "72f463d7bf3eb12070cfcd9266ff5fe66370eb59017b63ddefdf0c0aeab170bf",
+  "specFileHash": "0e9c490ed4c7dbb94076093d5d938efada8fc51ea306f1a7b7f027dda2ad8b84",
   "specVersion": "3.1"
 }

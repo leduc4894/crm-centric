@@ -77,5 +77,5 @@ internal static class DirectConnectionEndpoints
             await commit();
             context.Response.Headers.ETag = MembershipPreconditions.Format(row.Version);
             await context.Response.WriteAsJsonAsync(row, context.RequestAborted);
-        }, TenantPermission.IntegrationsInstall, StoreError);
+        }, TenantPermission.ActiveMembership, StoreError);
 }

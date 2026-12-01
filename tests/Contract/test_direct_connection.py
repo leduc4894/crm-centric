@@ -40,12 +40,16 @@ class DirectConnectionConsumerTests(unittest.TestCase):
             with self.subTest(request=request):
                 self.assertTrue(list(self.validator.iter_errors(request)))
 
+    def test_name_cannot_contain_a_null_character(self):
+        self.assertTrue(list(self.validator.iter_errors({**self.request, "name": "Tr\x00ading"})))
+
     def test_draft_operations(self):
         import yaml
         api = yaml.safe_load((SCHEMA.parent / "crm-api.openapi.yaml").read_text())
         path = "/api/v1/integrations/connections"
         for suffix, method, status in [("", "post", "201"), ("/{id}", "get", "200")]:
             operation = api["paths"][path + suffix][method]
+            self.assertEqual(["DirectConnections"], operation.get("tags"))
             self.assertEqual(["integrations.install"], operation["x-required-scopes"])
             success = operation["responses"][status]
             self.assertIn("ETag", success["headers"])

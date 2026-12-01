@@ -2940,4 +2940,351 @@ internal static class CorvusJsonSchemaRegularExpressions
     }
 
 #pragma warning restore
+
+    /// <summary>
+    /// Gets the regular expression <c>/\u0000/u</c>.
+    /// </summary>
+    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex3 => Regex3Holder.Instance;
+
+#pragma warning disable
+    /// <summary>Holds the regular expression <c>/\u0000/u</c>.</summary>
+    [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+    private static class Regex3Holder
+    {
+        /// <summary>The regular expression.</summary>
+        internal static readonly global::Corvus.Ecma262.RegularExpressions.Regex Instance = new("\\u0000", (global::Corvus.Ecma262.RegularExpressions.RegexFlags)32, global::System.TimeSpan.FromMilliseconds(1000), (global::Corvus.Ecma262.RegularExpressions.RegexEdition)1, (global::Corvus.Ecma262.RegularExpressions.RegexUnicodeVersion)17, new Bounds(), new Captures(), Compiled);
+
+        /// <summary>The program as structured code (see <see cref="global::Corvus.Ecma262.RegularExpressions.GeneratedRunner"/>).</summary>
+        [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+        private sealed class Bounds : global::Corvus.Ecma262.RegularExpressions.GeneratedRunner
+        {
+    #if NET10_0_OR_GREATER
+            /// <inheritdoc/>
+            public override bool OwnsSearch => true;
+    #endif
+
+    #if NET10_0_OR_GREATER
+            /// <summary>The search for starts, as code.</summary>
+            /// <remarks>The end is the match's where the search verified an alternative of a literal alternation, else -1.</remarks>
+            private static bool Find<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                start = -1;
+                end = -1;
+                int len = input.Length;
+                int pos = scan.Next;
+                if (pos > len - 1)
+                {
+                    return false;
+                }
+
+                int i = typeof(TUnit) == typeof(char)
+                    ? global::System.MemoryExtensions.IndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(pos), '\u0000')
+                    : global::System.MemoryExtensions.IndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(pos), (byte)0);
+                if (i < 0 || len - (pos + i) < p.Need)
+                {
+                    return false;
+                }
+
+                start = pos + i;
+                scan.Next = start + 1;
+                end = start + (typeof(TUnit) == typeof(char) ? 1 : 1);
+                return true;
+            }
+    #endif
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, int start, out int end) => Run<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, start, out end);
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, int start, out int end) => Run<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, start, out end);
+
+            private static bool Run<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+
+                if (pos < len && enc.Unit(input, pos) == 0)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto Fail;
+                }
+                st.Steps = steps;
+                end = pos;
+                return true;
+            Fail:
+                st.Steps = steps;
+                return false;
+            }
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, ref scan, out start, out end);
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, ref scan, out start, out end);
+
+            private static bool Scan<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                start = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+
+    #if NET10_0_OR_GREATER
+                while (scan.Kind == global::Corvus.Ecma262.RegularExpressions.CandidateScan.Emitted ? Find<TUnit, TEncoding>(p, st, input, ref scan, out start, out end) : global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+    #else
+                while (global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+    #endif
+                {
+    #if NET10_0_OR_GREATER
+                    if (end >= 0)
+                    {
+                        st.Steps = steps;
+                        return true;
+                    }
+
+    #endif
+                    pos = start;
+                    if (pos < len && enc.Unit(input, pos) == 0)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto Fail;
+                    }
+                    st.Steps = steps;
+                    end = pos;
+                    return true;
+                Fail:
+                    continue;
+                }
+
+                st.Steps = steps;
+                return false;
+            }
+        }
+
+        /// <summary>The program as structured code (see <see cref="global::Corvus.Ecma262.RegularExpressions.GeneratedRunner"/>).</summary>
+        [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+        private sealed class Captures : global::Corvus.Ecma262.RegularExpressions.GeneratedRunner
+        {
+    #if NET10_0_OR_GREATER
+            /// <inheritdoc/>
+            public override bool OwnsSearch => true;
+    #endif
+
+    #if NET10_0_OR_GREATER
+            /// <summary>The search for starts, as code.</summary>
+            /// <remarks>The end is the match's where the search verified an alternative of a literal alternation, else -1.</remarks>
+            private static bool Find<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                start = -1;
+                end = -1;
+                int len = input.Length;
+                int pos = scan.Next;
+                if (pos > len - 1)
+                {
+                    return false;
+                }
+
+                int i = typeof(TUnit) == typeof(char)
+                    ? global::System.MemoryExtensions.IndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(pos), '\u0000')
+                    : global::System.MemoryExtensions.IndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(pos), (byte)0);
+                if (i < 0 || len - (pos + i) < p.Need)
+                {
+                    return false;
+                }
+
+                start = pos + i;
+                scan.Next = start + 1;
+                end = start + (typeof(TUnit) == typeof(char) ? 1 : 1);
+                return true;
+            }
+    #endif
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, int start, out int end) => Run<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, start, out end);
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, int start, out int end) => Run<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, start, out end);
+
+            private static bool Run<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+
+                if (pos < len && enc.Unit(input, pos) == 0)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto Fail;
+                }
+                st.Steps = steps;
+                end = pos;
+                return true;
+            Fail:
+                st.Steps = steps;
+                return false;
+            }
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, ref scan, out start, out end);
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, ref scan, out start, out end);
+
+            private static bool Scan<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                start = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+
+    #if NET10_0_OR_GREATER
+                while (scan.Kind == global::Corvus.Ecma262.RegularExpressions.CandidateScan.Emitted ? Find<TUnit, TEncoding>(p, st, input, ref scan, out start, out end) : global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+    #else
+                while (global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+    #endif
+                {
+    #if NET10_0_OR_GREATER
+                    if (end >= 0)
+                    {
+                        st.Steps = steps;
+                        return true;
+                    }
+
+    #endif
+                    pos = start;
+                    if (pos < len && enc.Unit(input, pos) == 0)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto Fail;
+                    }
+                    st.Steps = steps;
+                    end = pos;
+                    return true;
+                Fail:
+                    continue;
+                }
+
+                st.Steps = steps;
+                return false;
+            }
+        }
+
+        /// <summary>The compiled regular expression, read by the constructor in place of the pattern.</summary>
+        internal static global::System.ReadOnlySpan<byte> Compiled => new byte[]
+        {
+            0x43, 0x52, 0x49, 0x02, 0x02, 0x40, 0x02, 0x22, 0xAA, 0x0D, 0xE1, 0xC8, 0xB1, 0x90, 0xB3, 0x8B, 0xB0, 0x84, 0xED, 0x01, 0x02, 0x01, 0x06, 0x01,
+            0x00, 0x00, 0x04, 0x01, 0x9E, 0x04, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x42, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00,
+            0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x80, 0x02, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x04, 0x18, 0x00, 0x00,
+            0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x08, 0x80, 0x80, 0x80, 0x80, 0x08, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x06, 0x00,
+            0x00, 0x01, 0x08, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x01, 0x9E, 0x04, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x80, 0x02, 0x00,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x04, 0x18, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x08, 0x80, 0x80,
+            0x80, 0x80, 0x08, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x06, 0x00, 0x00, 0x01, 0x08, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x08, 0x01, 0xCA, 0x04, 0x80, 0x04, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+            0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03,
+            0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+            0x03, 0x02, 0x02, 0x02, 0x02, 0x03, 0x02, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+            0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00,
+            0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x04, 0x05, 0x02, 0x01, 0x04, 0x05, 0x02, 0x01, 0x04, 0x05, 0x04,
+            0x03, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+
+    }
+
+#pragma warning restore
 }

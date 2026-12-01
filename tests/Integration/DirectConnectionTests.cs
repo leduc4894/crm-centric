@@ -32,12 +32,14 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var location = $"{Path}/{id:D}";
         Assert.Equal(location, created.Headers.Location?.ToString());
         Assert.NotNull(created.Headers.ETag);
-        using var read = await Send(HttpMethod.Get, location, subject: "admin", scope: Scope);
+        using var read = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
         Assert.Equal(created.Headers.ETag, read.Headers.ETag);
         Assert.Equal(await created.Content.ReadAsStringAsync(), await read.Content.ReadAsStringAsync());
         using var foreign = await Send(HttpMethod.Get, location, subject: "other", selected: other.ToString(), scope: Scope);
         await Problem(foreign, HttpStatusCode.NotFound, "NOT_FOUND");
+        using var inactive = await Send(HttpMethod.Get, location, subject: "revoked", scope: Scope);
+        await Problem(inactive, HttpStatusCode.Forbidden, "TENANT_ACCESS_DENIED");
         Assert.False(listener.Pending());
         await using var c = new NpgsqlConnection(db.MigrationConnectionString);
         await c.OpenAsync();
