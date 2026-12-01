@@ -290,4 +290,81 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         var rejected = await Assert.ThrowsAsync<PostgresException>(() => sql.ExecuteNonQueryAsync());
         Assert.Equal("INSTALLATION_PROOF_REQUIRED", rejected.MessageText);
     }
+
+    [Fact]
+    public async Task Historical_unclassified_installation_cannot_be_uninstalled()
+    {
+        var id = Guid.NewGuid();
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var seed = new NpgsqlCommand("""
+            SELECT set_config('crm.tenant_id',@selector,false);
+            INSERT INTO integration.installations(tenant_id,id) VALUES(@t,@i);
+            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id) VALUES(@t,@i,'inbound','historical');
+            """, owner);
+        seed.Parameters.AddWithValue("selector", tenant.ToString());
+        seed.Parameters.AddWithValue("t", tenant);
+        seed.Parameters.AddWithValue("i", id);
+        await seed.ExecuteNonQueryAsync();
+        using var stale = await Send(HttpMethod.Delete, Path + "/" + id, match: ["\"v2\""]);
+        await Problem(stale, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+        using var deletion = await Send(HttpMethod.Delete, Path + "/" + id, match: ["\"v1\""]);
+        await Problem(deletion, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+        seed.CommandText = """
+            SELECT i.state='discovered' AND i.revision=1 AND b.status='pending'
+                AND NOT EXISTS(SELECT FROM integration.installation_uninstalls u WHERE u.tenant_id=@t AND u.installation_id=@i)
+            FROM integration.installations i JOIN integration.credential_bindings b ON (b.tenant_id,b.installation_id)=(i.tenant_id,i.id)
+            WHERE i.tenant_id=@t AND i.id=@i
+            """;
+        Assert.Equal(true, await seed.ExecuteScalarAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_manifest_url_encoding_is_a_client_error(bool invalidUtf8)
+    {
+        byte[] bytes = invalidUtf8
+            ? [.. """{"manifestUrl":"https://demo.example.net/"""u8.ToArray(), 0xff, (byte)'"', (byte)'}']
+            : """{"manifestUrl":"https://demo.example.net/\uD800"}"""u8.ToArray();
+        using var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new("application/json");
+        using var response = await Send(HttpMethod.Post, Path, chunkedBody: content, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        await Problem(response, HttpStatusCode.BadRequest, "REQUEST_INVALID");
+        Assert.Equal(0, await Count("integration.install_requests", tenant));
+    }
+
+    [Fact]
+    public async Task Historical_snapshot_with_unrepresentable_metadata_fails_closed()
+    {
+        var id = Guid.NewGuid();
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var seed = new NpgsqlCommand("""
+            SELECT set_config('crm.tenant_id',@selector,false);
+            INSERT INTO integration.installations(tenant_id,id) VALUES(@t,@i);
+            INSERT INTO integration.manifest_snapshots(tenant_id,installation_id,manifest) VALUES(@t,@i,@bytes);
+            UPDATE integration.installations SET state='pending_approval',candidate_hash=sha256(@bytes)
+                WHERE tenant_id=@t AND id=@i;
+            """, owner);
+        seed.Parameters.AddWithValue("selector", tenant.ToString());
+        seed.Parameters.AddWithValue("t", tenant);
+        seed.Parameters.AddWithValue("i", id);
+        seed.Parameters.AddWithValue("bytes", """{"moduleId":"demo.module","version":"1.0.0"}"""u8.ToArray());
+        await seed.ExecuteNonQueryAsync();
+        foreach (var state in new[] { "pending_approval", "uninstalled" })
+        {
+            seed.CommandText = "UPDATE integration.installations SET state=@state WHERE tenant_id=@t AND id=@i";
+            if (!seed.Parameters.Contains("state")) seed.Parameters.AddWithValue("state", state);
+            else seed.Parameters["state"].Value = state;
+            await seed.ExecuteNonQueryAsync();
+            foreach (var path in new[] { Path + "/" + id, Path })
+            {
+                using var read = await Send(HttpMethod.Get, path);
+                await Problem(read, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+            }
+            using var deletion = await Send(HttpMethod.Delete, Path + "/" + id, match: ["\"v1\""]);
+            await Problem(deletion, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+        }
+    }
 }
