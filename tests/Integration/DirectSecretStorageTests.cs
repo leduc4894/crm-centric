@@ -14,6 +14,94 @@ namespace Integration;
 
 public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
 {
+    private sealed class HoldAfterCommittedWrite(IDirectOperationSecretStore inner) : IDirectOperationSecretStore
+    {
+        private readonly TaskCompletionSource written = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Written => written.Task;
+        public void Release() => release.TrySetResult();
+        public Task<SecretResult> ReadAsync(Guid operation, CancellationToken ct) => inner.ReadAsync(operation, ct);
+        public async Task<SecretResult> CreateAsync(Guid operation, ReadOnlyMemory<byte> value, CancellationToken ct)
+        {
+            var result = await inner.CreateAsync(operation, value, ct);
+            if (result.Status == SecretStatus.Success)
+            {
+                written.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task OperatorRestoreLockWaitsForCommittedBaoWriteUntilLeaseReleased()
+    {
+        var (connection, identity) = await DirectSetupAsync();
+        using (identity)
+        {
+            await using var worker = await CreateWorkerAsync();
+            var store = new OpenBaoDirectSecretStore(identity, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            var held = new HoldAfterCommittedWrite(store);
+            var directory = Directory.CreateDirectory(Path.Combine("/dev/shm", "direct-post-write-" + Guid.NewGuid().ToString("N")));
+            async Task Root(string command, params string[] args) => await ContainerImages.Docker(["run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={directory.FullName},target=/fence", "--entrypoint", "/bin/sh", ContainerImages.Pins["POSTGRES_IMAGE"], "-c", command, "sh", .. args]);
+            await Root("chown 0:0 /fence && chmod 755 /fence && touch /fence/lock && chmod 644 /fence/lock");
+            using var fence = new DirectRestoreFence(directory.FullName);
+            await Root("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant", fence.Challenge, new string('a', 64));
+            var snapshot = await bao.SnapshotAsync();
+            async Task Pg(params string[] args)
+            {
+                var result = await ContainerImages.Docker(false, ["exec", "-u", "postgres", postgres.Container.Id, .. args]);
+                Assert.Equal(0, result.ExitCode);
+            }
+            await Pg("sh", "-c", "umask 077 && exec pg_dump -Fc -f /dev/shm/direct-post-write.dump \"$1\"", "pg_dump", postgres.DatabaseName);
+            try
+            {
+                var provisioner = new DirectCredentialProvisioner(database, worker, (_,_,_) => held, key);
+                var save = Task.Run(async () =>
+                {
+                    using var lease = fence.TryAcquire();
+                    Assert.NotNull(lease);
+                    return await provisioner.SaveAsync("issuer", "subject", tenant, connection, "inbound-hmac", Guid.NewGuid(), 1, value, default);
+                });
+                try
+                {
+                    await held.Written.WaitAsync(TimeSpan.FromSeconds(30));
+                    var exclusive = ContainerImages.Docker("run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={directory.FullName},target=/fence", "--entrypoint", "/usr/bin/flock", ContainerImages.Pins["POSTGRES_IMAGE"], "-x", "/fence/lock", "/bin/sh", "-c", "touch /fence/held; while [ ! -e /fence/release ]; do sleep 1; done");
+                    try
+                    {
+                        await Task.Delay(1500);
+                        Assert.False(File.Exists(Path.Combine(directory.FullName, "held")));
+                        held.Release();
+                        Assert.Equal("published", (await save.WaitAsync(TimeSpan.FromSeconds(30))).State);
+                        var deadline = DateTime.UtcNow.AddSeconds(20);
+                        while (!File.Exists(Path.Combine(directory.FullName, "held")) && DateTime.UtcNow < deadline) await Task.Delay(100);
+                        Assert.True(File.Exists(Path.Combine(directory.FullName, "held")));
+                        await Root("rm -f /fence/grant");
+                        Assert.Null(fence.TryAcquire());
+                        await using var restoredBao = await bao.RestoreToIsolatedTargetAsync(snapshot);
+                        await restoredBao.UnsealAsync();
+                        await Pg("createdb", "direct_post_write");
+                        await Pg("pg_restore", "--exit-on-error", "-d", "direct_post_write", "/dev/shm/direct-post-write.dump");
+                        var recovered = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString) { Database = "direct_post_write" };
+                        await using var restored = new NpgsqlConnection(recovered.ConnectionString);
+                        await restored.OpenAsync();
+                        var script = await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root, "infra/openbao/quarantine-restored-direct-credentials.sql"));
+                        await using (var quarantine = new NpgsqlCommand(script, restored)) await quarantine.ExecuteNonQueryAsync();
+                        await using var check = new NpgsqlCommand("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'", restored);
+                        Assert.Equal(0L, await check.ExecuteScalarAsync());
+                    }
+                    finally { held.Release(); await Root("touch /fence/release"); await exclusive.WaitAsync(TimeSpan.FromSeconds(30)); }
+                }
+                finally { held.Release(); }
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(snapshot);
+                await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release && chown \"$1:$2\" /fence", ContainerImages.RuntimeUid, ContainerImages.RuntimeGid);
+                directory.Delete();
+            }
+        }
+    }
     [Fact]
     public async Task ProvisionerUsesSeparateCreateOnlyAndReadOnlyBaoIdentities()
     {
