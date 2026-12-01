@@ -52,7 +52,7 @@ public sealed class SecretBindingStore(NpgsqlDataSource database)
     private static bool ValidKey(string? value) => value is { Length: >= 1 and <= 64 }
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-    private static bool ValidManagementScope(string? issuer, string? subject, Guid tenant, Guid installation) =>
+    internal static bool ValidManagementScope(string? issuer, string? subject, Guid tenant, Guid installation) =>
         tenant != Guid.Empty && installation != Guid.Empty && ValidIdentityPart(issuer, 2048) && ValidIdentityPart(subject, 256);
 
     private static bool ValidIdentityPart(string? value, int maxCharacters)
@@ -87,7 +87,7 @@ public sealed class SecretBindingStore(NpgsqlDataSource database)
         catch (NpgsqlException) { return new(null, "BINDING_UNAVAILABLE", correlation); }
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, string sql, params object[] values)
+    internal static NpgsqlCommand Command(NpgsqlConnection connection, string sql, params object[] values)
     {
         var command = new NpgsqlCommand(sql, connection);
         foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });

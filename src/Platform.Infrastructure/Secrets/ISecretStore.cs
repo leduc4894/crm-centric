@@ -14,9 +14,11 @@ public enum SecretStatus { Success, NotFound, Denied, Unavailable, OperatorRequi
 
 public sealed class SecretResult
 {
-    internal SecretResult(SecretStatus status, string reason, Guid correlationId, ReadOnlyMemory<byte> value = default)
-        => (Status, Reason, CorrelationId, Value) = (status, reason, correlationId, value);
+    internal SecretResult(SecretStatus status, string reason, Guid correlationId, ReadOnlyMemory<byte> value = default, Guid? operationId = null, int? version = null)
+        => (Status, Reason, CorrelationId, Value, OperationId, Version) = (status, reason, correlationId, value, operationId, version);
 
+    public Guid? OperationId { get; }
+    public int? Version { get; }
     public SecretStatus Status { get; }
     public string Reason { get; }
     public Guid CorrelationId { get; }
@@ -28,4 +30,10 @@ public interface ISecretStore
     Task<SecretResult> ReadAsync(SecretReference reference, CancellationToken ct);
     Task<SecretResult> WriteAsync(SecretReference reference, ReadOnlyMemory<byte> value, CancellationToken ct);
     Task<SecretResult> RevokeAsync(SecretReference reference, CancellationToken ct);
+}
+
+public interface IOperationSecretStore
+{
+    Task<SecretResult> ReadAsync(SecretReference reference, CancellationToken ct);
+    Task<SecretResult> CreateOwnedAsync(SecretReference reference, Guid operationId, ReadOnlyMemory<byte> value, CancellationToken ct);
 }

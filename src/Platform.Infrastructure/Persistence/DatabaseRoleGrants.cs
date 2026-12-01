@@ -9,6 +9,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
+            GRANT EXECUTE ON FUNCTION platform.secret_intent(uuid,uuid,text,uuid,bytea,text,text,uuid), platform.claim_secret_intent(uuid,uuid,uuid,text,text,uuid), platform.finish_secret_intent(uuid,uuid,uuid,text,text,uuid,text,uuid) TO {role};
             GRANT EXECUTE ON FUNCTION platform.create_secret_binding(uuid,uuid,text,text,text,text,uuid), platform.read_secret_binding(uuid,uuid,uuid,text,text), platform.inbound_binding(uuid,text) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
             GRANT SELECT, INSERT, UPDATE ON crm.contacts TO {role};
@@ -74,7 +75,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
