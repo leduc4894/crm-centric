@@ -16,6 +16,50 @@ public sealed class MigrationTests : IAsyncLifetime
     public Task DisposeAsync() => database.DisposeAsync();
 
     [Theory]
+    [InlineData("integration", "INSERT,UPDATE", "TABLES")]
+    [InlineData("platform", "EXECUTE", "FUNCTIONS")]
+    public async Task Operator_scope_migration_rejects_named_default_acl_atomically(string schema, string privileges, string objects)
+    {
+        await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201038000_ProvedInboundLineage");
+        var grantee = PostgresFixture.Quote(database.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(owner, $"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT {privileges} ON {objects} TO {grantee}");
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Equal("PROVISION_SCOPE_ACL_INVALID", error.MessageText);
+        await using var check = new NpgsqlCommand("SELECT to_regclass('integration.operator_provision_scopes') IS NULL",owner);
+        Assert.Equal(true, await check.ExecuteScalarAsync());
+        await PostgresFixture.ExecuteAsync(owner,$"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE {privileges} ON {objects} FROM {grantee}");
+        await migrator.MigrateAsync();
+    }
+
+    [Fact]
+    public async Task Operator_scope_forward_upgrade_rejects_column_grants_atomically()
+    {
+        await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201039000_OperatorProvisionIntent");
+        var grantee = PostgresFixture.Quote(database.ApplicationRole);
+        await PostgresFixture.ExecuteAsync(owner,$"GRANT UPDATE(subject) ON integration.operator_provision_scopes TO {grantee}");
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Equal("PROVISION_SCOPE_ACL_INVALID",error.MessageText);
+        await PostgresFixture.ExecuteAsync(owner,$"REVOKE UPDATE(subject) ON integration.operator_provision_scopes FROM {grantee}");
+        await migrator.MigrateAsync();
+        await using var check = new NpgsqlCommand("""
+            SELECT prosrc LIKE '%FROM pg_catalog.pg_roles%' AND prosrc NOT LIKE '%session_user::regrole%'
+                AND prosrc NOT SIMILAR TO '%FROM pg_(roles|auth_members|namespace|proc|class) %'
+            FROM pg_catalog.pg_proc WHERE oid='platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)'::regprocedure
+            """,owner);
+        Assert.Equal(true,await check.ExecuteScalarAsync());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Empty_provenance_rollback_restores_only_previous_staging_grants(bool historicalWithoutInventory)

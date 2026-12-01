@@ -18,7 +18,7 @@ public sealed partial class InstallationChallengeWorkerTests
     public async Task Enrolled_operator_replays_lost_commit_and_writes_one_scoped_key(bool rotation)
     {
         var intent = Guid.NewGuid();
-        var payload = RandomNumberGenerator.GetBytes(32);
+        var payload = RandomNumberGenerator.GetBytes(rotation ? 32 : 256 * 1024);
         Guid? previous = null;
         if (rotation)
         {
@@ -30,20 +30,20 @@ public sealed partial class InstallationChallengeWorkerTests
             Assert.Equal("INSTALLATION_ACTIVATED", (await dispatch.ProcessAsync(tenant, default)).Reason);
             previous = Assert.IsType<Guid>(await Sql("SELECT credential_reference FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, approved));
         }
-        var role = "enrolled_provisioner";
+        var role = "Enrolled_Provisioner";
         var settings = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
         { Username = role, Password = Guid.NewGuid().ToString("N"), Pooling = false };
         await using var admin = new NpgsqlConnection(postgres.AdminConnectionString);
         await admin.OpenAsync();
         await PostgresFixture.ExecuteAsync(admin, $"""
-            CREATE ROLE enrolled_provisioner LOGIN PASSWORD '{settings.Password}';
-            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO enrolled_provisioner;
-            GRANT USAGE ON SCHEMA platform TO enrolled_provisioner;
-            GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO enrolled_provisioner;
+            CREATE ROLE "Enrolled_Provisioner" LOGIN PASSWORD '{settings.Password}';
+            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO "Enrolled_Provisioner";
+            GRANT USAGE ON SCHEMA platform TO "Enrolled_Provisioner";
+            GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO "Enrolled_Provisioner";
             """);
         await Sql("""
             INSERT INTO integration.operator_provision_scopes(login_oid,login_name,tenant_id,installation_id,operation_id,issuer,subject,predecessor)
-            VALUES ('enrolled_provisioner'::regrole::oid,'enrolled_provisioner',$1,$2,$3,'issuer','subject',$4::uuid)
+            VALUES ('"Enrolled_Provisioner"'::regrole::oid,'Enrolled_Provisioner',$1,$2,$3,'issuer','subject',$4::uuid)
             """, tenant, installation, intent, (object?)previous ?? DBNull.Value);
         if (!rotation)
         {
@@ -52,7 +52,7 @@ public sealed partial class InstallationChallengeWorkerTests
         }
         Assert.Equal(false, await Sql("""
             SELECT EXISTS(SELECT FROM pg_proc p WHERE p.pronamespace='platform'::regnamespace
-                AND p.proname<>'operator_provision_intent' AND has_function_privilege('enrolled_provisioner',p.oid,'EXECUTE'))
+                AND p.proname<>'operator_provision_intent' AND has_function_privilege('Enrolled_Provisioner',p.oid,'EXECUTE'))
             """));
         var folder = Directory.CreateTempSubdirectory("provision-cli-");
         var env = new Dictionary<string, string?>();
@@ -78,6 +78,10 @@ public sealed partial class InstallationChallengeWorkerTests
             Mount("MacKeyFile", key);
             Mount("ProvisionedKeyFile", payload);
             Assert.Equal("PROVISION_INVALID", Reason(await Run("unsupported", tenant, installation)));
+            Mount("ProvisionedKeyFile", new byte[256 * 1024 + 1]);
+            Assert.Equal("PROVISION_FILE_TOO_LARGE", Reason(await Run("stage",tenant,installation)));
+            Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.credential_bindings WHERE tenant_id=$1 AND operation_id=$2",tenant,intent));
+            Mount("ProvisionedKeyFile", payload);
             var otherTenant = Guid.NewGuid();
             var otherInstallation = Guid.NewGuid();
             await Sql("SELECT platform.create_tenant_with_owner($1,'Other','issuer','subject','test')", otherTenant);
@@ -87,9 +91,9 @@ public sealed partial class InstallationChallengeWorkerTests
             Assert.Equal("PROVISION_NOT_FOUND", Reason(await Run("stage", otherTenant, otherInstallation)));
             Assert.Equal("PROVISION_NOT_FOUND", Reason(await Run("stage", Guid.NewGuid(), installation)));
             Assert.Equal("PROVISION_NOT_FOUND", Reason(await Run("stage", tenant, Guid.NewGuid())));
-            await PostgresFixture.ExecuteAsync(admin, "GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO enrolled_provisioner");
+            await PostgresFixture.ExecuteAsync(admin, "GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO \"Enrolled_Provisioner\"");
             Assert.Equal("PROVISION_NOT_FOUND", Reason(await Run("stage", tenant, installation)));
-            await PostgresFixture.ExecuteAsync(admin, "REVOKE EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) FROM enrolled_provisioner");
+            await PostgresFixture.ExecuteAsync(admin, "REVOKE EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) FROM \"Enrolled_Provisioner\"");
             await Sql("""
                 CREATE FUNCTION integration.hold_stage_commit() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN PERFORM pg_advisory_xact_lock(69231); RETURN NULL; END $$;
@@ -103,7 +107,7 @@ public sealed partial class InstallationChallengeWorkerTests
             var lost = Run("stage", tenant, installation);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await using var blocked = new NpgsqlCommand("""
-                SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='enrolled_provisioner'
+                SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='Enrolled_Provisioner'
                     AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) AND lower(trim(query)) LIKE 'commit%')
                 """, admin);
             while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
