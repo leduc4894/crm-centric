@@ -16,3 +16,9 @@ Implementation files are DatabaseRoleGrants.cs, 20261201010000_IntegrationBindin
 - Staged whitespace check passed. No outstanding task implementation changes.
 
 Full suite, DemoModule E2E, concurrent event duplicate, outage/recovery and restore drills were not run in this slice. Production approval remains pending the OpenBao patch. Next review Task 3 before proceeding to Task 4's operation ownership, fencing, reconciliation and safe activation. The installation table currently provides identity and tenant ownership. Catalog/manifest and installation management belong to later slices.
+
+## Review round 1
+
+Commit `4abd00e` addresses the review finding that malformed arguments could escape without correlation. SecretBindingStore validates actor strings, tenant and installation IDs, reference IDs, direction and the contractual ASCII key syntax before opening the connection. Invalid pre-auth requests return `WEBHOOK_AUTH_INVALID`. Malformed management requests return `BINDING_INVALID`. Both include a fresh correlation ID. The implementation preserves Unicode identities and applies PostgreSQL's character length limits.
+
+SecretBindingTests adds a real-PostgreSQL regression for the original null-key failure and uses a disposed data source to verify early rejection independently of database availability. RED with `.local/ci-dotnet/dotnet test tests/Integration -c Release --no-restore --filter FullyQualifiedName~MalformedBindingArguments` failed 1/1 with Npgsql InvalidOperationException for the untyped null parameter. GREEN with the same command filtered to `FullyQualifiedName~SecretBindingTests` passed 8/8 in 31 seconds. Staged whitespace check passed. The broader migration suite and wave drills were not rerun for this store-only repair. Next verify the review fix. The separate low-priority coverage observation remains tracked for follow-up.
