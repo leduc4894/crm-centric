@@ -97,8 +97,12 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         Assert.Equal(scenario == "valid" ? 0L : 1L, await Sql("SELECT count(*) FROM integration.challenge_remediations WHERE tenant_id=$1 AND operation_id=$2 AND reason=$3", tenant, op, expected));
     }
 
-    [Fact]
-    public async Task Receipt_rotation_stages_only_the_replacement_for_operator_confirmation()
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("wrong-key")]
+    [InlineData("revoke-in-flight")]
+    [InlineData("supersede")]
+    public async Task Receipt_rotation_stages_only_the_replacement_for_operator_confirmation(string scenario)
     {
         var approved = await ApproveAsync();
         await using var db = await WorkerLogin();
@@ -123,10 +127,38 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         var rotation = Assert.IsType<Guid>(await Sql(
             "SELECT operation_id FROM integration.installation_challenges WHERE tenant_id=$1 AND credential_reference=$2 AND status='pending'", tenant, reference.Id));
         Assert.Equal("CHALLENGE_PREPARED", (await PrepareAsync(rotation)).Reason);
-        await using var replacementReceiver = SignedReceiver(() => Task.CompletedTask, replacement, fresh);
+        if (scenario == "supersede")
+        {
+            Assert.Equal("revoked", (await lifecycle.RevokeAsync("issuer", "subject", tenant, installation, reference, default)).State);
+            var next = Guid.NewGuid();
+            var nextKey = RandomNumberGenerator.GetBytes(32);
+            var nextIntent = await lifecycle.RotateAsync("issuer", "subject", tenant, installation, previous, SecretDirection.Inbound, next, nextKey, default);
+            var nextRef = Assert.IsType<SecretReference>(nextIntent.Reference);
+            Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, nextRef.Id, next, nextKey, default)).State);
+            Assert.Equal("invalidated", await Sql("SELECT status FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, rotation));
+            Assert.Equal(true, await Sql("""
+                SELECT m.successor_operation=j.operation_id FROM integration.challenge_remediations m JOIN integration.installation_challenges j
+                  ON (m.tenant_id,m.operation_id)=(j.tenant_id,j.predecessor_operation) WHERE m.tenant_id=$1 AND m.operation_id=$2 AND j.credential_reference=$3
+                """, tenant, rotation, nextRef.Id));
+            return;
+        }
+        await using var replacementReceiver = SignedReceiver(async () =>
+        {
+            if (scenario == "revoke-in-flight")
+                Assert.Equal("revoked", (await lifecycle.RevokeAsync("issuer", "subject", tenant, installation, previous, default)).State);
+        }, replacement, scenario == "wrong-key" ? value : fresh);
         await replacementReceiver.StartAsync();
         var rotationWorker = new InstallationChallengeWorker(db, replacementReceiver.Policy(privateOrigin: true));
-        Assert.Equal("INSTALLATION_ACTIVATED", (await rotationWorker.ProcessAsync(tenant, default)).Reason);
+        var outcome = await rotationWorker.ProcessAsync(tenant, default);
+        if (scenario != "valid")
+        {
+            Assert.Equal(scenario == "wrong-key" ? "CHALLENGE_PROOF_INVALID" : "CHALLENGE_BINDING_INVALID", outcome.Reason);
+            Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
+            Assert.Equal(scenario == "wrong-key" ? SecretStatus.Success : SecretStatus.Denied,
+                (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
+            return;
+        }
+        Assert.Equal("INSTALLATION_ACTIVATED", outcome.Reason);
         Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
         Assert.Equal(true, await Sql("""
             SELECT expires_at BETWEEN clock_timestamp()+interval '23 hours 59 minutes' AND clock_timestamp()+interval '24 hours'
