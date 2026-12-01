@@ -55,11 +55,14 @@ public abstract class SecretStoreIntegrationFixture : IAsyncLifetime
 
     protected Task AttachTrustAsync() => TrustedInstallationFixture.AttachAsync(owner, tenant, installation, operation.ToString());
 
-    protected async Task<(string RoleId,string Wrapper)> ReadOnlyChallengeCredentialsAsync(SecretReference reference)
+    protected Task<(string RoleId,string Wrapper)> ReadOnlyChallengeCredentialsAsync(SecretReference reference) =>
+        ExactPathCredentialsAsync(reference, "challenge-reader", false);
+
+    protected async Task<(string RoleId,string Wrapper)> ExactPathCredentialsAsync(SecretReference reference, string roleName, bool writer)
     {
-        const string roleName = "challenge-reader";
+        var capabilities = writer ? "\"read\",\"create\"" : "\"read\"";
         await Configure("sys/policies/acl/"+roleName,new { policy =
-            $"path \"secret/data/inbound/{tenant:D}/{installation:D}/{reference.Id:D}\" {{ capabilities = [\"read\"] }}" });
+            $"path \"secret/data/inbound/{tenant:D}/{installation:D}/{reference.Id:D}\" {{ capabilities = [{capabilities}] }}" });
         await Configure("auth/approle/role/"+roleName,new { token_policies=roleName,token_ttl=900,token_max_ttl=3600,secret_id_num_uses=1,secret_id_ttl=300 });
         var role=await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/"+roleName+"/role-id");
         using var wrap=new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/"+roleName+"/secret-id");
