@@ -25,15 +25,14 @@ public sealed class ManifestProvenance : Migration
         CREATE POLICY proof_append ON integration.manifest_proofs FOR INSERT
             WITH CHECK(tenant_id=nullif(current_setting('crm.tenant_id',true),'')::uuid);
         CREATE INDEX manifest_proof_publisher ON integration.manifest_proofs(module_id,key_id,key_fingerprint);
-        -- Remove the old app-role grants on systems already running the previous migration.
-        DO $revoke$ DECLARE role_name text; BEGIN
-            FOR role_name IN SELECT r.rolname FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
-                JOIN pg_roles r ON r.oid=a.grantee WHERE p.oid=
-                'platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)'::regprocedure
-                AND a.grantee<>p.proowner AND a.privilege_type='EXECUTE'
-            LOOP EXECUTE format('REVOKE EXECUTE ON FUNCTION platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid) FROM %I',role_name);
-            END LOOP;
-        END $revoke$;
+        -- Private migration metadata, independent of tenant data. A recreated role with the
+        -- same name has a different OID and cannot acquire its predecessor's staging grant.
+        CREATE TABLE integration.staging_rollback_roles(role_oid oid PRIMARY KEY);
+        REVOKE ALL ON integration.staging_rollback_roles FROM PUBLIC;
+        INSERT INTO integration.staging_rollback_roles
+            SELECT DISTINCT a.grantee FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+            WHERE p.oid='platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)'::regprocedure
+                AND a.grantee NOT IN (0,p.proowner) AND a.privilege_type='EXECUTE';
         CREATE FUNCTION platform.stage_verified_release(t uuid,i uuid,m bytea,bundle jsonb,module text,k text,
             fingerprint bytea,source text,signature_envelope bytea,iss text,sub text,c uuid)
         RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
@@ -52,6 +51,14 @@ public sealed class ManifestProvenance : Migration
             RETURN outcome;
         END $f$;
         REVOKE ALL ON FUNCTION platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid) FROM PUBLIC;
+        DO $transfer$ DECLARE role_name text; BEGIN
+            FOR role_name IN SELECT r.rolname FROM integration.staging_rollback_roles prior
+                JOIN pg_roles r ON r.oid=prior.role_oid
+            LOOP
+                EXECUTE format('GRANT EXECUTE ON FUNCTION platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid) TO %I',role_name);
+                EXECUTE format('REVOKE EXECUTE ON FUNCTION platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid) FROM %I',role_name);
+            END LOOP;
+        END $transfer$;
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
@@ -60,6 +67,21 @@ public sealed class ManifestProvenance : Migration
         DO $f$ BEGIN
             IF EXISTS(SELECT FROM integration.manifest_proofs) THEN RAISE EXCEPTION 'manifest proofs exist; use a forward fix'; END IF;
         END $f$;
+        -- The original migration did not record its old ACL. An operator can recover
+        -- that historical case using the prior release's configured role bootstrap.
+        DO $restore$ DECLARE role_name text; BEGIN
+            IF to_regclass('integration.staging_rollback_roles') IS NOT NULL THEN
+                FOR role_name IN SELECT r.rolname FROM integration.staging_rollback_roles prior
+                    JOIN pg_roles r ON r.oid=prior.role_oid
+                    JOIN pg_proc p ON p.oid='platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid)'::regprocedure
+                    CROSS JOIN LATERAL aclexplode(p.proacl) a
+                    WHERE a.grantee=prior.role_oid AND a.privilege_type='EXECUTE'
+                LOOP
+                    EXECUTE format('GRANT EXECUTE ON FUNCTION platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid) TO %I',role_name);
+                END LOOP;
+            END IF;
+        END $restore$;
+        DROP TABLE IF EXISTS integration.staging_rollback_roles;
         DROP FUNCTION platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid);
         DROP TABLE integration.manifest_proofs;
         """);

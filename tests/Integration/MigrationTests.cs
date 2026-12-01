@@ -15,6 +15,59 @@ public sealed class MigrationTests : IAsyncLifetime
     public Task InitializeAsync() => database.InitializeAsync();
     public Task DisposeAsync() => database.DisposeAsync();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Empty_provenance_rollback_restores_only_previous_staging_grants(bool historicalWithoutInventory)
+    {
+        const string previous = "20261201015000_StageManifestRelease";
+        const string legacy = "platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)";
+        const string wrapper = "platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid)";
+        await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var admin = new NpgsqlConnection(database.AdminConnectionString);
+        await admin.OpenAsync();
+        string later = "later_" + Guid.NewGuid().ToString("N"), revoked = "revoked_" + Guid.NewGuid().ToString("N");
+        await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {later}; CREATE ROLE {revoked}");
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(previous);
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT EXECUTE ON FUNCTION {legacy} TO {PostgresFixture.Quote(database.ApplicationRole)}, {revoked}");
+        async Task<bool> HasGrant(string role, string function)
+        {
+            await using var cmd = new NpgsqlCommand("SELECT has_function_privilege($1,$2,'EXECUTE')", owner);
+            cmd.Parameters.Add(new NpgsqlParameter { Value=role });
+            cmd.Parameters.Add(new NpgsqlParameter { Value=function });
+            return (bool)(await cmd.ExecuteScalarAsync())!;
+        }
+        await migrator.MigrateAsync();
+        Assert.False(await HasGrant(database.ApplicationRole, legacy));
+        Assert.True(await HasGrant(revoked, wrapper));
+        await DatabaseRoleGrants.ApplyAsync(owner, database.ApplicationRole, default);
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT EXECUTE ON FUNCTION {wrapper} TO {later}; REVOKE EXECUTE ON FUNCTION {wrapper} FROM {revoked}");
+        if (historicalWithoutInventory)
+            await PostgresFixture.ExecuteAsync(owner, "DROP TABLE integration.staging_rollback_roles");
+        await migrator.MigrateAsync(previous);
+        if (historicalWithoutInventory)
+        {
+            Assert.False(await HasGrant(database.ApplicationRole, legacy));
+            // Recovery runbook uses the single role independently verified against prior release configuration.
+            await PostgresFixture.ExecuteAsync(owner, $"GRANT EXECUTE ON FUNCTION {legacy} TO {PostgresFixture.Quote(database.ApplicationRole)}");
+        }
+        Assert.True(await HasGrant(database.ApplicationRole, legacy));
+        Assert.False(await HasGrant(later, legacy));
+        Assert.False(await HasGrant(revoked, legacy));
+        Assert.False(await HasGrant("public", legacy));
+        await using var runtime = new NpgsqlConnection(database.ApplicationConnectionString);
+        await runtime.OpenAsync();
+        await using var stage = new NpgsqlCommand("""
+            SELECT platform.stage_manifest_release(gen_random_uuid(),gen_random_uuid(),'{}'::bytea,'[]'::jsonb,
+                'issuer','unbound',gen_random_uuid())
+            """, runtime);
+        Assert.Equal("INSTALLATION_FORBIDDEN", await stage.ExecuteScalarAsync());
+    }
+
     [Fact]
     public async Task Up_creates_platform_schema_and_history()
     {
