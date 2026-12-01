@@ -75,6 +75,35 @@ using (PlatformLogging.BeginOperation(app.Logger, "crm-api", "startup", Guid.New
 app.UseOperationalErrors();
 System.Net.IPAddress.TryParse(app.Configuration["Invites:TrustedTlsProxy"], out var trustedTlsProxy);
 var automaticForwarding = string.Equals(app.Configuration["FORWARDEDHEADERS_ENABLED"], "true", StringComparison.OrdinalIgnoreCase);
+System.Net.IPAddress.TryParse(app.Configuration["DirectCredentials:TrustedTlsProxy"], out var credentialTlsProxy);
+app.Use(async (context, next) =>
+{
+    var segments = context.Request.Path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries) ?? [];
+    var credentialPath = segments.Length >= 6 &&
+        segments[0].Equals("api", StringComparison.OrdinalIgnoreCase) &&
+        segments[1].Equals("v1", StringComparison.OrdinalIgnoreCase) &&
+        segments[2].Equals("integrations", StringComparison.OrdinalIgnoreCase) &&
+        segments[3].Equals("connections", StringComparison.OrdinalIgnoreCase) &&
+        (segments[5].Equals("credentials", StringComparison.OrdinalIgnoreCase) ||
+         segments[5].Equals("credential-operations", StringComparison.OrdinalIgnoreCase));
+    if (credentialPath)
+    {
+        if (automaticForwarding)
+        {
+            await OperationalErrors.WriteProblemAsync(context, 503, "TLS_CONFIGURATION_INVALID", context.RequestAborted);
+            return;
+        }
+        var peer = context.Connection.RemoteIpAddress;
+        var viaTlsProxy = credentialTlsProxy is not null && peer?.MapToIPv6().Equals(credentialTlsProxy.MapToIPv6()) == true &&
+            context.Request.Headers["X-Forwarded-Proto"] is { Count: 1 } proto && proto[0] == "https";
+        if (!context.Request.IsHttps && !viaTlsProxy)
+        {
+            await OperationalErrors.WriteProblemAsync(context, 400, "HTTPS_REQUIRED", context.RequestAborted);
+            return;
+        }
+    }
+    await next();
+});
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/v1/invites"))
