@@ -13,6 +13,7 @@ internal sealed record InstallationChallenge(Guid TenantId, Guid InstallationId,
         if (IssuedAt < 0 || ExpiresAt < 300 || ExpiresAt - 300 != IssuedAt ||
             !Regex.IsMatch(Source, @"\A/modules/[a-z0-9]+(?:\.[a-z0-9-]+)+/installations/" + InstallationId + @"\z") ||
             !Regex.IsMatch(KeyId, @"\A[A-Za-z0-9_-]{1,64}\z") ||
+            !Regex.IsMatch(Origin, @"\Ahttps://(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?\z") ||
             !Uri.TryCreate(Origin, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
             EndpointPolicy.CanonicalOrigin(uri) != Origin || !IsDigest(ManifestHash) || !IsDigest(Nonce) || key.Length < 32)
             return "CHALLENGE_BINDING_INVALID";

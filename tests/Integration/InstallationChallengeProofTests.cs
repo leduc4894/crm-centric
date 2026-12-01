@@ -32,12 +32,30 @@ public sealed class InstallationChallengeProofTests
         Assert.Equal("CHALLENGE_BINDING_INVALID", Challenge.Verify(response, new byte[31], 1700000299));
     }
 
+    [Fact]
+    public void Rejects_underscore_in_pending_origin_before_using_the_key()
+    {
+        var response = JsonSerializer.SerializeToUtf8Bytes(new { challengeId = ChallengeId, proof = Proof });
+        var challenge = Challenge with { Origin = "https://demo_test.example" };
+        Assert.Equal("CHALLENGE_BINDING_INVALID", challenge.Verify(response, Key, 1700000299));
+    }
+
+    [Theory]
+    [InlineData("challengeId")]
+    [InlineData("proof")]
+    [InlineData("pr\\u006fof")]
+    [InlineData("extra")]
+    public void Additional_response_field_invalidates_otherwise_valid_vector(string field)
+    {
+        var additional = field == "challengeId" ? ChallengeId.ToString() : Proof;
+        var body = $$"""{"challengeId":"{{ChallengeId}}","proof":"{{Proof}}","{{field}}":"{{additional}}"}""";
+        Assert.Equal("CHALLENGE_RESPONSE_INVALID", Challenge.Verify(Encoding.UTF8.GetBytes(body), Key, 1700000299));
+    }
+
     [Theory]
     [InlineData("[]")]
     [InlineData("{}")]
     [InlineData("{\"challengeId\":null,\"proof\":0}")]
-    [InlineData("{\"challengeId\":\"x\",\"challengeId\":\"y\"}")]
-    [InlineData("{\"challengeId\":\"x\",\"proof\":\"x\",\"extra\":1}")]
     public void Malformed_response_fails_closed(string value) =>
         Assert.Equal("CHALLENGE_RESPONSE_INVALID", Challenge.Verify(Encoding.UTF8.GetBytes(value), Key, 1700000299));
 }
