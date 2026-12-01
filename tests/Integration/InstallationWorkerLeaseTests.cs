@@ -74,6 +74,28 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
     private enum HealthInterruption { RevokeBeforeSpend, LoseAcknowledgement, ExpireAfterSpend }
 
     [Fact]
+    public async Task Truncate_without_activation_hold_preserves_callers_tenant_context()
+    {
+        await Exec(owner,"SELECT platform.create_tenant_with_owner($1,'Another','issuer','subject','fixture')",other);
+        await using var login=await CreateAuthorityLoginAsync("truncate_"+Guid.NewGuid().ToString("N"));
+        var role=PostgresFixture.Quote(login.UserName!);
+        await Exec(admin,$"GRANT USAGE ON SCHEMA platform TO {role}; GRANT TRUNCATE ON ALL TABLES IN SCHEMA platform TO {role}");
+        await Exec(login,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        await using (var transaction=await login.BeginTransactionAsync())
+        {
+            await Exec(login,"TRUNCATE platform.installations CASCADE");
+            Assert.Equal(other.ToString(),await Exec(login,"SELECT current_setting('crm.tenant_id',true)"));
+            await transaction.RollbackAsync();
+        }
+        await using (var transaction=await login.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead))
+        {
+            var denied=await Assert.ThrowsAsync<PostgresException>(()=>Exec(login,"TRUNCATE platform.installations CASCADE"));
+            Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",denied.MessageText);
+            await transaction.RollbackAsync();
+        }
+    }
+
+    [Fact]
     public async Task Activation_hold_survives_other_tenant_and_refuses_downgrade()
     {
         var installation=Assert.IsType<Guid>(await Exec(owner,"SELECT installation_id FROM platform.installation_work WHERE id=$1",work));
@@ -87,6 +109,16 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
             RETURNING activation_hold IS NULL
             """,other,installation,Guid.NewGuid(),Guid.NewGuid()));
         Assert.Equal(true,await Exec(owner,"DELETE FROM platform.installations WHERE tenant_id=$1 AND id=$2 RETURNING true",other,installation));
+        Assert.Equal(true,await Exec(owner,"""
+            SELECT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='platform.installations'::regclass
+                AND tgname='preserve_installations_on_truncate' AND tgenabled='A' AND tgtype=34)
+            """));
+        await using var truncateLogin=await CreateAuthorityLoginAsync("truncate_"+Guid.NewGuid().ToString("N"));
+        var truncateRole=PostgresFixture.Quote(truncateLogin.UserName!);
+        await Exec(admin,$"GRANT USAGE ON SCHEMA platform TO {truncateRole}; GRANT TRUNCATE ON ALL TABLES IN SCHEMA platform TO {truncateRole}");
+        await Exec(truncateLogin,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        var truncation=await Assert.ThrowsAsync<PostgresException>(()=>Exec(truncateLogin,"TRUNCATE platform.installations CASCADE"));
+        Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",truncation.MessageText);
         var downgrade=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201000900_CompleteIssuerObservation"));
         Assert.Contains("activation hold downgrade unsafe",downgrade.MessageText);
         await Exec(owner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
@@ -891,7 +923,31 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
         var runtime=new EnrolledInstallationPreflight.Runtime(executor,issuerReader,[tls.Root],http,scoped,issuer);
         Task<EnrolledInstallationPreflight?> Enroll()=>EnrolledInstallationPreflight.EnrollAsync(owner,tenant,installation,work,lease,generation,
             role,issuerRole,db.ApplicationRole,peer,runtime,default);
-        Assert.Null(await Enroll()); // delivery receipt is required
+        async Task WaitForBlock(int waiter,int blocker)
+        {
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (await Exec(admin,"SELECT $2=ANY(pg_blocking_pids($1))",waiter,blocker) is not true)
+                await Task.Delay(25,timeout.Token);
+        }
+        const string activate="UPDATE platform.installations SET phase='active',active_generation_id=$3,last_health_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING true";
+        await using var writer=new NpgsqlConnection(db.MigrationConnectionString);
+        await writer.OpenAsync();
+        await Exec(writer,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await using var control=new NpgsqlConnection(db.MigrationConnectionString);
+        await control.OpenAsync();
+        await using (var pause=await control.BeginTransactionAsync())
+        await using (var pending=await writer.BeginTransactionAsync())
+        {
+            await Exec(control,"LOCK TABLE platform.activation_challenge_delegations IN SHARE MODE");
+            var enrolling=Enroll();
+            await WaitForBlock(owner.ProcessID,control.ProcessID);
+            var activating=Exec(writer,activate,tenant,installation,generation);
+            await WaitForBlock(writer.ProcessID,owner.ProcessID);
+            await pause.CommitAsync();
+            Assert.Null(await enrolling); // missing delivery rolls enrollment back
+            Assert.Equal(true,await activating);
+            await pending.RollbackAsync();
+        }
         const string readHold="SELECT activation_hold FROM platform.installations WHERE tenant_id=$1 AND id=$2";
         Assert.Equal(DBNull.Value,await Exec(owner,readHold,tenant,installation));
         var target=new Uri(fixture.Origin,"/.well-known/crm-installation-challenge");
@@ -918,7 +974,27 @@ public sealed class InstallationWorkerLeaseTests : IAsyncLifetime
                     Path.Combine(directory,"known"),[System.Net.IPNetwork.Parse(fixture.Address+"/32")]);
                 var delivered=await InstallationCredentialDelivery.DeliverAsync(owner,tenant,installation,work,lease,"issuer","subject",vault,recipient,Guid.NewGuid(),default);
                 Assert.True(delivered.Confirmed);
-                using var preflight=await Enroll(); Assert.NotNull(preflight);
+                await using (var first=await writer.BeginTransactionAsync())
+                {
+                    Assert.Equal(true,await Exec(writer,activate,tenant,installation,generation));
+                    var waiting=Enroll();
+                    await WaitForBlock(owner.ProcessID,writer.ProcessID);
+                    await first.CommitAsync();
+                    Assert.Null(await waiting);
+                }
+                // Reset only the disposable active fixture to exercise the opposite outcome.
+                await Exec(writer,"UPDATE platform.installations SET phase='activating',active_generation_id=NULL,last_health_at=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation);
+                // Pause real enrollment after it has locked the installation row, before minting its grant.
+                await using var pause=await control.BeginTransactionAsync();
+                await Exec(control,"LOCK TABLE platform.activation_challenge_delegations IN SHARE MODE");
+                var enrolling=Enroll();
+                await WaitForBlock(owner.ProcessID,control.ProcessID);
+                var activating=Exec(writer,activate,tenant,installation,generation);
+                await WaitForBlock(writer.ProcessID,owner.ProcessID);
+                await pause.CommitAsync();
+                using var preflight=await enrolling; Assert.NotNull(preflight);
+                var rejected=await Assert.ThrowsAsync<PostgresException>(()=>activating);
+                Assert.Equal("INSTALL_ACTIVATION_BARRIERS_PENDING",rejected.MessageText);
                 var hold=Assert.IsType<Guid>(await Exec(owner,readHold,tenant,installation));
                 var clear=await Assert.ThrowsAsync<PostgresException>(()=>Exec(owner,
                     "UPDATE platform.installations SET activation_hold=NULL WHERE tenant_id=$1 AND id=$2",tenant,installation));
