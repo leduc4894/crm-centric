@@ -124,8 +124,16 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED", staged.Reason);
         var reference = Assert.IsType<SecretReference>(staged.Reference);
         await using var authority = await ProofConfirmationLogin();
-        var verifier = new PendingProofKeyVerifier(authority, Store, key);
-        Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, reference.Id, replacement, fresh, default)).State);
+        async Task<ProvisionResult> Confirm(SecretReference target, Guid intent, byte[] provisionedKey)
+        {
+            var credentials = await ReadOnlyChallengeCredentialsAsync(target);
+            using var identity = new OpenBaoIdentity(bao.Address, bao.Authority, "challenge-reader", credentials.RoleId, credentials.Wrapper);
+            var verifier = new PendingProofKeyVerifier(authority, (t,i,d) =>
+                new OpenBaoSecretStore(identity, t, i, d, NullLogger<OpenBaoSecretStore>.Instance), key);
+            return await verifier.ConfirmAsync(tenant, installation, target.Id, intent, provisionedKey, default);
+        }
+        Assert.Equal("proof_ready", (await Confirm(reference, replacement, fresh)).State);
+        Assert.Equal("rotation_verifier", await Sql("SELECT proof_confirmed_by FROM integration.credential_bindings WHERE tenant_id=$1 AND reference_id=$2", tenant, reference.Id));
         Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
         Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
         var rotation = Assert.IsType<Guid>(await Sql(
@@ -138,7 +146,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             var nextKey = RandomNumberGenerator.GetBytes(32);
             var nextIntent = await lifecycle.RotateAsync("issuer", "subject", tenant, installation, previous, SecretDirection.Inbound, next, nextKey, default);
             var nextRef = Assert.IsType<SecretReference>(nextIntent.Reference);
-            Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, nextRef.Id, next, nextKey, default)).State);
+            Assert.Equal("proof_ready", (await Confirm(nextRef, next, nextKey)).State);
             Assert.Equal("invalidated", await Sql("SELECT status FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, rotation));
             Assert.Equal(true, await Sql("""
                 SELECT m.successor_operation=j.operation_id FROM integration.challenge_remediations m JOIN integration.installation_challenges j
