@@ -11,13 +11,57 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
     private Task<object?> Status() => Sql("SELECT status FROM integration.credential_bindings WHERE operation_id=$1", operation);
     private Task<object?> Expire() => Sql("UPDATE integration.credential_bindings SET lease_until=clock_timestamp() WHERE operation_id=$1", operation);
 
-    [Fact]
-    public async Task Receipt_provision_returns_the_pending_reference_after_successful_storage_write()
+    private async Task AddReceiptAsync()
     {
         await Sql("""
             INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject)
                 VALUES($1,$2,'https://example.test/manifest',$3,'issuer','subject')
             """, tenant, Guid.NewGuid(), installation);
+        await Sql("INSERT INTO integration.discovery_work(tenant_id,installation_id) VALUES($1,$2)", tenant, installation);
+    }
+
+    [Fact]
+    public async Task Terminal_discovery_failure_refuses_pending_key_confirmation()
+    {
+        await AddReceiptAsync();
+        var provisioned = await Provision(Service());
+        var reference = Assert.IsType<SecretReference>(provisioned.Reference);
+        Assert.Equal(true, await Sql("SELECT platform.fail_install_discovery($1,$2,1,'MANIFEST_SIGNATURE_INVALID','fixture')",
+            tenant, installation));
+        await using var db = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        var verifier = new PendingProofKeyVerifier(db, Store, key);
+        Assert.Equal("PROOF_KEY_INELIGIBLE", (await verifier.ConfirmAsync(tenant, installation, reference.Id, operation, value, default)).Reason);
+        Assert.Equal(DBNull.Value, await Sql("SELECT proof_confirmation_id FROM integration.credential_bindings WHERE reference_id=$1", reference.Id));
+        Assert.Equal("PROOF_KEY_FLOW_DEFERRED", (await Recover(Service())).Reason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unsupported_receipt_credentials_remain_pending_with_a_deferred_reason(bool successor)
+    {
+        var service = Service();
+        var direction = successor ? SecretDirection.Inbound : SecretDirection.Outbound;
+        SecretReference? prior = null;
+        if (successor) prior = Assert.IsType<SecretReference>((await Provision(service)).Reference);
+        else await AllowOutboundStorageAsync(tenant, installation);
+        await AddReceiptAsync();
+        var next = Guid.NewGuid();
+        var result = prior is {} predecessor
+            ? await new SecretLifecycle(database, Store, service).RotateAsync("issuer", "subject", tenant, installation,
+                predecessor, direction, next, value, default)
+            : await service.ProvisionAsync("issuer", "subject", tenant, installation, direction, next, value, default);
+        Assert.Equal("PROOF_KEY_FLOW_DEFERRED", result.Reason);
+        var recovered = await new SecretReconciler(service).ReconcileAsync("issuer", "subject", tenant, installation,
+            direction, next, default);
+        Assert.Equal("PROOF_KEY_FLOW_DEFERRED", recovered.Reason);
+        Assert.Equal("pending", await Sql("SELECT status FROM integration.credential_bindings WHERE operation_id=$1", next));
+    }
+
+    [Fact]
+    public async Task Receipt_provision_returns_the_pending_reference_after_successful_storage_write()
+    {
+        await AddReceiptAsync();
         var result = await Provision(Service());
         Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED", result.Reason);
         Assert.NotNull(result.Reference);
@@ -27,10 +71,7 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
     [Fact]
     public async Task Proof_key_confirmation_is_operator_only_and_survives_a_lost_storage_reply()
     {
-        await Sql("""
-            INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject)
-                VALUES($1,$2,'https://example.test/manifest',$3,'issuer','subject')
-            """, tenant, Guid.NewGuid(), installation);
+        await AddReceiptAsync();
         var lost = await Provision(Service((t, i, d) => new Intercept(Store(t, i, d), async (r, op, v, ct) =>
         {
             Assert.Equal(SecretStatus.Success, (await Store(t, i, d).CreateOwnedAsync(r, op, v, ct)).Status);
@@ -43,16 +84,17 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
             """, postgres.ApplicationRole));
         await using var admin = new NpgsqlConnection(postgres.AdminConnectionString);
         await admin.OpenAsync();
-        await PostgresFixture.ExecuteAsync(admin, """
-            CREATE ROLE proof_key_operator NOLOGIN;
+        var password = Guid.NewGuid().ToString("N");
+        await PostgresFixture.ExecuteAsync(admin, $"""
+            CREATE ROLE proof_key_operator LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS;
             GRANT USAGE ON SCHEMA platform TO proof_key_operator;
             GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO proof_key_operator;
             """);
-        var builder = new NpgsqlDataSourceBuilder(postgres.AdminConnectionString);
-        builder.UsePhysicalConnectionInitializer(
-            c => { using var sql = new NpgsqlCommand("SET SESSION AUTHORIZATION proof_key_operator", c); sql.ExecuteNonQuery(); },
-            async c => await PostgresFixture.ExecuteAsync(c, "SET SESSION AUTHORIZATION proof_key_operator"));
-        await using var privileged = builder.Build();
+        var login = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
+            { Username = "proof_key_operator", Password = password, Pooling = false };
+        await using var privileged = NpgsqlDataSource.Create(login.ConnectionString);
+        var denied = await Assert.ThrowsAsync<PostgresException>(async () => { await using var c = await privileged.OpenConnectionAsync(); });
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
         var verifier = new PendingProofKeyVerifier(privileged, Store, key);
         Assert.Equal("PROVISION_OWNERSHIP_CONFLICT", (await verifier.ConfirmAsync(tenant, installation, reference.Id,
             Guid.NewGuid(), value, default)).Reason);
