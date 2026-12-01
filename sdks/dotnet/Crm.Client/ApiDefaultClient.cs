@@ -31,6 +31,22 @@ public sealed class ApiDefaultClient : IApiDefaultClient
     }
 
     /// <summary>
+    /// Get the configured organization for an authorized staff member
+    /// </summary>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<GetDefaultOrganizationResponse> GetDefaultOrganizationAsync(CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        GetDefaultOrganizationRequest request = new();
+
+        request.Validate(validationMode);
+
+        return SendAsyncCore<GetDefaultOrganizationRequest, GetDefaultOrganizationResponse>(workspace, request, responseValidationMode, cancellationToken);
+    }
+
+    /// <summary>
     /// listMyTenants
     /// </summary>
     /// <param name="limit">The limit parameter. Default: 20.</param>

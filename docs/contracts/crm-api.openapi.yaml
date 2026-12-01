@@ -9,6 +9,59 @@ servers:
 security:
 - bearerAuth: []
 paths:
+  /api/v1/organization/default:
+    get:
+      operationId: getDefaultOrganization
+      summary: Get the configured organization for an authorized staff member
+      responses:
+        '200':
+          description: Active organization for the verified staff member.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefaultOrganization'
+        '401':
+          description: Authentication required.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: TENANT_ACCESS_DENIED for every inaccessible organization or ineligible caller.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: DEFAULT_ORGANIZATION_CONFIGURATION_INVALID or IDENTITY_STORE_UNAVAILABLE.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/tenants:
     get:
       operationId: listMyTenants
@@ -2580,6 +2633,25 @@ components:
       - id
       - status
       - correlationId
+    DefaultOrganization:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          type: string
+          enum:
+          - active
+      required:
+      - id
+      - name
+      - status
     Tenant:
       type: object
       additionalProperties: false

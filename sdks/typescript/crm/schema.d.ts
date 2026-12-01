@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/organization/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the configured organization for an authorized staff member */
+        get: operations["getDefaultOrganization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tenants": {
         parameters: {
             query?: never;
@@ -723,6 +740,13 @@ export interface components {
             status: "pending" | "accepted" | "duplicate";
             correlationId: string;
         };
+        DefaultOrganization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            status: "active";
+        };
         Tenant: {
             /** Format: uuid */
             id: string;
@@ -1174,6 +1198,57 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getDefaultOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active organization for the verified staff member. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultOrganization"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description TENANT_ACCESS_DENIED for every inaccessible organization or ineligible caller. */
+            403: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DEFAULT_ORGANIZATION_CONFIGURATION_INVALID or IDENTITY_STORE_UNAVAILABLE. */
+            503: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMyTenants: {
         parameters: {
             query?: {
