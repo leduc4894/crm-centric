@@ -9,6 +9,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
+            GRANT EXECUTE ON FUNCTION platform.admit_installation(uuid,uuid,text,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.can_stage_manifest(uuid,uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid) TO {role};
             GRANT EXECUTE ON FUNCTION platform.catalog_descriptors(uuid,uuid,text,text) TO {role};

@@ -1,3 +1,4 @@
+using Platform.Api.Integrations;
 using Platform.Api.Operations;
 using Platform.Api.Identity;
 using Platform.Api.Crm;
@@ -91,6 +92,7 @@ app.MapContactEndpoints();
 app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
+if (app.Configuration.GetValue<bool>("Integrations:InstallationProtocolEnabled")) app.MapInstallationEndpoints();
 app.Run();
 return 0;
 

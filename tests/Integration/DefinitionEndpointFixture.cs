@@ -32,7 +32,7 @@ public abstract class DefinitionEndpointFixture : IAsyncLifetime
             INSERT INTO platform.staff_bindings SELECT @iss,s,'active','ticket' FROM unnest(ARRAY['owner','admin','agent','operator','revoked','other','outsider']) s;
             """, c);
         cmd.Parameters.AddWithValue("t", tenant); cmd.Parameters.AddWithValue("o", other); cmd.Parameters.AddWithValue("iss", issuer.Issuer.AbsoluteUri); await cmd.ExecuteNonQueryAsync();
-        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
+        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocolEnabled"] = "true", ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
         client = factory.CreateClient();
     }
     public async Task DisposeAsync() { client.Dispose(); await factory.DisposeAsync(); await issuer.DisposeAsync(); await db.DisposeAsync(); }
