@@ -334,14 +334,19 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         Assert.Equal(2,remote.Requests);
     }
 
-    [Fact]
-    public async Task Lost_activation_acknowledgement_recovers_recorded_success_without_another_send()
+    [Theory]
+    [InlineData("activation", "INSTALLATION_ACTIVATED")]
+    [InlineData("retry", "CHALLENGE_RETRY_PENDING")]
+    [InlineData("expiry", "CHALLENGE_EXPIRED")]
+    public async Task Lost_acknowledgement_recovers_recorded_outcome_without_another_send(string scenario, string expected)
     {
         var op = await ApproveAsync();
+        if (scenario == "expiry")
+            await Sql("UPDATE integration.installation_challenges SET issued_at=0,expires_at=300 WHERE tenant_id=$1 AND operation_id=$2", tenant, op);
         await Sql("""
             CREATE FUNCTION integration.hold_activation_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN IF NEW.action='installation.activated' THEN PERFORM pg_advisory_xact_lock(49874); END IF; RETURN NULL; END $$;
-            CREATE CONSTRAINT TRIGGER hold_activation_commit AFTER INSERT ON audit.entries
+            BEGIN IF NEW.status IN ('consumed','invalidated') OR NEW.retry_at IS NOT NULL THEN PERFORM pg_advisory_xact_lock(49874); END IF; RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER hold_activation_commit AFTER UPDATE ON integration.installation_challenges
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION integration.hold_activation_commit()
             """);
         await using var observer = new NpgsqlConnection(postgres.AdminConnectionString);
@@ -349,7 +354,12 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         await PostgresFixture.ExecuteAsync(observer, "SELECT pg_advisory_lock(49874)");
         await using var gate = new PostgresReplyGate(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString).Port);
         await using var workerDb = await WorkerLogin(gate.Port);
-        await using var remote = SignedReceiver(() => Task.CompletedTask);
+        await using var remote = scenario == "retry" ? new ManifestHttpsFixture(ctx =>
+        {
+            ctx.Response.StatusCode = 503;
+            ctx.Response.Headers.RetryAfter = "40";
+            return Task.CompletedTask;
+        }) : SignedReceiver(() => Task.CompletedTask);
         await remote.StartAsync();
         var worker = new InstallationChallengeWorker(workerDb, remote.Policy());
         var running = worker.ProcessAsync(tenant, default);
@@ -364,13 +374,22 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         await gate.ReplyWithheld.WaitAsync(limit.Token);
         gate.Disconnect();
         var result = await running.WaitAsync(limit.Token);
-        Assert.Equal("INSTALLATION_ACTIVATED", result.Reason);
+        Assert.Equal(expected, result.Reason);
         Assert.Equal(op, result.OperationId);
-        var fence = (Guid)(await Sql("SELECT fence FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op))!;
-        Assert.Equal("INSTALLATION_ACTIVATED", await DispatchSql("SELECT platform.finish_initial_challenge($1,$2,$3,'CHALLENGE_VERIFIED',0,gen_random_uuid())", tenant, op, fence));
         Assert.Equal("CHALLENGE_IDLE", (await worker.ProcessAsync(tenant, default)).Reason);
-        Assert.Equal(1, remote.Requests);
-        Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.activated'", tenant));
+        if (scenario == "retry")
+        {
+            var fence = (Guid)(await Sql("SELECT fence FROM integration.challenge_attempt_commitments WHERE tenant_id=$1 AND operation_id=$2 AND attempt=1", tenant, op))!;
+            await Sql("UPDATE integration.installation_challenges SET retry_at=clock_timestamp() WHERE tenant_id=$1 AND operation_id=$2", tenant, op);
+            var nextFence = await DispatchSql("SELECT lease FROM platform.reserve_initial_challenge($1,gen_random_uuid())", tenant);
+            Assert.NotEqual(fence, Assert.IsType<Guid>(nextFence));
+            Assert.Equal(result.CorrelationId, await DispatchSql("SELECT correlation FROM platform.initial_challenge_result($1,$2,$3) WHERE reason='CHALLENGE_RETRY_PENDING'", tenant, op, fence));
+        }
+        var sends = scenario == "expiry" ? 0 : 1;
+        Assert.Equal(sends, remote.Requests);
+        Assert.Equal(scenario == "retry" ? 2 : sends, await Sql("SELECT attempts FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op));
+        Assert.Equal(scenario == "activation" ? 1L : 0L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.activated'", tenant));
+
     }
 
     private ManifestHttpsFixture SignedReceiver(Func<Task> beforeReply) => new(async ctx =>
@@ -431,12 +450,15 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         return await cmd.ExecuteScalarAsync();
     }
 
+    private string? preparerPassword;
+
     private async Task<ChallengeOutcome> PrepareAsync(Guid op, bool seal = false, bool separateProcess = false)
     {
         await using var admin = new NpgsqlConnection(postgres.AdminConnectionString);
         await admin.OpenAsync();
-        var password = Guid.NewGuid().ToString("N");
-        await PostgresFixture.ExecuteAsync(admin, $"""
+        var password = preparerPassword ?? Guid.NewGuid().ToString("N");
+        if (preparerPassword == null)
+            await PostgresFixture.ExecuteAsync(admin, $"""
             CREATE ROLE proof_preparer LOGIN PASSWORD '{password}';
             GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO proof_preparer;
             GRANT USAGE ON SCHEMA platform TO proof_preparer;
@@ -445,6 +467,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             """);
         await using var db = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
         { Username = "proof_preparer", Password = password, Pooling = false }.ConnectionString);
+        preparerPassword = password;
         var reference = SecretReference.Restore((Guid)(await Sql("SELECT credential_reference FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op))!);
         var credentials = await ReadOnlyChallengeCredentialsAsync(reference);
         if (separateProcess)
@@ -495,6 +518,39 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         return await prepare.ProcessAsync(tenant, default);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Healthy_approval_prepares_while_older_key_is_unavailable(bool expiredBinding)
+    {
+        using var signer = Key.Create(SignatureAlgorithm.Ed25519);
+        var healthy = await ApproveAsync(prepare: false, anchor: signer);
+        var other = Guid.NewGuid();
+        await Sql("INSERT INTO integration.installations(tenant_id,id) VALUES($1,$2)", tenant, other);
+        var unavailable = await ApproveAsync(prepare: false, installationId: other, anchor: signer);
+        await Sql("UPDATE integration.installation_challenges SET issued_at=issued_at-10, expires_at=expires_at-10 WHERE tenant_id=$1 AND operation_id=$2", tenant, unavailable);
+        if (expiredBinding)
+            await Sql("UPDATE integration.credential_bindings SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND installation_id=$2", tenant, other);
+        else
+        {
+            var failed = await PrepareAsync(healthy);
+            Assert.Equal(unavailable, failed.OperationId);
+            Assert.Equal("CHALLENGE_KEY_UNAVAILABLE", failed.Reason);
+        }
+        var result = await PrepareAsync(healthy);
+        Assert.Equal("CHALLENGE_PREPARED", result.Reason);
+        Assert.Equal(healthy, result.OperationId);
+        Assert.Equal(0, await Sql("SELECT attempts FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, unavailable));
+        if (!expiredBinding)
+        {
+            Assert.Equal(true, await Sql("SELECT prepare_after<=to_timestamp(expires_at) FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, unavailable));
+            await Sql("UPDATE integration.installation_challenges SET prepare_after=clock_timestamp() WHERE tenant_id=$1 AND operation_id=$2", tenant, unavailable);
+            var retried = await PrepareAsync(healthy);
+            Assert.Equal(unavailable, retried.OperationId);
+            Assert.Equal("CHALLENGE_KEY_UNAVAILABLE", retried.Reason);
+        }
+    }
+
     [Fact]
     public async Task Sealed_OpenBao_prevents_reservation_until_prepared_or_expired()
     {
@@ -522,17 +578,20 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         finally { File.Delete(file); }
     }
 
-    private async Task<Guid> ApproveAsync(bool prepare = true, bool separateProcess = false)
+    private async Task<Guid> ApproveAsync(bool prepare = true, bool separateProcess = false, Guid? installationId = null, Key? anchor = null)
     {
+        var installation = installationId ?? this.installation;
+        var operation = installationId.HasValue ? Guid.NewGuid() : this.operation;
         const string origin = "https://demo.example.net", url = origin + "/manifest", module = "com.example.demo";
         await Sql("INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject) VALUES($1,$2,$3,$4,'issuer','subject')", tenant, Guid.NewGuid(), url, installation);
         await Sql("INSERT INTO integration.discovery_work(tenant_id,installation_id) VALUES($1,$2)", tenant, installation);
-        var initial = await Provision(Service());
+        var initial = await Service().ProvisionAsync("issuer", "subject", tenant, installation, SecretDirection.Inbound, operation, value, default);
         var reference = Assert.IsType<SecretReference>(initial.Reference);
         await using var authority = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
         var confirmed = await new PendingProofKeyVerifier(authority, Store, key).ConfirmAsync(tenant, installation, reference.Id, operation, value, default);
         Assert.Equal("proof_ready", confirmed.State);
-        using var signer = Key.Create(SignatureAlgorithm.Ed25519);
+        using var ownSigner = anchor == null ? Key.Create(SignatureAlgorithm.Ed25519) : null;
+        var signer = anchor ?? ownSigner!;
         var publicKey = signer.PublicKey.Export(KeyBlobFormat.RawPublicKey);
         var manifest = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts/demo-module.manifest.json"));
         var sidecar = JsonSerializer.SerializeToUtf8Bytes(new { algorithm = "Ed25519", keyId = "fixture", signature = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer, manifest)) });

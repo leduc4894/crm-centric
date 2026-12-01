@@ -13,7 +13,7 @@ public sealed class InitialChallengeDelivery : Migration
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PriorActions}},'installation.activated','installation.challenge_restarted'));
         ALTER TABLE integration.installation_challenges ADD COLUMN fence uuid, ADD COLUMN lease_until timestamptz,
-            ADD COLUMN retry_at timestamptz, ADD COLUMN predecessor_operation uuid, ADD COLUMN closed_correlation uuid,
+            ADD COLUMN prepare_after timestamptz, ADD COLUMN retry_at timestamptz, ADD COLUMN predecessor_operation uuid, ADD COLUMN closed_correlation uuid,
             ADD FOREIGN KEY(tenant_id,installation_id,predecessor_operation)
                 REFERENCES integration.installation_challenges(tenant_id,installation_id,operation_id),
             ADD UNIQUE(tenant_id,predecessor_operation);
@@ -70,7 +70,7 @@ public sealed class InitialChallengeDelivery : Migration
         END $f$;
         CREATE TABLE integration.challenge_attempt_commitments(
             tenant_id uuid NOT NULL,operation_id uuid NOT NULL,attempt integer NOT NULL CHECK(attempt BETWEEN 1 AND 3),
-            fence uuid NOT NULL UNIQUE,commitment bytea NOT NULL CHECK(octet_length(commitment)=32),prepared_by name NOT NULL,
+            fence uuid NOT NULL UNIQUE,commitment bytea NOT NULL CHECK(octet_length(commitment)=32),prepared_by name NOT NULL, retry_correlation uuid,
             PRIMARY KEY(tenant_id,operation_id,attempt),FOREIGN KEY(tenant_id,operation_id) REFERENCES integration.installation_challenges);
         ALTER TABLE integration.challenge_attempt_commitments ENABLE ROW LEVEL SECURITY;
         ALTER TABLE integration.challenge_attempt_commitments FORCE ROW LEVEL SECURITY;
@@ -91,7 +91,7 @@ public sealed class InitialChallengeDelivery : Migration
         RETURNS TABLE(operation_id uuid,installation uuid,challenge uuid,source text,key_id text,origin text,manifest_hash bytea,nonce bytea,
             issued bigint,expires bigint,reference uuid,credential_operation uuid,payload_mac bytea)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        DECLARE op uuid; mac bytea;
+        DECLARE op uuid; mac bytea; live boolean;
         BEGIN
             IF NOT integration.challenge_role_separate(true) THEN RAISE EXCEPTION 'CHALLENGE_AUTHORITY_DENIED' USING ERRCODE='42501'; END IF;
             IF t IS NULL OR t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid THEN RETURN; END IF;
@@ -101,10 +101,23 @@ public sealed class InitialChallengeDelivery : Migration
                 JOIN integration.credential_bindings b ON (b.tenant_id,b.reference_id,b.operation_id)=(j.tenant_id,j.credential_reference,j.credential_operation)
                 WHERE j.tenant_id=t AND (target IS NULL OR j.operation_id=target) AND j.status='pending' AND x.state='pending_approval'
                   AND x.candidate_hash=j.manifest_hash AND x.approved_hash=j.manifest_hash AND x.granted_scopes=j.granted_scopes
-                  AND NOT a.revoked AND b.status='proof_ready' AND b.revoked_at IS NULL AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
+                  AND (target IS NOT NULL OR j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
+                  AND NOT a.revoked AND b.status='proof_ready' AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())
+                  AND b.direction='inbound' AND b.predecessor IS NULL AND b.proof_storage_version=1 AND b.proof_confirmation_id IS NOT NULL
+                  AND (b.installation_id,b.key_id)=(j.installation_id,j.key_id) AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
                   AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=j.operation_id)
-                ORDER BY j.issued_at,j.operation_id LIMIT 1;
-            IF NOT FOUND OR integration.lock_challenge_approval(t,op) IS NOT TRUE THEN RETURN; END IF;
+                ORDER BY coalesce(j.prepare_after,to_timestamp(j.issued_at)),j.issued_at,j.operation_id LIMIT 1;
+            IF NOT FOUND THEN RETURN; END IF;
+            live:=integration.lock_challenge_approval(t,op);
+            IF target IS NULL THEN
+                UPDATE integration.installation_challenges j
+                    SET prepare_after=least(to_timestamp(j.expires_at),clock_timestamp()+interval '10 seconds')
+                    WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.attempts=0
+                        AND to_timestamp(j.expires_at)>clock_timestamp() AND (j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
+                        AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=op);
+                IF NOT FOUND THEN RETURN; END IF;
+            END IF;
+            IF live IS NOT TRUE THEN RETURN; END IF;
             mac:=integration.challenge_key(t,op);
             IF mac IS NULL THEN RETURN; END IF;
             RETURN QUERY SELECT j.operation_id,j.installation_id,j.challenge_id,j.source,j.key_id,j.origin,j.manifest_hash,j.nonce,
@@ -155,6 +168,10 @@ public sealed class InitialChallengeDelivery : Migration
                     WHERE j.tenant_id=t AND j.operation_id=reserve_initial_challenge.operation_id;
                 outcome:='CHALLENGE_RESERVED';
             END IF;
+            IF lease IS NULL THEN
+                UPDATE integration.installation_challenges j SET fence=NULL
+                    WHERE j.tenant_id=t AND j.operation_id=reserve_initial_challenge.operation_id;
+            END IF;
             RETURN NEXT;
         END $f$;
         CREATE FUNCTION platform.initial_challenge_evidence(t uuid,op uuid,f uuid)
@@ -204,6 +221,8 @@ public sealed class InitialChallengeDelivery : Migration
                 UPDATE integration.installation_challenges SET lease_until=NULL,fence=NULL,
                     retry_at=least(to_timestamp(job.expires_at),moment+make_interval(secs=>greatest(0,least(coalesce(delay_seconds,1),300))))
                     WHERE tenant_id=t AND operation_id=op;
+                UPDATE integration.challenge_attempt_commitments SET retry_correlation=c
+                    WHERE tenant_id=t AND operation_id=op AND fence=f;
                 RETURN result;
             ELSIF result IN ('CHALLENGE_RESPONSE_INVALID','CHALLENGE_PROOF_INVALID','CHALLENGE_ENDPOINT_REJECTED','CHALLENGE_BINDING_INVALID',
                 'CHALLENGE_EXPIRED','ENDPOINT_ADDRESS_DENIED','INSTALLATION_TLS_CERTIFICATE_INVALID','CHALLENGE_KEY_UNAVAILABLE') THEN
@@ -244,8 +263,13 @@ public sealed class InitialChallengeDelivery : Migration
         LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $f$
             SELECT CASE WHEN j.status='consumed' THEN 'INSTALLATION_ACTIVATED' ELSE r.reason END,j.closed_correlation
             FROM integration.installation_challenges j LEFT JOIN integration.challenge_remediations r ON (r.tenant_id,r.operation_id)=(j.tenant_id,j.operation_id)
-            WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND j.tenant_id=t AND j.operation_id=op AND j.fence=f
+            WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND j.tenant_id=t AND j.operation_id=op
+                AND (j.fence=f OR (j.fence IS NULL AND j.closed_correlation=f))
                 AND j.closed_correlation IS NOT NULL AND (j.status='consumed' OR r.reason IS NOT NULL)
+            UNION ALL
+            SELECT 'CHALLENGE_RETRY_PENDING',k.retry_correlation FROM integration.challenge_attempt_commitments k
+                WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND k.tenant_id=t AND k.operation_id=op
+                  AND k.fence=f AND k.retry_correlation IS NOT NULL
         $f$;
         CREATE FUNCTION platform.restart_initial_challenge(t uuid,failed uuid,ref uuid,cred_op uuid,n bytea,c uuid)
         RETURNS TABLE(operation_id uuid,outcome text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
@@ -307,7 +331,7 @@ public sealed class InitialChallengeDelivery : Migration
             RETURN NEW;
         END $f$;
         DROP TABLE integration.challenge_attempt_commitments,integration.challenge_remediations;
-        ALTER TABLE integration.installation_challenges DROP COLUMN closed_correlation,DROP COLUMN predecessor_operation,DROP COLUMN retry_at,DROP COLUMN lease_until,DROP COLUMN fence;
+        ALTER TABLE integration.installation_challenges DROP COLUMN closed_correlation,DROP COLUMN predecessor_operation,DROP COLUMN prepare_after,DROP COLUMN retry_at,DROP COLUMN lease_until,DROP COLUMN fence;
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;
         ALTER TABLE audit.entries ADD CONSTRAINT entries_action_check CHECK(action IN ({{PriorActions}}));
         """);

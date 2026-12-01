@@ -78,13 +78,13 @@ public sealed class InstallationChallengeWorker(NpgsqlDataSource database, Endpo
         }
         catch (Exception error) when (error is NpgsqlException or HttpRequestException or TimeoutException)
         {
-            if (operation is { } known && attemptedFence is { } attempt)
+            if (operation is { } known)
             {
                 try
                 {
                     var recorded = await transactions.InTenantAsync<ChallengeOutcome?>(tenant, async (conn, tx) =>
                     {
-                        await using var command = Query(conn, tx, "SELECT * FROM platform.initial_challenge_result($1,$2,$3)", tenant, known, attempt);
+                        await using var command = Query(conn, tx, "SELECT * FROM platform.initial_challenge_result($1,$2,$3)", tenant, known, attemptedFence ?? correlation);
                         await using var reader = await command.ExecuteReaderAsync(cancellation);
                         return await reader.ReadAsync(cancellation) ? new(reader.GetString(0), known, reader.GetGuid(1)) : null;
                     }, cancellation);
