@@ -44,6 +44,10 @@ public sealed class PublisherAnchors : Migration
                 hostname := parts[1];
                 IF left(hostname,1)='[' THEN
                     IF '['||host(trim(both '[]' from hostname)::inet)||']'<>hostname THEN RETURN 'PUBLISHER_ANCHOR_INVALID'; END IF;
+                ELSIF hostname ~ '^(0x[0-9a-f]+|[0-9]+)([.](0x[0-9a-f]+|[0-9]+))*$' THEN
+                    IF hostname !~ '^([0-9]{1,3}[.]){3}[0-9]{1,3}$' OR host(hostname::inet)<>hostname THEN
+                        RETURN 'PUBLISHER_ANCHOR_INVALID';
+                    END IF;
                 ELSIF length(hostname)>253 OR EXISTS(SELECT FROM unnest(string_to_array(hostname,'.')) label
                     WHERE label !~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') THEN RETURN 'PUBLISHER_ANCHOR_INVALID';
                 END IF;
