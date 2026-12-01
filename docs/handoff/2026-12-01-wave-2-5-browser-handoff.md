@@ -24,3 +24,17 @@ Commit `1709a763086e1d95d8e5baecfbd7bf752489f398` captures the tested code, fixt
 - `CRM_REAL_OIDC_TEST=1 npm exec --workspace apps/crm-web -- playwright test tests/e2e/contacts.spec.ts tests/e2e/browser-oidc.spec.ts --project=chromium --grep 'real provider signs|contact persists'` passed 2/2 with zero skips in 4.1 minutes on local Linux, Docker 29.9.3 and Chromium. The fixture started Keycloak and disposable PostgreSQL. The owner and agent opened the synthetic contact without a picker. The owner created a field, and the agent's attempt returned 403. A separate user with only the other tenant was denied. Revoking the agent in the fixture database and revalidating on focus removed the draft. Logout and sign-in as the revoked agent kept the previous record hidden even when an earlier write response settled.
 - The same contacts test ran the runbook's read-only inventory, confirmed two active memberships, one verified active owner and one synthetic contact in the selected tenant, recreated the API with an invalid setting, observed the configuration error, restored the prior setting and reopened the same contact. Both inventory result sets matched exactly. The two real-provider runs left zero matching fixture containers and volumes. Production backup/restore and authorized owner provisioning were not rehearsed in this browser fixture.
 - `npm run typecheck -w apps/crm-web`, `npm run lint -w apps/crm-web`, `bash tests/ClientConsumers/run.sh` (PACKAGED_CONSUMERS_OK), and `git diff --check` passed.
+
+## Final review fixes
+
+Under the approved [Wave 2.5 plan](../superpowers/plans/2026-12-01-wave-2-5-default-organization.md), commit `f2aaea5` on `wave-2.5` implements the [design](../superpowers/specs/2026-12-01-wave-2-5-default-organization-design.md) landing in the callback route. Successful authentication replaces the callback history entry with contacts. Failure and anonymous states retain the clean callback path. Contact detail routing stays scoped to its own route.
+
+Changed the web router and route tests, the Playwright contact scenario and OIDC fixture, and the web README. The operator guide now covers the exact unscoped lookup, API deployment setting, runbook and header rules for ingress.
+
+- RED: `npm run test -w apps/crm-web -- --run src/router.test.tsx` failed only the new successful-callback test (1 failed, 8 passed).
+- GREEN: `npm run test -w apps/crm-web -- --run src/router.test.tsx src/callbackRouter.test.tsx tests/e2e/realOidcFixture.test.ts` passed 13/13. Web typecheck, web lint and `git diff --check` passed.
+- `CRM_REAL_OIDC_TEST=1 npm exec --workspace apps/crm-web -- playwright test tests/e2e/contacts.spec.ts --project=chromium --grep 'contact persists'` passed 1/1 in 2.1 minutes. The first launch lacked libatk. The retry used this checkout's local Chromium runtime libraries. A signed-in owner saw the contact list before any navigation click.
+
+The pre-existing untracked branch-creation handoff remains separate. Full local suite, hosted CI and remote acceptance drills were outside this review-fix pass. The authorization-contract review and P0 acceptance gates above remain open.
+
+The separate `CRM_REAL_OIDC_TEST=1 npm exec --workspace apps/crm-web -- playwright test tests/e2e/browser-oidc.spec.ts --project=chromium --grep 'real provider signs'` passed 1/1 in 1.4 minutes on the fix commit, including failed callback, replay, denial, logout and bearer checks.
