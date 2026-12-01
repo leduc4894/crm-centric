@@ -92,7 +92,7 @@ app.MapContactEndpoints();
 app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
-if (app.Configuration.GetValue<bool>("Integrations:InstallationProtocolEnabled")) app.MapInstallationEndpoints();
+app.MapInstallationEndpoints(app.Configuration["Integrations:InstallationProtocol"]);
 app.Run();
 return 0;
 

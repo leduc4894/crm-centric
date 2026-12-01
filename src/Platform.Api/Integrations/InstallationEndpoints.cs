@@ -10,15 +10,28 @@ internal static partial class InstallationEndpoints
 {
     private const string Path = "/api/v1/integrations/installations";
 
-    internal static void MapInstallationEndpoints(this IEndpointRouteBuilder endpoints)
+    internal static void MapInstallationEndpoints(this IEndpointRouteBuilder endpoints, string? mode)
     {
+        if (mode is not ("enabled" or "read-only")) return;
         var routes = endpoints.MapGroup(Path).RequireAuthorization().WithMetadata(new RequireAccessToken());
-        routes.MapPost("", AdmitAsync);
         routes.MapGet("", ListAsync);
         routes.MapGet("/{id:guid}", DetailAsync);
+        if (mode == "read-only")
+        {
+            routes.MapPost("", PausedAsync);
+            routes.MapMethods("/{id:guid}", ["DELETE", "PATCH"], PausedAsync);
+            routes.MapPost("/{id:guid}/approvals", PausedAsync);
+            return;
+        }
+        routes.MapPost("", AdmitAsync);
         routes.MapMethods("/{id:guid}", ["DELETE", "PATCH"], ConditionalAsync);
         routes.MapPost("/{id:guid}/approvals", ConditionalAsync);
     }
+
+    private static Task PausedAsync(HttpContext ctx, IConfiguration configuration) =>
+        TenantEndpointTransaction.RunAsync(ctx, configuration, false,
+            (_, _, _, _) => Error(ctx, 503, "INSTALL_REQUEST_UNAVAILABLE"),
+            TenantPermission.IntegrationsInstall, "INSTALL_REQUEST_UNAVAILABLE");
 
     private static async Task AdmitAsync(HttpContext ctx, IConfiguration configuration)
     {
