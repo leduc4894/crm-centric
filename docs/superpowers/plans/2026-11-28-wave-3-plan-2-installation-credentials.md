@@ -88,7 +88,7 @@
 
 **Thứ tự:** làm sau các phần lưu trữ và approval độc lập, trước guarded activation Task 4; lifecycle Task 5 có thể làm song song khi không phụ thuộc activation. Đây là các điều kiện từ contract hiện hành, không thay đổi tiêu chuẩn bảo mật.
 
-**Điều chỉnh theo chỉ đạo người dùng (2026-11-30):** Việc triển khai và kiểm chứng WAL/lịch sử bảo mật độc lập, đối soát thay đổi sau backup và restore drill được đưa vào Plan 9/Wave 3 exit theo [thiết kế Wave 3](../specs/2026-11-28-wave-3-integration-kernel-design.md). Các plan sau có thể làm phần độc lập; gate vận hành và activation vẫn fail closed cho đến khi điều kiện phục hồi cùng các điều kiện bảo mật liên quan được chứng minh. Plan 2 còn các công việc khác chưa hoàn thành, không coi là đã đóng.
+**Cập nhật theo chỉ đạo người dùng (2026-11-30):** Đưa WAL/lịch sử bảo mật độc lập, đối soát và restore drill trở lại phạm vi thực hiện cùng phần còn lại của Plan 2; xem [kế hoạch cụ thể](2026-11-30-wave-3-plan-2-con-lai.md#6-wal-lưu-trữ-độc-lập-và-restore-drill-trên-vps). Thực hiện drill trên VPS và đích lưu độc lập; không chạy GitHub CI/full suite. Gate và activation vẫn fail closed đến khi đủ bằng chứng phục hồi và các điều kiện bảo mật khác.
 
 - [ ] Hoàn thiện authorization gate runtime: authenticated mTLS peer, issuer profile và introspection hiện hành, mapping revision, signed action/scopes, tenant/generation/approval/trust và replay reservation cùng giao dịch trước allow; expiry và lỗi phải fail closed theo contract.
 - [ ] Chuẩn bị receiver độc lập và cấu hình issuer phù hợp; kiểm thử receiver chỉ thực hiện đúng request đã được gate cho phép, bắt buộc kiểm tra lại trước effect và từ chối khi gate hoặc nguồn thu hồi không khả dụng. Không coi fixture là bằng chứng deployment.

@@ -45,6 +45,8 @@ Trong phạm vi: trust/registry, installation/credential, identity links, webhoo
 
 **Điều chỉnh thứ tự theo chỉ đạo người dùng (2026-11-30):** Đưa việc triển khai và chứng minh lưu WAL hoặc lịch sử bảo mật độc lập, đối soát thay đổi sau backup và restore drill vào Plan 9/Wave 3 exit. Các plan có thể tiếp tục những phần độc lập trước đó; không đánh dấu Plan 2, Wave 3 hoặc P0 hoàn tất khi các tiêu chí còn thiếu. Cho đến khi an toàn khôi phục, receiver/issuer enforcement và các điều kiện activation khác được chứng minh, authorization gate vận hành và guarded activation vẫn fail closed; không dùng kết quả fixture làm bằng chứng deployment. User hiện cấm chạy GitHub CI và full suite, nên không chạy các bước đó khi chưa có chỉ thị mới.
 
+**Cập nhật thứ tự sau đó (2026-11-30):** Người dùng yêu cầu thực hiện WAL/lịch sử bảo mật độc lập và restore drill cùng phần còn lại của Plan 2; xem [kế hoạch](../plans/2026-11-30-wave-3-plan-2-con-lai.md). Các điều kiện fail closed và lệnh cấm GitHub CI/full suite giữ nguyên; các yêu cầu khác của Wave 3 exit vẫn thuộc exit.
+
 Mỗi plan có thể chia commit nhỏ review được; xác định trước command/test, migrations, reason tokens và điều kiện hoàn thành. Nếu dependency thực tế đòi hỏi đảo hoặc tách plan, cập nhật spec sau review; không ngầm thay đổi contract hay scope.
 
 ## Kiểm thử và exit
