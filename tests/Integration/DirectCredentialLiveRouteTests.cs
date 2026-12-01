@@ -147,8 +147,46 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             using var invalid=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),"{\"slot\":\"inbound-hmac\",\"value\":\"bad\"}"); Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
             using var oversized=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),new string('x',32769)); Assert.Equal(HttpStatusCode.RequestEntityTooLarge,oversized.StatusCode);
             Assert.Equal(traffic,relay.DirectRequests);
-            using var revoke=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString()); Assert.Equal(HttpStatusCode.Accepted,revoke.StatusCode);
-            using var outbound=await Call(HttpMethod.Put,"/credentials/outbound-api-key","\"v3\"",Guid.NewGuid().ToString(),"{\"slot\":\"outbound-api-key\",\"value\":\"token-example\"}"); Assert.Equal(HttpStatusCode.Accepted,outbound.StatusCode);
+            // Block list after its connection read, then publish another slot concurrently.
+            const int advisoryKey=918237411;
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();
+                await using (var replace=new NpgsqlCommand($"""
+                    ALTER FUNCTION platform.list_direct_credentials(uuid,uuid,text,text) RENAME TO test_original_direct_credentials;
+                    CREATE FUNCTION platform.list_direct_credentials(t uuid,conn uuid,iss text,sub text)
+                    RETURNS TABLE(slot text,version bigint,status text,public_key_id text)
+                    LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+                    BEGIN
+                      PERFORM pg_advisory_xact_lock({advisoryKey});
+                      RETURN QUERY SELECT * FROM platform.test_original_direct_credentials(t,conn,iss,sub);
+                    END $f$;
+                    REVOKE ALL ON FUNCTION platform.list_direct_credentials(uuid,uuid,text,text) FROM PUBLIC;
+                    GRANT EXECUTE ON FUNCTION platform.list_direct_credentials(uuid,uuid,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)};
+                    """,owner)) await replace.ExecuteNonQueryAsync();
+                await using (var hold=new NpgsqlCommand($"SELECT pg_advisory_lock({advisoryKey})",owner)) await hold.ExecuteNonQueryAsync();
+                var pendingList=Call(HttpMethod.Get,"/credentials");
+                try
+                {
+                    var deadline=DateTime.UtcNow.AddSeconds(15); var waiting=false;
+                    while (!waiting && DateTime.UtcNow<deadline)
+                    {
+                        await using var query=new NpgsqlCommand($"SELECT EXISTS(SELECT FROM pg_catalog.pg_locks WHERE locktype='advisory' AND objid={advisoryKey} AND NOT granted)",owner);
+                        waiting=(bool)(await query.ExecuteScalarAsync())!;
+                        if (!waiting) await Task.Delay(100);
+                    }
+                    Assert.True(waiting);
+                    using var outbound=await Call(HttpMethod.Put,"/credentials/outbound-api-key","\"v2\"",Guid.NewGuid().ToString(),"{\"slot\":\"outbound-api-key\",\"value\":\"token-example\"}");
+                    Assert.Equal(HttpStatusCode.Accepted,outbound.StatusCode);
+                }
+                finally { await using var release=new NpgsqlCommand($"SELECT pg_advisory_unlock({advisoryKey})",owner); await release.ExecuteNonQueryAsync(); }
+                using var concurrentList=await pendingList.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Equal(HttpStatusCode.OK,concurrentList.StatusCode);
+                using var concurrentBody=JsonDocument.Parse(await concurrentList.Content.ReadAsStringAsync());
+                var count=concurrentBody.RootElement.GetProperty("items").GetArrayLength();
+                Assert.True((concurrentList.Headers.ETag?.ToString(),count) is ("\"v2\"",1) or ("\"v3\"",2));
+            }
+            using var revoke=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v3\"",Guid.NewGuid().ToString()); Assert.Equal(HttpStatusCode.Accepted,revoke.StatusCode);
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();

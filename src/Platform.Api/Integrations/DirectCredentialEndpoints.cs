@@ -126,7 +126,9 @@ internal static class DirectCredentialEndpoints
             }
             context.Response.StatusCode = 202;
             await WriteOperation(context, resultWrite.OperationId.Value, resultWrite.State, resultWrite.Reason, resultWrite.CorrelationId);
-        }, TenantPermission.IntegrationsInstall, "DIRECT_CONNECTION_UNAVAILABLE");
+        }, TenantPermission.IntegrationsInstall, "DIRECT_CONNECTION_UNAVAILABLE",
+            HttpMethods.IsGet(context.Request.Method) && !context.Request.RouteValues.ContainsKey("operationId")
+                ? System.Data.IsolationLevel.RepeatableRead : System.Data.IsolationLevel.ReadCommitted);
     }
 
     private static async Task WriteOperation(HttpContext context, Guid id, string state, string reason, Guid correlation)

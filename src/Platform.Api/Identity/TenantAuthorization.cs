@@ -50,15 +50,15 @@ public static class TenantAuthorization
     // Caller owns the returned transaction. Principal must already be authenticated.
     // A locked, operator-verified staff binding and active tenant membership are both required.
     public static async Task<AuthorizationResult> BeginAsync(HttpContext context, NpgsqlConnection connection, bool mutation, CancellationToken ct,
-        TenantPermission permission = TenantPermission.TeamManage)
+        TenantPermission permission = TenantPermission.TeamManage, System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
         if (!TryGetTenantId(context.Request.Headers, out var tenantId))
             return new(default, null, "TENANT_CONTEXT_INVALID");
-        return await BeginForTenantAsync(context, connection, tenantId, mutation, ct, permission);
+        return await BeginForTenantAsync(context, connection, tenantId, mutation, ct, permission, isolation);
     }
 
     internal static async Task<AuthorizationResult> BeginForTenantAsync(HttpContext context, NpgsqlConnection connection,
-        Guid tenantId, bool mutation, CancellationToken ct, TenantPermission permission)
+        Guid tenantId, bool mutation, CancellationToken ct, TenantPermission permission, System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
         var issuer = context.User.FindFirst("iss")?.Value;
         var subject = context.User.FindFirst("sub")?.Value;
@@ -71,7 +71,7 @@ public static class TenantAuthorization
             // locks still fence revocation, without serializing every tenant write.
             transaction = mutation && permission is not (TenantPermission.ContactsWrite or TenantPermission.FieldsManage or TenantPermission.IntegrationsInstall)
                 ? await MembershipMutationTransaction.BeginAsync(connection, issuer, subject, tenantId, ct)
-                : await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenantId, ct);
+                : await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenantId, ct, isolation);
         }
         catch (UnauthorizedAccessException)
         {
