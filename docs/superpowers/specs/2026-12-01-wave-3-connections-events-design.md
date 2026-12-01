@@ -95,3 +95,11 @@ PG denotes real PostgreSQL/Testcontainers. Each row names evidence to collect; t
 Plan 7 collects focused results, full suite and CI. Independent DemoModule E2E, tenant isolation, concurrency, outage recovery and restore remain OPEN. [Acceptance matrix](../../engineering/03-ACCEPTANCE-MATRIX.md)
 
 For each RT requirement the [Plan 2–7 local RED allocation](../../engineering/18-wave-3-contract-acceptance-reconciliation.md#plan-27-local-red-assertions-and-dependencies) assigns the slice owner, concrete assertion, test level and cross-wave dependency. Before changing a public boundary, follow its [decision and consumer gate](../../engineering/19-wave-3-contract-decision-gate.md). The proposed model and extensions still await the decisions listed there.
+
+## Provisioning decision — 2026-12-01
+
+The user selected **Option A**, installation-backed connections. Plan 2 should use the existing installation and manifest snapshot for connection identity and catalog, retaining the current publisher trust, approval, challenge, scopes and v1 boundary. An external system that cannot implement v1 can use a separately deployed conforming adapter. This selection does not approve a new public contract or replacement of any P0 acceptance requirement. The subsequent secret custody decision appears below.
+
+## Secret custody direction — 2026-12-01
+
+The user chose a separate self-hosted secret-management container from the start for the self-managed Ubuntu/Docker deployment. CRM retains secret references rather than plaintext integration credentials in its database and accesses the service through a provider-neutral boundary. Inbound and outbound credentials remain separate. The user selected OpenBao as that separate service. Its version, authentication and unseal/bootstrap mechanism, least-privilege policy, availability, rotation/revocation, backup and disaster recovery procedure are not selected or proven by this decision; specify and review them before implementation. Loss or compromise of the management service and its unlock material must be covered by fail-closed and restore tests. Local development mounts are not evidence of a production secret manager. This decision does not approve public contract or acceptance changes.
