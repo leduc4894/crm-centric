@@ -84,3 +84,21 @@ it('ignores an old 401 after a new login has reused the identity and token', asy
   await act(async () => release(new Response(null, { status: 401 })));
   expect(invalidate).not.toHaveBeenCalled();
 });
+
+it('rechecks a continuously open ready session and closes it on an unavailable lookup', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json({ ...first, id: suspended.id }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetcher);
+    const f = fixture();
+    await act(async () => { render(<AuthProvider client={f.client}><TenantProvider><Probe /></TenantProvider></AuthProvider>); });
+    expect(screen.getByText(first.id)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText(suspended.id)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText('none')).toBeTruthy();
+    expect(screen.getByText('error')).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});

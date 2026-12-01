@@ -7,7 +7,7 @@ import { renderContactRoute } from './testRouter';
 const id = '10000000-0000-4000-8000-000000000001';
 let tenant: string | null = id;
 const authState = { status: 'authenticated', issuer: 'i', subject: 's' };
-const auth = { getAccessToken: () => 'test', getSnapshot: () => ({ status: 'authenticated', issuer: 'i', subject: 's' }) };
+const auth = { getAccessToken: () => 'test', getSnapshot: () => authState };
 vi.mock('../tenant/TenantProvider', () => ({ useTenant: () => ({ identity: '["i","s"]', selectedTenantId: tenant }) }));
 vi.mock('../auth/AuthProvider', () => ({ useAuthClient: () => auth, useAuth: () => ({ state: authState }) }));
 const record = { id, displayName: 'Original', email: 'demo@example.test', version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' };

@@ -42,7 +42,7 @@ function json<T>(guard: Guard<T>) {
     return value;
   };
 }
-interface Scope { origin: string; tenantId: string; token: string; signal: AbortSignal; invalidate(): void; denyMembership?(correlationId: string): void; current?(): boolean }
+interface Scope { origin: string; tenantId: string; token: string; signal: AbortSignal; invalidate(correlationId: string): void; denyMembership?(correlationId: string): void; current?(): boolean }
 type Options = { signal: AbortSignal; credentials: 'omit'; redirect: 'error'; cache: 'no-store'; parseAs: 'text'; headers: Record<string, string> };
 interface WireResponse { response: Response; data?: unknown; error?: unknown }
 export function createCrmClient(scope: Scope) {
@@ -66,11 +66,11 @@ export function createCrmClient(scope: Scope) {
       checkScope();
       combined.throwIfAborted();
       if (!response.ok) {
-        if (response.status === 401) scope.invalidate();
         const problem = object(error) ? error : {};
         const reason = typeof problem.reasonToken === 'string' && knownReasons.has(problem.reasonToken) ? problem.reasonToken : 'WEB_CRM_API_ERROR';
         const correlation = problem.correlationId ?? response.headers.get('x-correlation-id');
         const failure = new CrmError(reason, response.status, typeof correlation === 'string' && (id(correlation) || /^[0-9a-f]{32}$/i.test(correlation)) ? correlation : undefined);
+        if (response.status === 401) scope.invalidate(failure.correlationId);
         if (response.status === 403 && reason === 'TENANT_ACCESS_DENIED') scope.denyMembership?.(failure.correlationId);
         throw failure;
       }

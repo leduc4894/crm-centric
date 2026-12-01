@@ -5,7 +5,7 @@ import { renderContactRoute as renderShell } from './testRouter';
 const a = 'ABCDEF01-0000-4000-8000-000000000001', b = '10000000-0000-4000-8000-000000000002';
 let tenant: string | null = null;
 let identity: string | null = 'principal';
-const auth = { getAccessToken: () => 'synthetic', invalidate: vi.fn(), getSnapshot: () => ({ status: 'authenticated', issuer: 'issuer', subject: identity }) };
+const auth = { getAccessToken: () => 'synthetic', invalidate: vi.fn(), getSnapshot: () => authState };
 vi.mock('../tenant/TenantProvider', () => ({ useTenant: () => ({ selectedTenantId: tenant, identity: identity && JSON.stringify(['issuer', identity]) }) }));
 let authState = { status: 'authenticated', issuer: 'issuer', subject: 'principal' };
 vi.mock('../auth/AuthProvider', () => ({ useAuthClient: () => auth, useAuth: () => ({ state: authState }) }));
@@ -73,7 +73,7 @@ it('removes visible records synchronously on tenant and principal changes', asyn
   tenant = b; view.rerender();
   expect(screen.queryByText(record.displayName)).toBeNull();
   await waitFor(() => expect(pending).toHaveLength(2));
-  identity = 'next-principal'; view.rerender();
+  identity = 'next-principal'; authState = { ...authState, subject: identity }; view.rerender();
   await waitFor(() => expect(pending).toHaveLength(3));
   await act(async () => pending[2]!(page('Current')));
   await act(async () => pending[1]!(page('Previous principal')));
@@ -97,7 +97,7 @@ it.each(['tenant','principal','contact'])('discards pending activity and visible
   const input=await screen.findByLabelText('Tên thẻ mới');
   fireEvent.change(input,{target:{value:'Old draft'}});
   if(dimension==='tenant') tenant=b;
-  else if(dimension==='principal') identity='new';
+  else if(dimension==='principal') { identity='new'; authState = { ...authState, subject: identity }; }
   else await act(async () => { await view.router.navigate({ to: '/app/contacts/$contactId', params: { contactId: b } }); });
   view.rerender();
   expect(screen.queryByDisplayValue('Old draft')).toBeNull();

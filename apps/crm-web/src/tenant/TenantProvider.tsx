@@ -23,8 +23,11 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   const identity = state.status === 'authenticated' ? JSON.stringify([state.issuer, state.subject]) : null;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ state: typeof state; client: typeof client; attempt: number; selection: Selection } | null>(null);
+  const selection = result?.state === state && result.client === client && result.attempt === attempt
+    ? result.selection : empty(identity ? 'loading' : 'anonymous');
+  const { status, selectedTenantId } = selection;
   useLayoutEffect(() => {
-    if (!client || state.status !== 'authenticated') return;
+    if (!client || state.status !== 'authenticated' || status === 'error') return;
     const controller = new AbortController();
     const token = client.getAccessToken();
     if (!token) { client.invalidate(); return; }
@@ -32,27 +35,44 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       const live = client.getSnapshot();
       return !controller.signal.aborted && live === state && client.getAccessToken() === token;
     };
+    let running = false;
     const verify = async () => {
-      if (!current()) return;
+      if (running || !current()) return;
+      running = true;
       try {
         const organization = await getDefaultOrganization(token, controller.signal);
-        if (current()) setResult({ state, client, attempt, selection: { ...empty('ready'), selectedTenantId: organization.id } });
+        if (!current()) return;
+        setResult(previous => {
+          if (status === 'ready' && (previous?.selection.status !== 'ready' ||
+            previous.selection.selectedTenantId === organization.id)) return previous;
+          return { state, client, attempt, selection: { ...empty('ready'), selectedTenantId: organization.id } };
+        });
       } catch (error) {
         if (!current()) return;
         const failure = error instanceof TenantError ? error : new TenantError('WEB_TENANT_NETWORK_ERROR');
         if (failure.status === 401) { client.invalidate(failure.correlationId); return; }
         setResult({ state, client, attempt, selection: { ...empty('error'), reasonToken: failure.reasonToken, correlationId: failure.correlationId } });
-      }
+      } finally { running = false; }
     };
-    queueMicrotask(() => void verify());
-    return () => controller.abort();
-  }, [client, state, attempt]);
+    if (status === 'loading') {
+      queueMicrotask(() => void verify());
+      return () => controller.abort();
+    }
+    // Preserve the current route and draft when the authenticated lookup confirms the same ID.
+    const refresh = () => void verify();
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [client, state, attempt, status]);
   const denyMembership = useCallback((correlationId: string) => {
-    setResult(previous => previous?.state === state && previous.client === client && previous.attempt === attempt
+    setResult(previous => previous?.state === state && previous.client === client && previous.attempt === attempt &&
+      previous.selection.selectedTenantId === selectedTenantId
       ? { ...previous, selection: { ...empty('error'), reasonToken: 'TENANT_ACCESS_DENIED', correlationId } }
       : previous);
-  }, [state, client, attempt]);
-  const selection = result?.state === state && result.client === client && result.attempt === attempt
-    ? result.selection : empty(identity ? 'loading' : 'anonymous');
+  }, [state, client, attempt, selectedTenantId]);
   return <Context.Provider value={{ ...selection, identity, denyMembership, retry: () => { if (selection.status === 'error') setAttempt(n => n + 1); } }}>{children}</Context.Provider>;
 }

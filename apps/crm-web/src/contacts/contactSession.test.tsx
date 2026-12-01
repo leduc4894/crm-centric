@@ -39,8 +39,9 @@ it('a real AuthClient invalidation on a contact 401 clears the visible tenant se
   vi.stubGlobal('fetch', (request: Request | string) => typeof request === 'string' ? Promise.resolve(defaultOrganization(auth)) : new Promise<Response>(done => { resolve = done; }));
   mount(auth); await screen.findByText('Tenant A');
   await waitFor(() => expect(resolve).toBeDefined());
-  await act(async () => resolve(new Response(null, { status: 401 })));
+  await act(async () => resolve(new Response(null, { status: 401, headers: { 'X-Correlation-Id': contactId } })));
   await waitFor(() => expect(auth.getSnapshot().status).toBe('error'));
+  expect(auth.getSnapshot()).toMatchObject({ correlationId: contactId });
   expect(screen.getByTestId('auth').textContent).toBe('error');
   expect(screen.queryByText('Tenant A')).toBeNull();
 });
@@ -243,5 +244,39 @@ it('closes the selected organization when a contact read reports revoked members
   mount(auth);
   await waitFor(() => expect(screen.getByTestId('reason').textContent).toBe('TENANT_ACCESS_DENIED ' + contactId));
   expect(screen.queryByText('Tenant A')).toBeNull();
+  expect(auth.getSnapshot().status).toBe('authenticated');
+});
+
+it('switches a ready tab to the new default on focus and discards its old contact draft', async () => {
+  const auth = client(); signIn(auth, 'one');
+  let configured = tenantA;
+  vi.stubGlobal('fetch', async (request: Request | string) => {
+    if (typeof request === 'string') return Response.json({ id: configured, name: 'Default', status: 'active' });
+    if (new URL(request.url).pathname.endsWith('/contacts/' + contactId)) {
+      const name = request.headers.get('X-Tenant-Id') === tenantA ? 'Contact A' : 'Contact B';
+      return Response.json({ id: contactId, displayName: name, version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' }, { headers: { ETag: '"v1"' } });
+    }
+    return Response.json({ items: [], nextCursor: null });
+  });
+  history.replaceState(null, '', '/app/contacts/' + contactId);
+  renderContactRoute(children => <AuthProvider client={auth}><TenantProvider>{children}</TenantProvider></AuthProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Chỉnh sửa' }));
+  fireEvent.change(screen.getByLabelText('Tên liên hệ'), { target: { value: 'Private draft A' } });
+  configured = tenantB;
+  act(() => window.dispatchEvent(new Event('focus')));
+  await screen.findByRole('heading', { name: 'Contact B' });
+  expect(screen.queryByDisplayValue('Private draft A')).toBeNull();
+  expect(screen.queryByText('Contact A')).toBeNull();
+});
+
+it('ignores a scoped 401 after the auth client publishes a new snapshot with identical credentials', async () => {
+  const auth = client(); signIn(auth, 'one');
+  let resolve!: (response: Response) => void;
+  vi.stubGlobal('fetch', (request: Request | string) => typeof request === 'string'
+    ? Promise.resolve(defaultOrganization(auth)) : new Promise<Response>(done => { resolve = done; }));
+  mount(auth); await waitFor(() => expect(resolve).toBeDefined());
+  // Expose the new live snapshot before React has rendered the notification.
+  Reflect.set(auth, 'state', { ...auth.getSnapshot() });
+  await act(async () => resolve(new Response(null, { status: 401 })));
   expect(auth.getSnapshot().status).toBe('authenticated');
 });

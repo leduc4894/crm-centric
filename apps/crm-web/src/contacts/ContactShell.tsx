@@ -8,6 +8,7 @@ import { ContactList } from './ContactList';
 
 function ContactRoute({ identity, tenantId, recordId }: { identity: string; tenantId: string; recordId: string | null }) {
   const auth = useAuthClient();
+  const { state: owner } = useAuth();
   const { denyMembership } = useTenant();
   const [client, setClient] = useState<CrmClient | null>(null);
   useLayoutEffect(() => {
@@ -16,14 +17,14 @@ function ContactRoute({ identity, tenantId, recordId }: { identity: string; tena
     const controller = new AbortController();
     const current = () => {
       const state = auth.getSnapshot();
-      return !controller.signal.aborted && state.status === 'authenticated' &&
+      return !controller.signal.aborted && state === owner && state.status === 'authenticated' &&
         JSON.stringify([state.issuer, state.subject]) === identity && auth.getAccessToken() === token;
     };
     queueMicrotask(() => {
-      if (current()) setClient(createCrmClient({ origin: location.origin, tenantId, token, signal: controller.signal, current, denyMembership, invalidate: () => auth.invalidate() }));
+      if (current()) setClient(createCrmClient({ origin: location.origin, tenantId, token, signal: controller.signal, current, denyMembership, invalidate: correlationId => auth.invalidate(correlationId) }));
     });
     return () => controller.abort();
-  }, [auth, identity, tenantId, denyMembership]);
+  }, [auth, owner, identity, tenantId, denyMembership]);
   return <section className="contact-content">{!client ? <p role="status">Đang tải…</p> : (recordId
     ? <ContactDetail client={client} id={recordId} />
     : <ContactList client={client} />)}</section>;
