@@ -28,9 +28,9 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
     public async Task DisposeAsync() { secrets.Dispose(); await database.DisposeAsync(); }
     private string Connection(string? role = null) => new NpgsqlConnectionStringBuilder(database.GetConnectionString())
     { Database = "crm", Username = role ?? "postgres", Password = role is null ? new NpgsqlConnectionStringBuilder(database.GetConnectionString()).Password : File.ReadAllText(role == "crm_app" ? secrets.ApplicationFile : secrets.MigratorFile), Pooling = false }.ConnectionString;
-    private Task<MigratorProcess.Result> Bootstrap() => MigratorProcess.RunAsync(null, null, arguments: ["--local-bootstrap"], environment: new Dictionary<string, string?>
+    private Task<MigratorProcess.Result> Bootstrap(string? workloads = null, bool provision = false) => MigratorProcess.RunAsync(null, null, arguments: [provision ? "--local-workload-bootstrap" : "--local-bootstrap"], environment: new Dictionary<string, string?>
     {
-        ["LocalBootstrap__AdminConnectionString"] = database.GetConnectionString(), ["LocalBootstrap__DatabaseName"] = "crm", ["LocalBootstrap__ProjectId"] = project,
+        ["LocalBootstrap__WorkloadSecretDirectory"] = workloads, ["LocalBootstrap__AdminConnectionString"] = database.GetConnectionString(), ["LocalBootstrap__DatabaseName"] = "crm", ["LocalBootstrap__ProjectId"] = project,
         ["LocalBootstrap__MigratorSecretFile"] = secrets.MigratorFile, ["LocalBootstrap__ApplicationSecretFile"] = secrets.ApplicationFile
     });
     private async Task Sql(string sql, bool maintenance = false)
@@ -106,6 +106,28 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         var logs = (await database.GetLogsAsync());
         foreach (var value in new[] { File.ReadAllText(secrets.ApplicationFile), File.ReadAllText(secrets.MigratorFile) })
             Assert.False((logs.Stdout + logs.Stderr).Contains(value, StringComparison.Ordinal), "Credential appeared in database logs.");
+    }
+    [Fact]
+    public async Task Workload_bootstrap_checks_exact_grants_on_warm_restart()
+    {
+        var directory = secrets.DirectoryPath;
+        foreach (var role in new[] { "discovery", "approval", "proof", "reconcile", "prepare", "dispatch", "restart" })
+        {
+            var file = Path.Combine(directory, $"crm_{role}_password");
+            File.WriteAllText(file, Guid.NewGuid().ToString("N"));
+            if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        AssertSafe(await Bootstrap(directory), true);
+        Assert.Equal(0, (await MigratorProcess.RunAsync(Connection("crm_migrator"), "crm_app")).ExitCode);
+        AssertSafe(await Bootstrap(directory, provision: true), true);
+        AssertSafe(await Bootstrap(directory), true);
+        AssertSafe(await Bootstrap(), false);
+        await Sql("REVOKE EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) FROM crm_proof");
+        AssertSafe(await Bootstrap(directory, provision: true), false);
+        Assert.False(await Check("SELECT has_function_privilege('crm_proof','platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid)','EXECUTE')"));
+        await Sql("GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO crm_proof,crm_dispatch");
+        AssertSafe(await Bootstrap(directory), false);
     }
     [Fact]
     public async Task Partial_bootstrap_retries_without_reset()
