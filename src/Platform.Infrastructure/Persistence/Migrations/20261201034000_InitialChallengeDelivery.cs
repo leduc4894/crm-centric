@@ -26,39 +26,7 @@ public sealed class InitialChallengeDelivery : Migration
         ALTER TABLE integration.challenge_remediations FORCE ROW LEVEL SECURITY;
         CREATE POLICY remediation_tenant ON integration.challenge_remediations USING(tenant_id=nullif(current_setting('crm.tenant_id',true),'')::uuid);
 
-        CREATE FUNCTION integration.lock_challenge_approval(t uuid,op uuid) RETURNS boolean
-        LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
-        DECLARE initial integration.installation_challenges; pinned boolean; current_row integration.installations;
-        BEGIN
-            IF t IS NULL OR t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid THEN RETURN false; END IF;
-            SELECT * INTO initial FROM integration.installation_challenges WHERE tenant_id=t AND operation_id=op;
-            IF NOT FOUND THEN RETURN false; END IF;
-            SELECT NOT a.revoked AND a.revision=initial.anchor_revision AND a.fingerprint=initial.fingerprint
-                AND initial.origin=ANY(a.allowed_origins) INTO pinned FROM integration.publisher_anchors a
-                WHERE a.module_id=initial.module_id AND a.key_id=initial.signing_key FOR UPDATE;
-            SELECT * INTO current_row FROM integration.installations WHERE tenant_id=t AND id=initial.installation_id FOR UPDATE;
-            PERFORM FROM integration.installation_challenges WHERE tenant_id=t AND operation_id=op FOR UPDATE;
-            RETURN pinned IS TRUE AND current_row.state='pending_approval' AND current_row.active_proof_operation IS NULL
-                AND current_row.revision=initial.approval_revision AND current_row.candidate_hash=initial.manifest_hash
-                AND current_row.approved_hash=initial.manifest_hash AND current_row.granted_scopes=initial.granted_scopes
-                AND initial.source='/modules/'||initial.module_id||'/installations/'||initial.installation_id
-                AND EXISTS(SELECT FROM integration.install_requests r JOIN integration.discovery_work w
-                  ON (w.tenant_id,w.installation_id)=(r.tenant_id,r.installation_id)
-                  JOIN integration.manifest_proofs p ON (p.tenant_id,p.installation_id,p.manifest_hash)=(r.tenant_id,r.installation_id,initial.manifest_hash)
-                  WHERE r.tenant_id=t AND r.installation_id=initial.installation_id AND r.manifest_url=initial.manifest_url
-                    AND w.status='completed' AND w.verified_origin=initial.origin AND w.anchor_revision=initial.anchor_revision
-                    AND p.module_id=initial.module_id AND p.key_id=initial.signing_key AND p.key_fingerprint=initial.fingerprint
-                    AND p.manifest_source=r.manifest_url AND p.actor_issuer=r.actor_issuer AND p.actor_subject=r.actor_subject);
-        END $f$;
-        CREATE FUNCTION integration.challenge_key(t uuid,op uuid) RETURNS bytea
-        LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $f$
-            SELECT b.payload_mac FROM integration.installation_challenges c JOIN integration.credential_bindings b
-                ON (b.tenant_id,b.installation_id,b.reference_id,b.operation_id,b.key_id)
-                   =(c.tenant_id,c.installation_id,c.credential_reference,c.credential_operation,c.key_id)
-                WHERE c.tenant_id=t AND c.operation_id=op AND b.direction='inbound' AND b.status='proof_ready'
-                AND b.predecessor IS NULL AND b.proof_storage_version=1 AND b.proof_confirmation_id IS NOT NULL
-                AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp()) FOR UPDATE OF b
-        $f$;
+        {{ChallengeAuthority(false)}}
         CREATE FUNCTION integration.close_challenge(t uuid,op uuid,why text,c uuid) RETURNS text
         LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
         BEGIN
@@ -87,44 +55,7 @@ public sealed class InitialChallengeDelivery : Migration
                  OR has_table_privilege(r.oid,'integration.challenge_attempt_commitments','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                  OR has_any_column_privilege(r.oid,'integration.challenge_attempt_commitments','INSERT,UPDATE')));
         END $f$;
-        CREATE FUNCTION platform.initial_challenge_preparation(t uuid,target uuid)
-        RETURNS TABLE(operation_id uuid,installation uuid,challenge uuid,source text,key_id text,origin text,manifest_hash bytea,nonce bytea,
-            issued bigint,expires bigint,reference uuid,credential_operation uuid,payload_mac bytea)
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        DECLARE op uuid; mac bytea; live boolean;
-        BEGIN
-            IF NOT integration.challenge_role_separate(true) THEN RAISE EXCEPTION 'CHALLENGE_AUTHORITY_DENIED' USING ERRCODE='42501'; END IF;
-            IF t IS NULL OR t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid THEN RETURN; END IF;
-            SELECT j.operation_id INTO op FROM integration.installation_challenges j
-                JOIN integration.installations x ON (x.tenant_id,x.id,x.revision)=(j.tenant_id,j.installation_id,j.approval_revision)
-                JOIN integration.publisher_anchors a ON (a.module_id,a.key_id,a.revision,a.fingerprint)=(j.module_id,j.signing_key,j.anchor_revision,j.fingerprint)
-                JOIN integration.credential_bindings b ON (b.tenant_id,b.reference_id,b.operation_id)=(j.tenant_id,j.credential_reference,j.credential_operation)
-                WHERE j.tenant_id=t AND (target IS NULL OR j.operation_id=target) AND j.status='pending' AND x.state='pending_approval'
-                  AND x.candidate_hash=j.manifest_hash AND x.approved_hash=j.manifest_hash AND x.granted_scopes=j.granted_scopes
-                  AND (target IS NOT NULL OR j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
-                  AND NOT a.revoked AND b.status='proof_ready' AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())
-                  AND b.direction='inbound' AND b.predecessor IS NULL AND b.proof_storage_version=1 AND b.proof_confirmation_id IS NOT NULL
-                  AND (b.installation_id,b.key_id)=(j.installation_id,j.key_id) AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
-                  AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=j.operation_id)
-                ORDER BY coalesce(j.prepare_after,to_timestamp(j.issued_at)),j.issued_at,j.operation_id LIMIT 1;
-            IF NOT FOUND THEN RETURN; END IF;
-            live:=integration.lock_challenge_approval(t,op);
-            IF target IS NULL THEN
-                UPDATE integration.installation_challenges j
-                    SET prepare_after=least(to_timestamp(j.expires_at),clock_timestamp()+interval '10 seconds')
-                    WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.attempts=0
-                        AND to_timestamp(j.expires_at)>clock_timestamp() AND (j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
-                        AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=op);
-                IF NOT FOUND THEN RETURN; END IF;
-            END IF;
-            IF live IS NOT TRUE THEN RETURN; END IF;
-            mac:=integration.challenge_key(t,op);
-            IF mac IS NULL THEN RETURN; END IF;
-            RETURN QUERY SELECT j.operation_id,j.installation_id,j.challenge_id,j.source,j.key_id,j.origin,j.manifest_hash,j.nonce,
-                j.issued_at,j.expires_at,j.credential_reference,j.credential_operation,mac FROM integration.installation_challenges j
-                WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
-                  AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=op);
-        END $f$;
+        {{Preparation(false)}}
         CREATE FUNCTION platform.seal_initial_challenge(t uuid,op uuid,ref uuid,cred uuid,mac bytea,fences uuid[],commitments bytea[]) RETURNS text
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         BEGIN
@@ -189,19 +120,131 @@ public sealed class InitialChallengeDelivery : Migration
                 WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.fence=f AND j.lease_until>clock_timestamp()
                   AND to_timestamp(j.issued_at)<=clock_timestamp() AND to_timestamp(j.expires_at)>clock_timestamp();
         END $f$;
+        {{Activation(false)}}
+        CREATE FUNCTION platform.finish_initial_challenge(t uuid,op uuid,f uuid,result text,delay_seconds integer,c uuid) RETURNS text
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        BEGIN
+            IF NOT integration.challenge_role_separate(false) THEN RETURN 'CHALLENGE_AUTHORITY_DENIED'; END IF;
+            RETURN integration.finish_initial_challenge(t,op,f,result,delay_seconds,NULL,c);
+        END $f$;
+        CREATE FUNCTION platform.consume_initial_challenge(t uuid,op uuid,f uuid,ticket bytea,c uuid) RETURNS text
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        BEGIN
+            IF NOT integration.challenge_role_separate(false) THEN RETURN 'CHALLENGE_AUTHORITY_DENIED'; END IF;
+            RETURN integration.finish_initial_challenge(t,op,f,'CHALLENGE_VERIFIED',0,ticket,c);
+        END $f$;
+        CREATE FUNCTION platform.initial_challenge_result(t uuid,op uuid,f uuid) RETURNS TABLE(reason text,correlation uuid)
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $f$
+            SELECT CASE WHEN j.status='consumed' THEN 'INSTALLATION_ACTIVATED' ELSE r.reason END,j.closed_correlation
+            FROM integration.installation_challenges j LEFT JOIN integration.challenge_remediations r ON (r.tenant_id,r.operation_id)=(j.tenant_id,j.operation_id)
+            WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND j.tenant_id=t AND j.operation_id=op
+                AND (j.fence=f OR (j.fence IS NULL AND j.closed_correlation=f))
+                AND j.closed_correlation IS NOT NULL AND (j.status='consumed' OR r.reason IS NOT NULL)
+            UNION ALL
+            SELECT 'CHALLENGE_RETRY_PENDING',k.retry_correlation FROM integration.challenge_attempt_commitments k
+                WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND k.tenant_id=t AND k.operation_id=op
+                  AND k.fence=f AND k.retry_correlation IS NOT NULL
+        $f$;
+        {{Restart(false)}}
+        REVOKE ALL ON FUNCTION integration.challenge_role_separate(boolean),integration.finish_initial_challenge(uuid,uuid,uuid,text,integer,bytea,uuid),platform.initial_challenge_preparation(uuid,uuid),platform.seal_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid[],bytea[]),platform.consume_initial_challenge(uuid,uuid,uuid,bytea,uuid),
+            integration.lock_challenge_approval(uuid,uuid),integration.challenge_key(uuid,uuid),
+            integration.close_challenge(uuid,uuid,text,uuid),platform.reserve_initial_challenge(uuid,uuid),
+            platform.initial_challenge_evidence(uuid,uuid,uuid),platform.finish_initial_challenge(uuid,uuid,uuid,text,integer,uuid),
+            platform.initial_challenge_result(uuid,uuid,uuid),platform.restart_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid) FROM PUBLIC;
+        """);
+
+    internal static string ChallengeAuthority(bool rotation) => $$"""
+        CREATE OR REPLACE FUNCTION integration.lock_challenge_approval(t uuid,op uuid) RETURNS boolean
+        LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
+        DECLARE initial integration.installation_challenges; pinned boolean; current_row integration.installations;
+        BEGIN
+            IF t IS NULL OR t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid THEN RETURN false; END IF;
+            SELECT * INTO initial FROM integration.installation_challenges WHERE tenant_id=t AND operation_id=op;
+            IF NOT FOUND THEN RETURN false; END IF;
+            SELECT NOT a.revoked AND a.revision=initial.anchor_revision AND a.fingerprint=initial.fingerprint
+                AND initial.origin=ANY(a.allowed_origins) INTO pinned FROM integration.publisher_anchors a
+                WHERE a.module_id=initial.module_id AND a.key_id=initial.signing_key FOR UPDATE;
+            SELECT * INTO current_row FROM integration.installations WHERE tenant_id=t AND id=initial.installation_id FOR UPDATE;
+            PERFORM FROM integration.installation_challenges WHERE tenant_id=t AND operation_id=op FOR UPDATE;
+            RETURN pinned IS TRUE AND ((current_row.state='pending_approval' AND current_row.active_proof_operation IS NULL
+                {{(rotation ? "AND initial.rotation_parent IS NULL) OR (current_row.state IN ('active','degraded') AND current_row.active_proof_operation=initial.rotation_parent" : "")}}))
+                AND current_row.revision=initial.approval_revision AND current_row.candidate_hash=initial.manifest_hash
+                AND current_row.approved_hash=initial.manifest_hash AND current_row.granted_scopes=initial.granted_scopes
+                AND initial.source='/modules/'||initial.module_id||'/installations/'||initial.installation_id
+                AND EXISTS(SELECT FROM integration.install_requests r JOIN integration.discovery_work w
+                  ON (w.tenant_id,w.installation_id)=(r.tenant_id,r.installation_id)
+                  JOIN integration.manifest_proofs p ON (p.tenant_id,p.installation_id,p.manifest_hash)=(r.tenant_id,r.installation_id,initial.manifest_hash)
+                  WHERE r.tenant_id=t AND r.installation_id=initial.installation_id AND r.manifest_url=initial.manifest_url
+                    AND w.status='completed' AND w.verified_origin=initial.origin AND w.anchor_revision=initial.anchor_revision
+                    AND p.module_id=initial.module_id AND p.key_id=initial.signing_key AND p.key_fingerprint=initial.fingerprint
+                    AND p.manifest_source=r.manifest_url AND p.actor_issuer=r.actor_issuer AND p.actor_subject=r.actor_subject);
+        END $f$;
+        CREATE OR REPLACE FUNCTION integration.challenge_key(t uuid,op uuid) RETURNS bytea
+        LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $f$
+            SELECT b.payload_mac FROM integration.installation_challenges c JOIN integration.credential_bindings b
+                ON (b.tenant_id,b.installation_id,b.reference_id,b.operation_id,b.key_id)
+                   =(c.tenant_id,c.installation_id,c.credential_reference,c.credential_operation,c.key_id)
+                WHERE c.tenant_id=t AND c.operation_id=op AND b.direction='inbound' AND b.status='proof_ready'
+                {{(rotation ? "AND ((c.rotation_parent IS NULL AND b.predecessor IS NULL) OR integration.rotation_predecessor_live(t,c.installation_id,c.rotation_parent,b.predecessor))" : "AND b.predecessor IS NULL")}} AND b.proof_storage_version=1 AND b.proof_confirmation_id IS NOT NULL
+                AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp()) FOR UPDATE OF b
+        $f$;
+        """;
+
+    internal static string Preparation(bool rotation) => $$"""
+        CREATE OR REPLACE FUNCTION platform.initial_challenge_preparation(t uuid,target uuid)
+        RETURNS TABLE(operation_id uuid,installation uuid,challenge uuid,source text,key_id text,origin text,manifest_hash bytea,nonce bytea,
+            issued bigint,expires bigint,reference uuid,credential_operation uuid,payload_mac bytea)
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        DECLARE op uuid; mac bytea; live boolean;
+        BEGIN
+            IF NOT integration.challenge_role_separate(true) THEN RAISE EXCEPTION 'CHALLENGE_AUTHORITY_DENIED' USING ERRCODE='42501'; END IF;
+            IF t IS NULL OR t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid THEN RETURN; END IF;
+            SELECT j.operation_id INTO op FROM integration.installation_challenges j
+                JOIN integration.installations x ON (x.tenant_id,x.id,x.revision)=(j.tenant_id,j.installation_id,j.approval_revision)
+                JOIN integration.publisher_anchors a ON (a.module_id,a.key_id,a.revision,a.fingerprint)=(j.module_id,j.signing_key,j.anchor_revision,j.fingerprint)
+                JOIN integration.credential_bindings b ON (b.tenant_id,b.reference_id,b.operation_id)=(j.tenant_id,j.credential_reference,j.credential_operation)
+                WHERE j.tenant_id=t AND (target IS NULL OR j.operation_id=target) AND j.status='pending' AND {{(rotation ? "((x.state='pending_approval' AND j.rotation_parent IS NULL) OR (x.state IN ('active','degraded') AND x.active_proof_operation=j.rotation_parent))" : "x.state='pending_approval'")}}
+                  AND x.candidate_hash=j.manifest_hash AND x.approved_hash=j.manifest_hash AND x.granted_scopes=j.granted_scopes
+                  AND (target IS NOT NULL OR j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
+                  AND NOT a.revoked AND b.status='proof_ready' AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())
+                  AND b.direction='inbound' {{(rotation ? "AND ((j.rotation_parent IS NULL)=(b.predecessor IS NULL))" : "AND b.predecessor IS NULL")}} AND b.proof_storage_version=1 AND b.proof_confirmation_id IS NOT NULL
+                  AND (b.installation_id,b.key_id)=(j.installation_id,j.key_id) AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
+                  AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=j.operation_id)
+                ORDER BY coalesce(j.prepare_after,to_timestamp(j.issued_at)),j.issued_at,j.operation_id LIMIT 1;
+            IF NOT FOUND THEN RETURN; END IF;
+            live:=integration.lock_challenge_approval(t,op);
+            IF target IS NULL THEN
+                UPDATE integration.installation_challenges j
+                    SET prepare_after=least(to_timestamp(j.expires_at),clock_timestamp()+interval '10 seconds')
+                    WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.attempts=0
+                        AND to_timestamp(j.expires_at)>clock_timestamp() AND (j.prepare_after IS NULL OR j.prepare_after<=clock_timestamp())
+                        AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=op);
+                IF NOT FOUND THEN RETURN; END IF;
+            END IF;
+            IF live IS NOT TRUE THEN RETURN; END IF;
+            mac:=integration.challenge_key(t,op);
+            IF mac IS NULL THEN RETURN; END IF;
+            RETURN QUERY SELECT j.operation_id,j.installation_id,j.challenge_id,j.source,j.key_id,j.origin,j.manifest_hash,j.nonce,
+                j.issued_at,j.expires_at,j.credential_reference,j.credential_operation,mac FROM integration.installation_challenges j
+                WHERE j.tenant_id=t AND j.operation_id=op AND j.status='pending' AND j.attempts=0 AND to_timestamp(j.expires_at)>clock_timestamp()
+                  AND NOT EXISTS(SELECT FROM integration.challenge_attempt_commitments k WHERE k.tenant_id=t AND k.operation_id=op);
+        END $f$;
+        """;
+
+    internal static string Activation(bool rotation) => $$"""
         CREATE OR REPLACE FUNCTION integration.require_installation_proof() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
         BEGIN
             IF EXISTS(SELECT FROM integration.install_requests WHERE tenant_id=NEW.tenant_id AND installation_id=NEW.installation_id)
                 AND NOT (TG_OP='UPDATE' AND OLD.status='proof_ready' AND EXISTS(SELECT FROM integration.installations x
                     JOIN integration.installation_challenges j ON (j.tenant_id,j.installation_id,j.operation_id)=(x.tenant_id,x.id,x.active_proof_operation)
-                    WHERE x.tenant_id=NEW.tenant_id AND x.id=NEW.installation_id AND x.state='active'
+                    WHERE x.tenant_id=NEW.tenant_id AND x.id=NEW.installation_id AND {{(rotation ? "x.state IN ('active','degraded')" : "x.state='active'")}}
                     AND j.status='consumed' AND j.credential_reference=NEW.reference_id AND j.credential_operation=NEW.operation_id
                     AND j.key_id=NEW.key_id AND j.approval_revision+1=x.revision AND x.approved_hash=j.manifest_hash))
                 THEN RAISE EXCEPTION 'INSTALLATION_PROOF_REQUIRED' USING ERRCODE='23514'; END IF;
             RETURN NEW;
         END $f$;
-        CREATE FUNCTION integration.finish_initial_challenge(t uuid,op uuid,f uuid,result text,delay_seconds integer,ticket bytea,c uuid) RETURNS text
+        CREATE OR REPLACE FUNCTION integration.finish_initial_challenge(t uuid,op uuid,f uuid,result text,delay_seconds integer,ticket bytea,c uuid) RETURNS text
         LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
         DECLARE live boolean; job integration.installation_challenges; moment timestamptz; expected bytea; supplied bytea; difference integer:=0;
         BEGIN
@@ -236,7 +279,7 @@ public sealed class InitialChallengeDelivery : Migration
             FOR i IN 0..31 LOOP difference:=difference | (get_byte(supplied,i) # get_byte(expected,i)); END LOOP;
             IF difference<>0 THEN RETURN integration.close_challenge(t,op,'CHALLENGE_PROOF_INVALID',c); END IF;
             UPDATE integration.installation_challenges SET status='consumed',lease_until=NULL,retry_at=NULL,closed_correlation=c WHERE tenant_id=t AND operation_id=op;
-            UPDATE integration.installations SET state='active',revision=revision+1,active_proof_operation=op
+            UPDATE integration.installations SET state={{(rotation ? "CASE WHEN job.rotation_parent IS NULL THEN 'active' ELSE state END" : "'active'")}},revision=revision+1,active_proof_operation=op
                 WHERE tenant_id=t AND id=job.installation_id AND revision=job.approval_revision;
             IF NOT FOUND THEN RAISE EXCEPTION 'CHALLENGE_STALE'; END IF;
             UPDATE integration.credential_bindings SET status='active',lease_id=NULL,lease_until=NULL
@@ -247,31 +290,10 @@ public sealed class InitialChallengeDelivery : Migration
                     jsonb_build_object('operationId',op,'revision',job.approval_revision+1)::text,c::text);
             RETURN 'INSTALLATION_ACTIVATED';
         END $f$;
-        CREATE FUNCTION platform.finish_initial_challenge(t uuid,op uuid,f uuid,result text,delay_seconds integer,c uuid) RETURNS text
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        BEGIN
-            IF NOT integration.challenge_role_separate(false) THEN RETURN 'CHALLENGE_AUTHORITY_DENIED'; END IF;
-            RETURN integration.finish_initial_challenge(t,op,f,result,delay_seconds,NULL,c);
-        END $f$;
-        CREATE FUNCTION platform.consume_initial_challenge(t uuid,op uuid,f uuid,ticket bytea,c uuid) RETURNS text
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        BEGIN
-            IF NOT integration.challenge_role_separate(false) THEN RETURN 'CHALLENGE_AUTHORITY_DENIED'; END IF;
-            RETURN integration.finish_initial_challenge(t,op,f,'CHALLENGE_VERIFIED',0,ticket,c);
-        END $f$;
-        CREATE FUNCTION platform.initial_challenge_result(t uuid,op uuid,f uuid) RETURNS TABLE(reason text,correlation uuid)
-        LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $f$
-            SELECT CASE WHEN j.status='consumed' THEN 'INSTALLATION_ACTIVATED' ELSE r.reason END,j.closed_correlation
-            FROM integration.installation_challenges j LEFT JOIN integration.challenge_remediations r ON (r.tenant_id,r.operation_id)=(j.tenant_id,j.operation_id)
-            WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND j.tenant_id=t AND j.operation_id=op
-                AND (j.fence=f OR (j.fence IS NULL AND j.closed_correlation=f))
-                AND j.closed_correlation IS NOT NULL AND (j.status='consumed' OR r.reason IS NOT NULL)
-            UNION ALL
-            SELECT 'CHALLENGE_RETRY_PENDING',k.retry_correlation FROM integration.challenge_attempt_commitments k
-                WHERE t=nullif(current_setting('crm.tenant_id',true),'')::uuid AND k.tenant_id=t AND k.operation_id=op
-                  AND k.fence=f AND k.retry_correlation IS NOT NULL
-        $f$;
-        CREATE FUNCTION platform.restart_initial_challenge(t uuid,failed uuid,ref uuid,cred_op uuid,n bytea,c uuid)
+        """;
+
+    internal static string Restart(bool rotation) => $$"""
+        CREATE OR REPLACE FUNCTION platform.restart_initial_challenge(t uuid,failed uuid,ref uuid,cred_op uuid,n bytea,c uuid)
         RETURNS TABLE(operation_id uuid,outcome text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE prior integration.installation_challenges; binding integration.credential_bindings; live boolean; issued bigint;
         BEGIN
@@ -280,7 +302,7 @@ public sealed class InitialChallengeDelivery : Migration
             SELECT j.operation_id INTO operation_id FROM integration.installation_challenges j WHERE j.tenant_id=t AND j.predecessor_operation=failed;
             IF FOUND THEN outcome:='CHALLENGE_RESTARTED'; RETURN NEXT; RETURN; END IF;
             SELECT * INTO prior FROM integration.installation_challenges j WHERE j.tenant_id=t AND j.operation_id=failed;
-            IF NOT FOUND OR live IS NOT TRUE OR prior.status<>'invalidated' OR ref IS NULL OR ref=prior.credential_reference
+            IF NOT FOUND {{(rotation ? "OR prior.rotation_parent IS NOT NULL" : "")}} OR live IS NOT TRUE OR prior.status<>'invalidated' OR ref IS NULL OR ref=prior.credential_reference
                 OR octet_length(n) IS DISTINCT FROM 32 OR n=prior.nonce THEN outcome:='CHALLENGE_RESTART_INELIGIBLE'; RETURN NEXT; RETURN; END IF;
             SELECT b.* INTO binding FROM integration.credential_bindings b JOIN integration.challenge_remediations r
                 ON r.tenant_id=b.tenant_id AND r.operation_id=failed WHERE b.tenant_id=t AND b.installation_id=prior.installation_id
@@ -307,12 +329,7 @@ public sealed class InitialChallengeDelivery : Migration
                     jsonb_build_object('operationId',operation_id,'predecessor',failed)::text,c::text);
             outcome:='CHALLENGE_RESTARTED'; RETURN NEXT;
         END $f$;
-        REVOKE ALL ON FUNCTION integration.challenge_role_separate(boolean),integration.finish_initial_challenge(uuid,uuid,uuid,text,integer,bytea,uuid),platform.initial_challenge_preparation(uuid,uuid),platform.seal_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid[],bytea[]),platform.consume_initial_challenge(uuid,uuid,uuid,bytea,uuid),
-            integration.lock_challenge_approval(uuid,uuid),integration.challenge_key(uuid,uuid),
-            integration.close_challenge(uuid,uuid,text,uuid),platform.reserve_initial_challenge(uuid,uuid),
-            platform.initial_challenge_evidence(uuid,uuid,uuid),platform.finish_initial_challenge(uuid,uuid,uuid,text,integer,uuid),
-            platform.initial_challenge_result(uuid,uuid,uuid),platform.restart_initial_challenge(uuid,uuid,uuid,uuid,bytea,uuid) FROM PUBLIC;
-        """);
+        """;
 
     protected override void Down(MigrationBuilder migrations) => migrations.Sql($$"""
         LOCK TABLE integration.installation_challenges IN ACCESS EXCLUSIVE MODE;
