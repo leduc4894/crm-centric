@@ -1,0 +1,367 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Integration.Fixtures;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using Platform.Infrastructure.Secrets;
+using Xunit;
+
+namespace Integration;
+
+public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
+{
+    private async Task<(Guid Connection, OpenBaoIdentity Identity)> DirectSetupAsync()
+    {
+        var connection = (Guid)(await Sql("SELECT platform.create_direct_connection($1,'Trading','https://example.test','issuer','subject','test')", tenant))!;
+        using var admin = bao.CreateOperatorClient();
+        using (var policy = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-writer", new { policy =
+            $"path \"secret/data/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"read\",\"create\"] }}" })) policy.EnsureSuccessStatusCode();
+        using (var role = await admin.PostAsJsonAsync("v1/auth/approle/role/direct-writer", new { token_policies="direct-writer",token_ttl=900,token_max_ttl=3600,secret_id_num_uses=1,secret_id_ttl=300 })) role.EnsureSuccessStatusCode();
+        var roleId = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/direct-writer/role-id");
+        using var wrap = new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/direct-writer/secret-id");
+        wrap.Headers.Add("X-Vault-Wrap-TTL","5m");
+        using var response = await admin.SendAsync(wrap); response.EnsureSuccessStatusCode();
+        var wrapped=await response.Content.ReadFromJsonAsync<JsonElement>();
+        return (connection,new OpenBaoIdentity(bao.Address,bao.Authority,"direct-writer",roleId.GetProperty("data").GetProperty("role_id").GetString()!,wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!));
+    }
+
+    private async Task<NpgsqlDataSource> CreateWorkerAsync()
+    {
+        var login = "direct_worker_"+Guid.NewGuid().ToString("N");
+        var password = Guid.NewGuid().ToString("N");
+        await using var adminDb=new NpgsqlConnection(postgres.AdminConnectionString); await adminDb.OpenAsync();
+        await using (var cmd=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}; GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)}; GRANT EXECUTE ON FUNCTION platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid), platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text), platform.retry_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid), platform.direct_credential_cleanup_slot(uuid,uuid,uuid), platform.expire_direct_credential(uuid,uuid,uuid,uuid), platform.direct_cleanup_candidates(uuid,uuid,uuid,integer), platform.direct_recovery_metadata(uuid,uuid,uuid), platform.direct_recovery_candidates(uuid,uuid,uuid,integer) TO {PostgresFixture.Quote(login)}", adminDb)) await cmd.ExecuteNonQueryAsync();
+        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password}.ConnectionString);
+    }
+
+    [Fact]
+    public async Task IdenticalRetryPublishesOnceWithNoSecretInDatabase()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct = new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service = new DirectCredentialProvisioner(database,worker,(_,_,_)=>direct,key);
+            var request=Guid.NewGuid();
+            var result=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("published",result.State);
+            var replay=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal(result.OperationId,replay.OperationId); Assert.Equal("published",replay.State);
+            using var operatorClient=bao.CreateOperatorClient();
+            var stored=await operatorClient.GetFromJsonAsync<JsonElement>($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{result.OperationId!.Value:D}");
+            Assert.Equal(1,stored.GetProperty("data").GetProperty("metadata").GetProperty("version").GetInt32());
+            Assert.Equal(value,stored.GetProperty("data").GetProperty("data").GetProperty("value").GetBytesFromBase64());
+            await using var admin=new NpgsqlConnection(postgres.MigrationConnectionString);await admin.OpenAsync();
+            await using var tx=await admin.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",admin,tx)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var query=new NpgsqlCommand("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",admin,tx);
+            query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(connection);Assert.Equal(1L,await query.ExecuteScalarAsync());
+        }
+    }
+    [Fact]
+    public async Task ChangedConnectionDuringStorageWriteCannotPublishOrBlockFutureReservation()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>
+            {
+                Sql("UPDATE integration.direct_connections SET version=2 WHERE tenant_id=$1 AND id=$2",tenant,connection).GetAwaiter().GetResult();
+                return direct;
+            },key);
+            var result=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("failed",result.State); Assert.Equal("DIRECT_CREDENTIAL_STALE",result.Reason);
+            await using var c=new NpgsqlConnection(postgres.MigrationConnectionString);await c.OpenAsync();
+            await using var tx=await c.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var q=new NpgsqlCommand("SELECT state,(SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND id=$3",c,tx);
+            q.Parameters.AddWithValue(tenant);q.Parameters.AddWithValue(connection);q.Parameters.AddWithValue(result.OperationId!.Value);
+            await using var row=await q.ExecuteReaderAsync();Assert.True(await row.ReadAsync());Assert.Equal("failed",row.GetString(0));Assert.Equal(0L,row.GetInt64(1));
+        }
+    }
+
+    [Fact]
+    public async Task UnauthorizedCallerNeverReachesSecretProviderAndDifferentPayloadConflicts()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();var called=0;
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>{called++;return direct;},key);
+            var denied=await service.SaveAsync("issuer","wrong-subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("failed",denied.State);Assert.Equal(0,called);
+            var request=Guid.NewGuid();
+            var first=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("published",first.State);
+            var changed=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var conflict=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,changed,default);
+            Assert.Equal("conflict",conflict.State);Assert.Null(conflict.OperationId);Assert.Equal(1,called);
+        }
+    }
+
+    [Fact]
+    public async Task SealedStorePersistsRetryRequiredWithoutPublishing()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>direct,key);
+            await bao.SealAsync();
+            var result=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",result.State); Assert.NotNull(result.OperationId);
+            await using var c=new NpgsqlConnection(postgres.MigrationConnectionString);await c.OpenAsync();
+            await using var tx=await c.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var q=new NpgsqlCommand("SELECT state,reason_token,status_correlation,(SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND id=$3",c,tx);
+            q.Parameters.AddWithValue(tenant);q.Parameters.AddWithValue(connection);q.Parameters.AddWithValue(result.OperationId!.Value);
+            await using var row=await q.ExecuteReaderAsync(); Assert.True(await row.ReadAsync());Assert.Equal("retry_required",row.GetString(0));Assert.False(row.IsDBNull(1));Assert.False(row.IsDBNull(2));Assert.Equal(0L,row.GetInt64(3));
+        }
+    }
+
+    [Fact]
+    public async Task ApplicationRoleMustNotReceiveTrustedPublisherFunction()
+    {
+        await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString);await owner.OpenAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text) TO {PostgresFixture.Quote(postgres.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DatabaseRoleGrants.ValidateAsync(owner,postgres.ApplicationRole,default,true));
+    }
+
+    [Fact]
+    public async Task DowngradeWithPublishedSecretNeverDropsBinding()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>direct,key);
+            var result=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("published",result.State);
+            await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString);await owner.OpenAsync();
+            var options=new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Platform.Infrastructure.Persistence.PlatformDbContext>()
+                .UseNpgsql(owner,p=>p.MigrationsHistoryTable(Platform.Infrastructure.Persistence.PlatformDbContext.HistoryTable,Platform.Infrastructure.Persistence.PlatformDbContext.HistorySchema)).Options;
+            await using var context=new Platform.Infrastructure.Persistence.PlatformDbContext(options);
+            var migrator=context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201053000_DirectCredentialGrantAuthority"));
+            Assert.Equal("DIRECT_CREDENTIAL_ROLLBACK_UNSAFE",error.MessageText);
+        }
+    }
+
+    private sealed class LoseFirstWriteReply(IDirectOperationSecretStore inner) : IDirectOperationSecretStore
+    {
+        private bool lost;
+        public Task<SecretResult> ReadAsync(Guid operation, CancellationToken ct) => inner.ReadAsync(operation,ct);
+        public async Task<SecretResult> CreateAsync(Guid operation, ReadOnlyMemory<byte> value, CancellationToken ct)
+        {
+            var result=await inner.CreateAsync(operation,value,ct);
+            if (!lost) { lost=true; throw new HttpRequestException("Storage reply lost"); }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task LostStorageReplyIsRecoveredWithoutWritingASecondVersion()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();var loss=new LoseFirstWriteReply(direct);
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>loss,key);
+            var request=Guid.NewGuid();
+            var first=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("retry_required",first.State);Assert.NotNull(first.OperationId);
+            var recovered=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("published",recovered.State);Assert.Equal(first.OperationId,recovered.OperationId);
+            using var op=bao.CreateOperatorClient();
+            var stored=await op.GetFromJsonAsync<JsonElement>($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{first.OperationId!.Value:D}");
+            Assert.Equal(1,stored.GetProperty("data").GetProperty("metadata").GetProperty("version").GetInt32());
+        }
+    }
+
+    private sealed class RevokeAfterWrite(IDirectOperationSecretStore inner, Func<Task> revoke) : IDirectOperationSecretStore
+    {
+        public Task<SecretResult> ReadAsync(Guid operation, CancellationToken ct) => inner.ReadAsync(operation, ct);
+        public async Task<SecretResult> CreateAsync(Guid operation, ReadOnlyMemory<byte> value, CancellationToken ct)
+        {
+            var result = await inner.CreateAsync(operation, value, ct);
+            await revoke();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task RevocationAfterWriteFailsOperationAndNeverPublishes()
+    {
+        var (connection, identity) = await DirectSetupAsync(); using (identity)
+        {
+            var direct = new OpenBaoDirectSecretStore(identity, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var revoked = new RevokeAfterWrite(direct, () => Sql("UPDATE platform.memberships SET role='agent' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'", tenant));
+            var service = new DirectCredentialProvisioner(database, worker, (_, _, _) => revoked, key);
+            var result = await service.SaveAsync("issuer", "subject", tenant, connection, "inbound-hmac", Guid.NewGuid(), 1, value, default);
+            Assert.Equal("failed", result.State);
+            Assert.Equal("DIRECT_CREDENTIAL_AUTH_REVOKED", result.Reason);
+            Assert.NotNull(result.OperationId);
+            await using var c = new NpgsqlConnection(postgres.MigrationConnectionString); await c.OpenAsync();
+            await using var tx = await c.BeginTransactionAsync();
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", c, tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var q = new NpgsqlCommand("SELECT state,reason_token,(SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2) FROM integration.direct_credential_operations WHERE tenant_id=$1 AND id=$3", c, tx);
+            q.Parameters.AddWithValue(tenant); q.Parameters.AddWithValue(connection); q.Parameters.AddWithValue(result.OperationId!.Value);
+            await using var row = await q.ExecuteReaderAsync(); Assert.True(await row.ReadAsync());
+            Assert.Equal("failed", row.GetString(0)); Assert.Equal("DIRECT_CREDENTIAL_AUTH_REVOKED", row.GetString(1)); Assert.Equal(0L, row.GetInt64(2));
+        }
+    }
+
+    [Fact]
+    public async Task CleanupRepeatsForDelayedWritesAndCannotDeletePublishedMaterial()
+    {
+        var (connection, writerIdentity) = await DirectSetupAsync(); using (writerIdentity)
+        {
+            var store = new OpenBaoDirectSecretStore(writerIdentity, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            using var admin = bao.CreateOperatorClient();
+            using (var policy = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-cleaner", new { policy = $"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"update\"] }}" })) policy.EnsureSuccessStatusCode();
+            using (var role = await admin.PostAsJsonAsync("v1/auth/approle/role/direct-cleaner", new { token_policies="direct-cleaner",token_ttl=900,token_max_ttl=3600,secret_id_num_uses=1,secret_id_ttl=300 })) role.EnsureSuccessStatusCode();
+            var roleId = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/direct-cleaner/role-id");
+            using var wrap = new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/direct-cleaner/secret-id"); wrap.Headers.Add("X-Vault-Wrap-TTL","5m");
+            using var response = await admin.SendAsync(wrap); response.EnsureSuccessStatusCode();
+            var wrapped = await response.Content.ReadFromJsonAsync<JsonElement>();
+            using var cleanerIdentity = new OpenBaoIdentity(bao.Address,bao.Authority,"direct-cleaner",roleId.GetProperty("data").GetProperty("role_id").GetString()!,wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!);
+            var cleanupStore = new OpenBaoDirectSecretCleanup(cleanerIdentity, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretCleanup>.Instance);
+            var cleanup = new DirectCredentialCleanup(worker, (_,_,_) => cleanupStore);
+            var service = new DirectCredentialProvisioner(database,worker,(_,_,_) => store,key);
+            var published = await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("published", published.State);
+            Assert.Equal("protected", await cleanup.SweepAsync(tenant, connection, published.OperationId!.Value, default));
+            Assert.Equal(SecretStatus.Success, (await store.ReadAsync(published.OperationId.Value, default)).Status);
+            var staleService = new DirectCredentialProvisioner(database,worker,(_,_,_) =>
+            {
+                Sql("UPDATE integration.direct_connections SET version=3 WHERE tenant_id=$1 AND id=$2",tenant,connection).GetAwaiter().GetResult();
+                return store;
+            },key);
+            var failed = await staleService.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,value,default);
+            Assert.Equal("failed", failed.State);
+            var op = failed.OperationId!.Value;
+            using (var erase = await admin.DeleteAsync($"v1/secret/metadata/direct/{tenant:D}/{connection:D}/inbound-hmac/{op:D}")) erase.EnsureSuccessStatusCode();
+            var page = await cleanup.SweepPageAsync(tenant, null, 10, default);
+            Assert.Equal(1, page.Processed);
+            Assert.Equal(SecretStatus.Success, (await store.CreateAsync(op,value,default)).Status);
+            Assert.Equal("cleaned", await cleanup.SweepAsync(tenant, connection, op, default));
+            Assert.Equal(SecretStatus.NotFound, (await store.ReadAsync(op,default)).Status);
+            var metadata = await admin.GetFromJsonAsync<JsonElement>($"v1/secret/metadata/direct/{tenant:D}/{connection:D}/inbound-hmac/{op:D}");
+            Assert.True(metadata.GetProperty("data").GetProperty("versions").GetProperty("1").GetProperty("destroyed").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task ExpiredReservationIsFencedAndReleasesSlot()
+    {
+        var (connection, identity) = await DirectSetupAsync(); using (identity)
+        {
+            var direct = new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var service = new DirectCredentialProvisioner(database,worker,(_,_,_) => direct,key);
+            await bao.SealAsync();
+            var pending = await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            await Sql("UPDATE integration.direct_credential_operations SET created_at=clock_timestamp()-interval '2 days' WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value);
+            var cleanup = new DirectCredentialCleanup(worker, (_,_,_) => throw new InvalidOperationException());
+            Assert.Equal("expired",await cleanup.ExpireAsync(tenant,connection,pending.OperationId.Value,default));
+            await bao.UnsealAsync();
+            var second = await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("published",second.State);
+        }
+    }
+
+    [Fact]
+    public async Task ClaimAfterAuthorizationLossTerminatesReservedOperation()
+    {
+        var (connection, identity) = await DirectSetupAsync(); using (identity)
+        {
+            var direct = new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var service = new DirectCredentialProvisioner(database,worker,(_,_,_)=>direct,key);
+            await bao.SealAsync();
+            var pending = await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            await Sql("UPDATE platform.memberships SET role='agent' WHERE tenant_id=$1 AND issuer='issuer' AND subject='subject'",tenant);
+            await using var c=await worker.OpenConnectionAsync(); await using var tx=await c.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var q=new NpgsqlCommand("SELECT platform.claim_direct_credential($1,$2,$3,$4,$5,$6,$7)",c,tx);
+            foreach(object item in new object[]{tenant,connection,pending.OperationId!.Value,"issuer","subject",Guid.NewGuid(),Guid.NewGuid()}) q.Parameters.AddWithValue(item);
+            Assert.Equal("auth_revoked",await q.ExecuteScalarAsync()); await tx.CommitAsync();
+            Assert.Equal("failed",await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId.Value));
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryAfterRestartPublishesExistingMaterialWithoutPayload()
+    {
+        var (connection, identity) = await DirectSetupAsync(); using (identity)
+        {
+            var store = new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var firstService = new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var first = await firstService.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",first.State);
+            var restarted = new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var recovered = await restarted.ReconcileAsync(tenant,connection,first.OperationId!.Value,default);
+            Assert.Equal("published",recovered.State);
+            Assert.Equal(first.OperationId,recovered.OperationId);
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryPageFindsPendingMaterialAfterRestart()
+    {
+        var (connection, identity) = await DirectSetupAsync(); using (identity)
+        {
+            var store = new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker = await CreateWorkerAsync();
+            var initial = new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending = await initial.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            var restarted = new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var cleanup = new DirectCredentialCleanup(worker, (_,_,_) => throw new InvalidOperationException());
+            var runner = new DirectCredentialRecoveryWorker(restarted, cleanup, NullLogger<DirectCredentialRecoveryWorker>.Instance);
+            var cycle = await runner.RunTenantAsync(tenant, default);
+            Assert.Equal(1,cycle.Recovered);
+            Assert.Equal("published",await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value));
+        }
+    }
+
+    [Fact]
+    public async Task MissingMaterialAfterRestartRemainsRetryRequiredUntilResubmitted()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var request=Guid.NewGuid(); await bao.SealAsync();
+            var pending=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("retry_required",pending.State); await bao.UnsealAsync();
+            var restarted=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var recovery=await restarted.ReconcileAsync(tenant,connection,pending.OperationId!.Value,default);
+            Assert.Equal("retry_required",recovery.State);
+            var replay=await restarted.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",request,1,value,default);
+            Assert.Equal("published",replay.State); Assert.Equal(pending.OperationId,replay.OperationId);
+        }
+    }
+
+    [Fact]
+    public async Task DirectIdentityCannotReadOtherTenantOrLegacyNamespace()
+    {
+        var (connection, identity)=await DirectSetupAsync(); using(identity)
+        {
+            var foreign=new OpenBaoDirectSecretStore(identity,Guid.NewGuid(),connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            Assert.Equal(SecretStatus.Denied,(await foreign.ReadAsync(Guid.NewGuid(),default)).Status);
+            var legacy=new OpenBaoSecretStore(identity,tenant,Guid.NewGuid(),SecretDirection.Inbound,NullLogger<OpenBaoSecretStore>.Instance);
+            Assert.Equal(SecretStatus.Denied,(await legacy.ReadAsync(SecretReference.Create(),default)).Status);
+        }
+    }
+
+}

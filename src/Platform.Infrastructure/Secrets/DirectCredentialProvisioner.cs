@@ -1,0 +1,221 @@
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+using Platform.Infrastructure.Identity;
+using Platform.Infrastructure.Integrations;
+
+namespace Platform.Infrastructure.Secrets;
+
+public sealed record DirectRecoveryPage(int Processed, int Published, int RetryRequired, DirectCleanupCursor? Next);
+
+public sealed record DirectProvisionResult(string State, string Reason, Guid CorrelationId, Guid? OperationId = null);
+
+// The worker datasource is a dedicated least-privilege login; never use the public API login here.
+public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, NpgsqlDataSource workerDatabase,
+    Func<Guid, Guid, string, IDirectOperationSecretStore> resolve, ReadOnlyMemory<byte> fingerprintKey)
+{
+    private readonly byte[] macKey = fingerprintKey.Length >= 32 ? fingerprintKey.ToArray() : throw new ArgumentException("A 256-bit key is required.");
+
+    public async Task<DirectProvisionResult> SaveAsync(string issuer, string subject, Guid tenant, Guid connection,
+        string slot, Guid request, long expectedVersion, ReadOnlyMemory<byte> value, CancellationToken ct)
+    {
+        var correlation = Guid.NewGuid();
+        if (string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject) || tenant == Guid.Empty || connection == Guid.Empty ||
+            request == Guid.Empty || expectedVersion < 1 || (slot != "inbound-hmac" && slot != "outbound-api-key") ||
+            (slot == "inbound-hmac" && value.Length != 32) || (slot == "outbound-api-key" && (value.Length < 1 || value.Length > 4096 || !Printable(value.Span))))
+            return new("failed", "DIRECT_CREDENTIAL_INVALID", correlation);
+        var fingerprint = Fingerprint(tenant, connection, slot, request, issuer, subject, value.Span);
+        Guid operation;
+        var commitPending = false;
+        try
+        {
+            await using (var db = await apiDatabase.OpenConnectionAsync(ct))
+            await using (var tx = await VerifiedTenantTransaction.BeginAsync(db, issuer, subject, tenant, ct))
+            {
+                var result = await DirectCredentialStore.ReserveAsync(db, tx, tenant, connection, slot, request,
+                    fingerprint, expectedVersion, issuer, subject, correlation.ToString(), ct);
+                if (result.OperationId is null) return new(result.Status, Map(result.Status), correlation);
+                operation = result.OperationId.Value;
+                if (result.Status == "published") return new("published", "OK", correlation, operation);
+                if (result.Status is not ("reserved" or "retry_required")) return new(result.Status, "DIRECT_CREDENTIAL_UNAVAILABLE", correlation, operation);
+                commitPending = true;
+                await tx.CommitAsync(CancellationToken.None);
+                commitPending = false;
+            }
+            var fence = Guid.NewGuid();
+            var claim = await WorkerCall("SELECT platform.claim_direct_credential($1,$2,$3,$4,$5,$6,$7)", fence, correlation);
+            if (claim == "auth_revoked") return new("failed", "DIRECT_CREDENTIAL_AUTH_REVOKED", correlation, operation);
+            if (claim == "stale") return new("failed", "DIRECT_CREDENTIAL_STALE", correlation, operation);
+            if (claim != "claimed") return new("retry_required", "DIRECT_CREDENTIAL_RETRY_REQUIRED", correlation, operation);
+            try
+            {
+                var store = resolve(tenant, connection, slot);
+                var stored = await store.ReadAsync(operation, ct);
+                if (stored.Status == SecretStatus.NotFound)
+                {
+                    var written = await store.CreateAsync(operation, value, ct);
+                    if (written.Status != SecretStatus.Success) return await MarkRetryAsync();
+                    stored = await store.ReadAsync(operation, ct);
+                }
+                if (stored.Status != SecretStatus.Success) return await MarkRetryAsync();
+                var actual = Fingerprint(tenant, connection, slot, request, issuer, subject, stored.Value.Span);
+                if (stored.OperationId != operation || stored.Version != 1 || !CryptographicOperations.FixedTimeEquals(fingerprint, actual))
+                    return await MarkRetryAsync();
+            }
+            catch (HttpRequestException) { return await MarkRetryAsync(); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return await MarkRetryAsync(); }
+            var publication = await WorkerCall("SELECT platform.publish_direct_credential($1,$2,$3,$4,$5,$6,$7)", fence, correlation.ToString());
+            if (publication == "auth_revoked") return new("failed", "DIRECT_CREDENTIAL_AUTH_REVOKED", correlation, operation);
+            if (publication == "stale") return new("failed", "DIRECT_CREDENTIAL_STALE", correlation, operation);
+            if (publication != "published") return new("retry_required", "DIRECT_CREDENTIAL_RETRY_REQUIRED", correlation, operation);
+            return new("published", "OK", correlation, operation);
+
+            async Task<DirectProvisionResult> MarkRetryAsync()
+            {
+                var state = await WorkerCall("SELECT platform.retry_direct_credential($1,$2,$3,$4,$5,$6,$7)", fence, correlation);
+                return state switch
+                {
+                    "auth_revoked" => new("failed", "DIRECT_CREDENTIAL_AUTH_REVOKED", correlation, operation),
+                    "failed" => new("failed", "DIRECT_CREDENTIAL_STALE", correlation, operation),
+                    "retry_required" => new("retry_required", "DIRECT_CREDENTIAL_STORE_UNAVAILABLE", correlation, operation),
+                    _ => new("unknown", "DIRECT_CREDENTIAL_OUTCOME_UNKNOWN", correlation, operation)
+                };
+            }
+
+            async Task<string?> WorkerCall(string sql, Guid lease, object? audit = null)
+            {
+                await using var db = await workerDatabase.OpenConnectionAsync(ct);
+                await using var tx = await db.BeginTransactionAsync(ct);
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", db, tx))
+                { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(ct); }
+                await using var command = new NpgsqlCommand(sql, db, tx);
+                foreach (object item in new object[] { tenant, connection, operation, issuer, subject, lease })
+                    command.Parameters.Add(new NpgsqlParameter { Value = item });
+                if (audit is not null) command.Parameters.AddWithValue(audit);
+                var status = await command.ExecuteScalarAsync(ct) as string;
+                await tx.CommitAsync(CancellationToken.None);
+                return status;
+            }
+        }
+        catch (UnauthorizedAccessException) { return new("failed", "DIRECT_CREDENTIAL_FORBIDDEN", correlation); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        { return new(commitPending ? "unknown" : "retry_required", commitPending ? "DIRECT_CREDENTIAL_COMMIT_UNKNOWN" : "DIRECT_CREDENTIAL_UNAVAILABLE", correlation); }
+    }
+
+    public async Task<DirectRecoveryPage> ReconcilePageAsync(Guid tenant, DirectCleanupCursor? after, int size, CancellationToken ct)
+    {
+        if (tenant == Guid.Empty || size is < 1 or > 100) throw new ArgumentException("Invalid recovery page.");
+        var candidates = new List<DirectCleanupCursor>();
+        await using (var db = await workerDatabase.OpenConnectionAsync(ct))
+        await using (var tx = await db.BeginTransactionAsync(ct))
+        {
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", db, tx))
+            { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(ct); }
+            await using var query = new NpgsqlCommand("SELECT connection_id,operation_id FROM platform.direct_recovery_candidates($1,$2,$3,$4)", db, tx);
+            query.Parameters.AddWithValue(tenant);
+            query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType=NpgsqlTypes.NpgsqlDbType.Uuid,Value=(object?)after?.Connection ?? DBNull.Value });
+            query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType=NpgsqlTypes.NpgsqlDbType.Uuid,Value=(object?)after?.Operation ?? DBNull.Value });
+            query.Parameters.AddWithValue(size);
+            await using (var rows = await query.ExecuteReaderAsync(ct)) while (await rows.ReadAsync(ct)) candidates.Add(new(rows.GetGuid(0),rows.GetGuid(1)));
+            await tx.CommitAsync(ct);
+        }
+        var published=0; var retry=0;
+        foreach (var candidate in candidates)
+        {
+            var result=await ReconcileAsync(tenant,candidate.Connection,candidate.Operation,ct);
+            if (result.State=="published") published++;
+            if (result.State is "retry_required" or "unknown") retry++;
+        }
+        return new(candidates.Count,published,retry,candidates.Count == size ? candidates[^1] : null);
+    }
+
+    public async Task<DirectProvisionResult> ReconcileAsync(Guid tenant, Guid connection, Guid operation, CancellationToken ct)
+    {
+        var correlation = Guid.NewGuid();
+        if (tenant == Guid.Empty || connection == Guid.Empty || operation == Guid.Empty)
+            return new("failed", "DIRECT_CREDENTIAL_INVALID", correlation);
+        string issuer, subject, slot;
+        Guid request;
+        byte[] expected;
+        try
+        {
+            await using (var db = await workerDatabase.OpenConnectionAsync(ct))
+            await using (var tx = await db.BeginTransactionAsync(ct))
+            {
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", db, tx))
+                { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(ct); }
+                await using var query = new NpgsqlCommand("SELECT actor_issuer,actor_subject,slot,idempotency_key,fingerprint FROM platform.direct_recovery_metadata($1,$2,$3)", db, tx);
+                query.Parameters.AddWithValue(tenant); query.Parameters.AddWithValue(connection); query.Parameters.AddWithValue(operation);
+                await using (var row = await query.ExecuteReaderAsync(ct))
+                {
+                    if (!await row.ReadAsync(ct)) return new("failed", "DIRECT_CREDENTIAL_UNAVAILABLE", correlation, operation);
+                    issuer=row.GetString(0); subject=row.GetString(1); slot=row.GetString(2); request=row.GetGuid(3); expected=row.GetFieldValue<byte[]>(4);
+                }
+                await tx.CommitAsync(ct);
+            }
+            var fence = Guid.NewGuid();
+            var claim = await WorkerCall("SELECT platform.claim_direct_credential($1,$2,$3,$4,$5,$6,$7)", correlation);
+            if (claim == "auth_revoked") return new("failed", "DIRECT_CREDENTIAL_AUTH_REVOKED", correlation, operation);
+            if (claim == "stale") return new("failed", "DIRECT_CREDENTIAL_STALE", correlation, operation);
+            if (claim != "claimed") return new("retry_required", "DIRECT_CREDENTIAL_RETRY_REQUIRED", correlation, operation);
+            try
+            {
+                var material = await resolve(tenant, connection, slot).ReadAsync(operation,ct);
+                if (material.Status != SecretStatus.Success || material.OperationId != operation || material.Version != 1 ||
+                    !CryptographicOperations.FixedTimeEquals(expected,Fingerprint(tenant,connection,slot,request,issuer,subject,material.Value.Span)))
+                    return await Retry();
+            }
+            catch (HttpRequestException) { return await Retry(); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return await Retry(); }
+            var state = await WorkerCall("SELECT platform.publish_direct_credential($1,$2,$3,$4,$5,$6,$7)",correlation.ToString());
+            return state switch
+            {
+                "published" => new("published","OK",correlation,operation),
+                "auth_revoked" => new("failed","DIRECT_CREDENTIAL_AUTH_REVOKED",correlation,operation),
+                "stale" => new("failed","DIRECT_CREDENTIAL_STALE",correlation,operation),
+                _ => new("retry_required","DIRECT_CREDENTIAL_RETRY_REQUIRED",correlation,operation)
+            };
+
+            async Task<DirectProvisionResult> Retry()
+            {
+                var state = await WorkerCall("SELECT platform.retry_direct_credential($1,$2,$3,$4,$5,$6,$7)",correlation);
+                return state switch
+                {
+                    "auth_revoked" => new("failed","DIRECT_CREDENTIAL_AUTH_REVOKED",correlation,operation),
+                    "failed" => new("failed","DIRECT_CREDENTIAL_STALE",correlation,operation),
+                    "retry_required" => new("retry_required","DIRECT_CREDENTIAL_STORE_UNAVAILABLE",correlation,operation),
+                    _ => new("unknown","DIRECT_CREDENTIAL_OUTCOME_UNKNOWN",correlation,operation)
+                };
+            }
+            async Task<string?> WorkerCall(string sql, object audit)
+            {
+                await using var db = await workerDatabase.OpenConnectionAsync(ct);
+                await using var tx = await db.BeginTransactionAsync(ct);
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",db,tx))
+                { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(ct); }
+                await using var command = new NpgsqlCommand(sql,db,tx);
+                foreach (object item in new object[] { tenant,connection,operation,issuer,subject,fence,audit }) command.Parameters.AddWithValue(item);
+                var result = await command.ExecuteScalarAsync(ct) as string;
+                await tx.CommitAsync(CancellationToken.None);
+                return result;
+            }
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        { return new("retry_required","DIRECT_CREDENTIAL_UNAVAILABLE",correlation,operation); }
+    }
+
+    private byte[] Fingerprint(Guid tenant, Guid connection, string slot, Guid request, string issuer, string subject, ReadOnlySpan<byte> value)
+    {
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, macKey);
+        foreach (var part in new[] { "direct-credential-v1", tenant.ToString("D"), connection.ToString("D"), slot, request.ToString("D"), issuer, subject })
+        {
+            var bytes = Encoding.UTF8.GetBytes(part);
+            hmac.AppendData(BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(bytes.Length)));
+            hmac.AppendData(bytes);
+        }
+        hmac.AppendData(value);
+        return hmac.GetHashAndReset();
+    }
+    private static bool Printable(ReadOnlySpan<byte> value) { foreach (var b in value) if (b < 0x20 || b > 0x7e) return false; return true; }
+    private static string Map(string state) => state switch { "not_found" => "DIRECT_CREDENTIAL_NOT_FOUND", "stale" => "VERSION_CONFLICT", "busy" => "DIRECT_CREDENTIAL_BUSY", "conflict" => "DIRECT_CREDENTIAL_CONFLICT", _ => "DIRECT_CREDENTIAL_UNAVAILABLE" };
+}

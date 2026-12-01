@@ -113,6 +113,11 @@ public static class DatabaseRoleGrants
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
+                    SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
+                      AND p.proname IN ('claim_direct_credential','publish_direct_credential','retry_direct_credential','direct_credential_cleanup_slot','expire_direct_credential','direct_cleanup_candidates','direct_recovery_metadata','direct_recovery_candidates')
+                      AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                  )
+                  AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
                       AND p.proname IN ('challenge_role_separate','finish_initial_challenge','lock_challenge_approval','challenge_key','close_challenge','live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
