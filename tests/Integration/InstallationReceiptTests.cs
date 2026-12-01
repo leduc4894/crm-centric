@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Npgsql;
 using Xunit;
 
 namespace Integration;
@@ -81,5 +82,69 @@ public sealed class InstallationReceiptTests : DefinitionEndpointFixture
         Assert.Equal(item.RootElement.ToString(), list.RootElement.GetProperty("items")[0].ToString());
         using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
         Assert.Equal(await admitted.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Discovery_failure_and_uninstall_fence_each_other_on_the_installation_revision()
+    {
+        foreach (bool deleteFirst in new[] { true, false })
+        {
+            using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+            var path = admitted.Headers.Location!.OriginalString;
+            var id = Guid.Parse(path.Split('/')[^1]);
+            if (deleteFirst)
+            {
+                using var deletion = await Send(HttpMethod.Delete, path, match: ["\"v1\""]);
+                Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+            }
+            await using var dbConnection = new NpgsqlConnection(db.MigrationConnectionString);
+            await dbConnection.OpenAsync();
+            await using var tx = await dbConnection.BeginTransactionAsync();
+            await using var setting = new NpgsqlCommand("SELECT set_config('crm.tenant_id',@t,true)", dbConnection, tx);
+            setting.Parameters.AddWithValue("t", tenant.ToString());
+            await setting.ExecuteNonQueryAsync();
+            await using var finish = new NpgsqlCommand("SELECT platform.fail_install_discovery(@t,@i,1,'MANIFEST_SIGNATURE_INVALID','test-correlation')", dbConnection, tx);
+            finish.Parameters.AddWithValue("t", tenant);
+            finish.Parameters.AddWithValue("i", id);
+            Assert.Equal(!deleteFirst, await finish.ExecuteScalarAsync());
+            await tx.CommitAsync();
+            using var detail = await Send(HttpMethod.Get, path);
+            Assert.Equal("\"v2\"", detail.Headers.ETag!.Tag);
+            using var item = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
+            Assert.Equal(deleteFirst ? "uninstalled" : "discovery_failed", item.RootElement.GetProperty("state").GetString());
+            if (!deleteFirst)
+            {
+                Assert.Equal("test-correlation", item.RootElement.GetProperty("correlationId").GetString());
+                using var stale = await Send(HttpMethod.Delete, path, match: ["\"v1\""]);
+                await Problem(stale, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+                using var deletion = await Send(HttpMethod.Delete, path, match: ["\"v2\""]);
+                Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Commit_failure_returns_retryable_problem_and_retains_no_partial_acknowledgement()
+    {
+        const string inject = """
+            CREATE FUNCTION integration.reject_test_commit() RETURNS trigger LANGUAGE plpgsql AS $f$
+                BEGIN RAISE EXCEPTION 'test'; END $f$;
+            CREATE CONSTRAINT TRIGGER reject_test_commit AFTER INSERT ON integration.discovery_work
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION integration.reject_test_commit();
+            """;
+        await using var connection = new NpgsqlConnection(db.MigrationConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(inject, connection);
+        await command.ExecuteNonQueryAsync();
+        string[] key = [Guid.NewGuid().ToString()];
+        using var failed = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        await Problem(failed, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+        Assert.Null(failed.Headers.Location);
+        foreach (var table in new[] { "integration.installations", "integration.discovery_work", "integration.install_requests" })
+            Assert.Equal(0, await Count(table, tenant));
+        command.CommandText = "DROP TRIGGER reject_test_commit ON integration.discovery_work";
+        await command.ExecuteNonQueryAsync();
+        using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
+        Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
     }
 }
