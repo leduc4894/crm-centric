@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Platform.Infrastructure.Secrets;
@@ -862,6 +863,17 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         }
     }
 
+    private sealed class WorkerLogCapture : ILoggerProvider, ILogger
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Messages = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public void Dispose() { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState,Exception?,string> formatter)
+            => Messages.Enqueue(formatter(state,exception));
+    }
+
     [Fact]
     public async Task ConfiguredInProcessWorkerRecoversUsingSeparateProtectedIdentities()
     {
@@ -886,6 +898,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             }
             var read=await Role("direct-host-reader",$"path \"secret/data/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"read\"] }}");
             var clean=await Role("direct-host-cleaner",$"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"update\"] }}");
+            await using var relay=new OpenBaoReplyGate(bao.Address.Port);
             var directory=Directory.CreateTempSubdirectory("direct-worker-host-");
             var fenceDirectory=Directory.CreateDirectory(Path.Combine("/dev/shm", "direct-worker-fence-"+Guid.NewGuid().ToString("N")));
             async Task RootFence(string command, params string[] args) => await ContainerImages.Docker(["run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fenceDirectory.FullName},target=/fence", "--entrypoint", "/bin/sh", ContainerImages.Pins["POSTGRES_IMAGE"], "-c", command, "sh", .. args]);
@@ -896,13 +909,13 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                 var macPath=Path.Combine(directory.FullName,"mac");WritePrivateFile(macPath,key);
                 var entries=new Dictionary<string,string?>
                 {
-                    ["DirectCredentials:Worker:DatabaseFile"]=Text("database",workerConnection!),
+                    ["DirectCredentials:Worker:DatabaseFile"]=Text("database",new NpgsqlConnectionStringBuilder(workerConnection!) { Timeout=1 }.ConnectionString),
                     ["DirectCredentials:Worker:FingerprintFile"]=macPath,
-                    ["DirectCredentials:Worker:BaoOrigin"]=bao.Address.ToString(),
+                    ["DirectCredentials:Worker:BaoOrigin"]=new UriBuilder(bao.Address) { Port=relay.Port }.Uri.ToString(),
                     ["DirectCredentials:Worker:AuthorityFile"]=Text("ca",bao.Authority.ExportCertificatePem()),
                     ["DirectCredentials:Worker:ReaderRole"]="direct-host-reader",
                     ["DirectCredentials:Worker:ReaderRoleIdFile"]=Text("reader-id",read.Id),
-                    ["DirectCredentials:Worker:ReaderWrapperFile"]=Text("reader-wrap",read.Wrap),
+                    ["DirectCredentials:Worker:ReaderWrapperFile"]=Path.Combine(directory.FullName,"reader-wrap"),
                     ["DirectCredentials:Worker:CleanupRole"]="direct-host-cleaner",
                     ["DirectCredentials:Worker:CleanupRoleIdFile"]=Text("cleaner-id",clean.Id),
                     ["DirectCredentials:Worker:CleanupWrapperFile"]=Text("cleaner-wrap",clean.Wrap),
@@ -910,12 +923,16 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                     ["DirectCredentials:Worker:FenceDirectory"]=fenceDirectory.FullName
                 };
                 var config=new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(entries).Build();
-                await using var host=new Platform.Api.Operations.DirectCredentialWorkerHost(config,NullLoggerFactory.Instance);
+                using var capture=new WorkerLogCapture();
+                using var logs=LoggerFactory.Create(builder=>builder.AddProvider(capture));
+                await using var host=new Platform.Api.Operations.DirectCredentialWorkerHost(config,logs);
                 await host.StartAsync(default);
+                var postgresPaused=false;
                 try
                 {
                     await Task.Delay(2500);
                     Assert.Equal("retry_required", (string?)await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value));
+                    await ContainerImages.Docker("pause",postgres.Container.Id); postgresPaused=true;
                     var exclusive=ContainerImages.Docker("run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fenceDirectory.FullName},target=/fence", "--entrypoint", "/usr/bin/flock", ContainerImages.Pins["POSTGRES_IMAGE"], "-x", "/fence/lock", "/bin/sh", "-c", "touch /fence/held; while [ ! -e /fence/release ]; do sleep 1; done");
                     try
                     {
@@ -924,9 +941,57 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                         Assert.True(File.Exists(Path.Combine(fenceDirectory.FullName,"held")));
                         await RootFence("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant", host.RestoreChallenge!, new string('a',64));
                         await Task.Delay(3000);
-                        Assert.Equal("retry_required", (string?)await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value));
+                        Assert.DoesNotContain(capture.Messages,message=>message.Contains("DIRECT_WORKER_INITIALIZATION_RETRY_REQUIRED"));
                     }
                     finally { await RootFence("touch /fence/release"); await exclusive.WaitAsync(TimeSpan.FromSeconds(30)); }
+                    // Initialization must retry first after a database outage, then after a missing wrapper.
+                    async Task WaitForRetries(int count)
+                    {
+                        var deadline=DateTime.UtcNow.AddSeconds(15);
+                        while (capture.Messages.Count(message=>message.Contains("DIRECT_WORKER_INITIALIZATION_RETRY_REQUIRED"))<count && DateTime.UtcNow<deadline) await Task.Delay(100);
+                        Assert.True(capture.Messages.Count(message=>message.Contains("DIRECT_WORKER_INITIALIZATION_RETRY_REQUIRED"))>=count);
+                    }
+                    await WaitForRetries(1);
+                    var idleLock=await ContainerImages.Docker(false,"run","--rm","--network","none","--user","0:0","--mount",$"type=bind,source={fenceDirectory.FullName},target=/fence","--entrypoint","/usr/bin/flock",ContainerImages.Pins["POSTGRES_IMAGE"],"-n","-x","/fence/lock","/bin/true");
+                    Assert.Equal(0,idleLock.ExitCode);
+                    await ContainerImages.Docker("unpause",postgres.Container.Id); postgresPaused=false;
+                    await WaitForRetries(2);
+                    WritePrivateFile(entries["DirectCredentials:Worker:ReaderWrapperFile"]!,System.Text.Encoding.UTF8.GetBytes(read.Wrap));
+                    // Hold the first real OpenBao TLS response while the worker owns its shared lease.
+                    await relay.Held.WaitAsync(TimeSpan.FromSeconds(20));
+                    var restoreLock=ContainerImages.Docker("run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fenceDirectory.FullName},target=/fence", "--entrypoint", "/usr/bin/flock", ContainerImages.Pins["POSTGRES_IMAGE"], "-x", "/fence/lock", "/bin/sh", "-c", "touch /fence/restore-held; while [ ! -e /fence/restore-release ]; do sleep 1; done");
+                    try
+                    {
+                        await Task.Delay(1500);
+                        Assert.False(File.Exists(Path.Combine(fenceDirectory.FullName,"restore-held")));
+                        relay.Release();
+                        var deadline=DateTime.UtcNow.AddSeconds(20);
+                        while (!File.Exists(Path.Combine(fenceDirectory.FullName,"restore-held")) && DateTime.UtcNow<deadline) await Task.Delay(100);
+                        Assert.True(File.Exists(Path.Combine(fenceDirectory.FullName,"restore-held")));
+                        await RootFence("rm -f /fence/grant");
+                        // The operator restores both isolated snapshots and quarantines while exclusive.
+                        var snapshot=await bao.SnapshotAsync();
+                        try
+                        {
+                            async Task Pg(params string[] args)
+                            {
+                                var result=await ContainerImages.Docker(false,["exec","-u","postgres",postgres.Container.Id,..args]); Assert.Equal(0,result.ExitCode);
+                            }
+                            await Pg("sh","-c","umask 077 && exec pg_dump -Fc -f /dev/shm/direct-fence-race.dump \"$1\"","pg_dump",postgres.DatabaseName);
+                            await using var restoredBao=await bao.RestoreToIsolatedTargetAsync(snapshot);
+                            await restoredBao.UnsealAsync();
+                            await Pg("createdb","direct_fence_race");
+                            await Pg("pg_restore","--exit-on-error","-d","direct_fence_race","/dev/shm/direct-fence-race.dump");
+                            var recovered=new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString) { Database="direct_fence_race" };
+                            await using var restored=new NpgsqlConnection(recovered.ConnectionString); await restored.OpenAsync();
+                            var script=await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"infra/openbao/quarantine-restored-direct-credentials.sql"));
+                            await using (var quarantine=new NpgsqlCommand(script,restored)) await quarantine.ExecuteNonQueryAsync();
+                            await using var check=new NpgsqlCommand("SELECT count(*) FROM integration.direct_credential_bindings WHERE status='active'",restored);
+                            Assert.Equal(0L,await check.ExecuteScalarAsync());
+                        }
+                        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(snapshot); }
+                    }
+                    finally { relay.Release(); await RootFence("touch /fence/restore-release"); await restoreLock.WaitAsync(TimeSpan.FromSeconds(30)); }
                     var until=DateTime.UtcNow.AddSeconds(15); object? state=null;
                     while (DateTime.UtcNow<until)
                     {
@@ -935,12 +1000,17 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                         await Task.Delay(100);
                     }
                     Assert.Equal("published",state);
+                    Assert.DoesNotContain(capture.Messages,message=>message.Contains(read.Wrap) || message.Contains(clean.Wrap) || message.Contains(workerConnection!));
                 }
-                finally { await host.StopAsync(default); }
+                finally
+                {
+                    if (postgresPaused) await ContainerImages.Docker("unpause",postgres.Container.Id);
+                    await host.StopAsync(default);
+                }
             }
             finally
             {
-                await RootFence("rm -f /fence/grant /fence/lock /fence/held /fence/release && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
+                await RootFence("rm -f /fence/grant /fence/lock /fence/held /fence/release /fence/restore-held /fence/restore-release && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
                 fenceDirectory.Delete();
                 directory.Delete(true);
             }

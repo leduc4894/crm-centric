@@ -36,12 +36,24 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            using var lease = fence!.TryAcquire();
-            if (lease is not null)
+            (DirectCredentialRecoveryWorker Worker, DirectCredentialTenantSource Source, int Seconds)? initialized = null;
+            using (var lease = fence!.TryAcquire())
             {
-                var (worker, source, seconds) = await InitializeAsync(ct);
-                lease.Dispose();
-                await worker.RunStreamAsync(source.EnumerateAsync,TimeSpan.FromSeconds(seconds),ct,fence.TryAcquire);
+                if (lease is not null)
+                {
+                    try { initialized = await InitializeAsync(ct); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    { await ClearDependenciesAsync(); throw; }
+                    catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                    {
+                        await ClearDependenciesAsync();
+                        logger.LogWarning("Direct worker initialization needs retry {Reason} {CorrelationId}","DIRECT_WORKER_INITIALIZATION_RETRY_REQUIRED",Guid.NewGuid());
+                    }
+                }
+            }
+            if (initialized is { } ready)
+            {
+                await ready.Worker.RunStreamAsync(ready.Source.EnumerateAsync,TimeSpan.FromSeconds(ready.Seconds),ct,fence.TryAcquire);
                 return;
             }
             await Task.Delay(TimeSpan.FromSeconds(2),ct);
@@ -123,14 +135,19 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         if (running is not null) await running.WaitAsync(cancellationToken);
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task ClearDependenciesAsync()
     {
-        stop?.Cancel();
-        if (running is not null) { await running; running=null; }
         reader?.Dispose(); reader=null;
         cleaner?.Dispose(); cleaner=null;
         if (database is not null) { await database.DisposeAsync(); database=null; }
         authority?.Dispose(); authority=null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        stop?.Cancel();
+        if (running is not null) { await running; running=null; }
+        await ClearDependenciesAsync();
         stop?.Dispose(); stop=null;
         fence?.Dispose(); fence=null;
     }
