@@ -2,15 +2,18 @@ using System.Security.Cryptography;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Platform.Infrastructure.Configuration;
+using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Observability;
 using Platform.Infrastructure.Secrets;
 
 var correlation = Guid.NewGuid();
 try
 {
-    if (args.Length != 4 || args.Any(a => !Guid.TryParseExact(a, "D", out var id) || id == Guid.Empty || id.ToString("D") != a))
+    var outbound = args.Length == 4 && args[0] == "outbound";
+    var identifiers = outbound ? args[1..] : args;
+    if (args.Length != 4 || identifiers.Any(a => !Guid.TryParseExact(a, "D", out var id) || id == Guid.Empty || id.ToString("D") != a))
         throw new ArgumentException();
-    var ids = args.Select(Guid.Parse).ToArray();
+    var ids = identifiers.Select(Guid.Parse).ToArray();
     var db = DatabaseOptions.Parse(ReadText("DatabaseFile"));
     using var identity = new OpenBaoIdentity(new Uri(Setting("BaoOrigin")), null, Setting("AppRole"),
         ReadText("RoleIdFile"), ReadText("WrappingTokenFile"));
@@ -18,6 +21,17 @@ try
     var macKey = await File.ReadAllBytesAsync(Setting("MacKeyFile"));
     try
     {
+        if (outbound)
+        {
+            var endpoints = EndpointPolicy.ForInstallationWorker(Environment.GetEnvironmentVariable("Integrations__PrivateHttpsNetworks"));
+            var service = new OutboundProofVerifier(data, endpoints, (t, i, direction) =>
+                new OpenBaoSecretStore(identity, t, i, direction, NullLogger<OpenBaoSecretStore>.Instance), macKey);
+            var result = await service.VerifyAsync(ids[0], ids[1], ids[2], default);
+            var success = result.State == "active";
+            ProcessDiagnostic.Write(success ? Console.Out : Console.Error, "crm-outbound-proof", "verification",
+                result.CorrelationId.ToString(), result.Reason, result.State);
+            return success ? 0 : 1;
+        }
         var verifier = new PendingProofKeyVerifier(data, (t, i, direction) =>
             new OpenBaoSecretStore(identity, t, i, direction, NullLogger<OpenBaoSecretStore>.Instance), macKey);
         var key = await File.ReadAllBytesAsync(Setting("ProvisionedKeyFile"));

@@ -9,10 +9,10 @@ public sealed class OperatorProvisioning(NpgsqlDataSource database,
     private readonly SecretProvisioner provisioner = new(database, resolve, macKey);
 
     public async Task<ProvisionResult> RunAsync(Guid tenant, Guid installation, Guid operation, byte[] key,
-        bool apply, CancellationToken ct)
+        bool apply, CancellationToken ct, SecretDirection direction = SecretDirection.Inbound)
     {
         var correlation = Guid.NewGuid();
-        if (tenant == Guid.Empty || installation == Guid.Empty || operation == Guid.Empty || key.Length < 32)
+        if (tenant == Guid.Empty || installation == Guid.Empty || operation == Guid.Empty || !Enum.IsDefined(direction) || key.Length == 0 || SecretProvisioner.IsShortInbound(direction,key.Length))
             return new("failed", "PROVISION_INVALID", correlation);
         var mac = provisioner.PayloadMac(tenant, operation, key);
         var committing = false;
@@ -22,7 +22,8 @@ public sealed class OperatorProvisioning(NpgsqlDataSource database,
             {
                 await using var connection = await database.OpenConnectionAsync(ct);
                 await using var tx = await connection.BeginTransactionAsync(ct);
-                await using var cmd = Command(connection, "SELECT * FROM platform.operator_provision_intent($1,$2,$3,$4,$5)",
+                await using var cmd = Command(connection, direction == SecretDirection.Inbound ? "SELECT * FROM platform.operator_provision_intent($1,$2,$3,$4,$5)"
+                    : "SELECT * FROM platform.operator_outbound_intent($1,$2,$3,$4,$5)",
                     tenant, installation, operation, mac, correlation);
                 SecretReference reference;
                 string status;
@@ -40,12 +41,12 @@ public sealed class OperatorProvisioning(NpgsqlDataSource database,
 
             var stage = await Stage();
             if (!apply || stage.Reference is not { } reference || stage.State is "active" or "proof_ready") return stage;
-            var stored = await provisioner.VerifyStorageAsync(resolve(tenant, installation, SecretDirection.Inbound),
-                reference, tenant, SecretDirection.Inbound, operation, mac, key, ct);
+            var stored = await provisioner.VerifyStorageAsync(resolve(tenant, installation, direction),
+                reference, tenant, direction, operation, mac, key, ct);
             if (stored.State != "active") return new(stored.State, stored.Reason, correlation, reference);
             var current = await Stage();
             if (current.Reference != reference || current.State is "active" or "proof_ready") return current;
-            return new("PROOF_KEY_CONFIRMATION_REQUIRED", "OK", correlation, reference);
+            return new(direction == SecretDirection.Inbound ? "PROOF_KEY_CONFIRMATION_REQUIRED" : "OUTBOUND_PROOF_REQUIRED", "OK", correlation, reference);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.CheckViolation &&
             e.MessageText is "PROVISION_SCOPE_CONFLICT" or "CREDENTIAL_INELIGIBLE")

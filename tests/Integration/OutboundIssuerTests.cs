@@ -10,17 +10,20 @@ using DotNet.Testcontainers.Builders;
 using Integration.Fixtures;
 using Microsoft.IdentityModel.Tokens;
 using Platform.Infrastructure.Secrets;
+using Platform.Infrastructure.Integrations;
+using Npgsql;
 using Xunit;
 
 namespace Integration;
 
-public sealed class OutboundIssuerTests
+public sealed partial class InstallationChallengeWorkerTests
 {
     [Fact]
     public async Task Keycloak_client_credentials_bind_exact_scope_audience_issuer_and_client()
     {
-        const string clientId = "panel-registration", audience = "independent-panel", scope = "panel.read";
+        const string clientId = "panel-registration", audience = "independent-panel", scope = "demo.panel.read";
         var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var successorSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var realm = JsonSerializer.SerializeToUtf8Bytes(new
         {
             realm = "outbound",
@@ -29,13 +32,13 @@ public sealed class OutboundIssuerTests
             defaultOptionalClientScopes = Array.Empty<string>(),
             clientScopes = new[] { new { name = scope, protocol = "openid-connect",
                 attributes = new Dictionary<string,string> { ["include.in.token.scope"] = "true" } } },
-            clients = new[] { new { clientId, secret, publicClient = false, enabled = true, protocol = "openid-connect",
+            clients = new[] { (clientId,secret), ("panel-successor",successorSecret) }.Select(pair => new { clientId=pair.Item1, secret=pair.Item2, publicClient = false, enabled = true, protocol = "openid-connect",
                 serviceAccountsEnabled = true, standardFlowEnabled = false, directAccessGrantsEnabled = false,
                 fullScopeAllowed = false, defaultClientScopes = Array.Empty<string>(), optionalClientScopes = new[] { scope },
                 protocolMappers = new[] { new { name = "receiver", protocol = "openid-connect",
                     protocolMapper = "oidc-audience-mapper", config = new Dictionary<string,string>
                     { ["included.custom.audience"] = audience, ["access.token.claim"] = "true" } } }
-            } }
+            }).ToArray()
         });
         var builder = new ContainerBuilder(ContainerImages.Pins["KEYCLOAK_IMAGE"])
             .WithPortBinding(8080, true)
@@ -69,8 +72,6 @@ public sealed class OutboundIssuerTests
         Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer + "/another", clientId, audience, [scope]));
         Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer, clientId, audience, ["admin"]));
 
-        var tenant = Guid.NewGuid();
-        var installation = Guid.NewGuid();
         var operation = Guid.NewGuid();
         var nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var expiry = DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds();
@@ -108,10 +109,12 @@ public sealed class OutboundIssuerTests
                 LogValidationExceptions = false
             });
             if (!identity.IsValid || identity.SecurityToken is not JsonWebToken verified
-                || verified.GetClaim("azp").Value != clientId || verified.GetClaim("scope").Value != scope)
+                || verified.GetClaim("azp").Value is not (clientId or "panel-successor") || verified.GetClaim("scope").Value != scope)
             { context.Response.StatusCode = 403; return; }
+            var registeredClient = verified.GetClaim("azp").Value;
+            long enrolledRevision = registeredClient == clientId ? 1 : 2;
             var request = (await JsonNode.ParseAsync(context.Request.Body))!.AsObject();
-            if (request.Count != 5 || (int)request["version"]! != 1 || (long)request["enrollmentRevision"]! != 1
+            if (request.Count != 5 || (int)request["version"]! != 1 || (long)request["enrollmentRevision"]! != enrolledRevision
                 || (long)request["expiresAt"]! <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             { context.Response.StatusCode = 400; return; }
             var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(bearer)));
@@ -121,10 +124,10 @@ public sealed class OutboundIssuerTests
                 ["operationId"] = request["operationId"]!.DeepClone(),
                 ["tenantId"] = tenant.ToString(),
                 ["installationId"] = installation.ToString(),
-                ["enrollmentRevision"] = 1L,
+                ["enrollmentRevision"] = enrolledRevision,
                 ["purpose"] = "panel",
                 ["issuer"] = issuer,
-                ["clientId"] = clientId,
+                ["clientId"] = registeredClient,
                 ["audience"] = audience,
                 ["scopes"] = new JsonArray(scope),
                 ["nonce"] = request["nonce"]!.DeepClone(),
@@ -132,14 +135,90 @@ public sealed class OutboundIssuerTests
                 ["expiresAt"] = request["expiresAt"]!.DeepClone()
             };
             var lines = new[] {"crm-outbound-receipt-v1",(string)unsigned["operationId"]!,tenant.ToString(),installation.ToString(),
-                ((long)unsigned["enrollmentRevision"]!).ToString(),"panel",issuer,clientId,audience,scope,(string)unsigned["nonce"]!,
+                ((long)unsigned["enrollmentRevision"]!).ToString(),"panel",issuer,registeredClient,audience,scope,(string)unsigned["nonce"]!,
                 digest,((long)unsigned["expiresAt"]!).ToString(),""};
             unsigned["signature"] = Base64UrlEncoder.Encode(SignatureAlgorithm.Ed25519.Sign(signingKey, Encoding.ASCII.GetBytes(string.Join('\n', lines))));
             await context.Response.WriteAsJsonAsync(unsigned);
         });
         await receiver.StartAsync();
         var probe = new OutboundCredentialProbe(receiver.Policy());
-        Assert.Equal("OUTBOUND_PROOF_VERIFIED", await probe.VerifyAsync(registration, Encoding.UTF8.GetBytes(secret), default));
-        Assert.Equal("OUTBOUND_RECEIPT_INVALID", await probe.VerifyAsync(registration with { Tenant = Guid.NewGuid() }, Encoding.UTF8.GetBytes(secret), default));
+        Assert.Equal("OUTBOUND_PROOF_VERIFIED", (await probe.VerifyAsync(registration, Encoding.UTF8.GetBytes(secret), default)).Reason);
+        Assert.Equal("OUTBOUND_RECEIPT_INVALID", (await probe.VerifyAsync(registration with { Tenant = Guid.NewGuid() }, Encoding.UTF8.GetBytes(secret), default)).Reason);
+
+        await ApproveAsync();
+        await using var onboarding = SignedReceiver(() => Task.CompletedTask);
+        await onboarding.StartAsync();
+        await using var dispatch = await WorkerLogin();
+        Assert.Equal("INSTALLATION_ACTIVATED", (await new InstallationChallengeWorker(dispatch, onboarding.Policy(privateOrigin: true))
+            .ProcessAsync(tenant,default)).Reason);
+        await AllowOutboundStorageAsync(tenant,installation);
+        var trustedIssuer = Guid.NewGuid();
+        await Sql("INSERT INTO integration.outbound_issuers(id,issuer) VALUES($1,$2)",trustedIssuer,issuer);
+        var lifecycle=new SecretLifecycle(database,Store,Service());
+        var provisionSettings=new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString) {
+            Username="outbound_staging", Password=Guid.NewGuid().ToString("N"), Pooling=false
+        };
+        await using var administrator=new NpgsqlConnection(postgres.AdminConnectionString);
+        await administrator.OpenAsync();
+        await PostgresFixture.ExecuteAsync(administrator,$"""
+            CREATE ROLE outbound_staging LOGIN PASSWORD '{provisionSettings.Password}';
+            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO outbound_staging;
+            GRANT USAGE ON SCHEMA platform TO outbound_staging;
+            GRANT EXECUTE ON FUNCTION platform.operator_outbound_intent(uuid,uuid,uuid,bytea,uuid) TO outbound_staging;
+            """);
+        await Sql("""
+            INSERT INTO integration.outbound_operator_scopes(login_oid,login_name,tenant_id,installation_id,purpose,issuer_id,staff_issuer,staff_subject)
+            VALUES('outbound_staging'::regrole::oid,'outbound_staging',$1,$2,'panel',$3,'issuer','subject')
+            """,tenant,installation,trustedIssuer);
+        await using var provisioningDb=NpgsqlDataSource.Create(provisionSettings.ConnectionString);
+        var provisioner=new OperatorProvisioning(provisioningDb,Store,key);
+        var successor=Guid.NewGuid();
+        async Task Enroll(Guid id,string client,long rev) => await Sql("""
+            INSERT INTO integration.outbound_registrations(id,tenant_id,installation_id,purpose,issuer_id,client_id,audience,scopes,receiver_key,revision)
+            VALUES($1,$2,$3,'panel',$4,$5,$6,ARRAY[$7],$8,$9)
+            """,id,tenant,installation,trustedIssuer,client,audience,scope,registration.ReceiverKey,rev);
+        await Enroll(operation,clientId,1);
+        var first=await provisioner.RunAsync(tenant,installation,operation,Encoding.UTF8.GetBytes(secret),true,default,SecretDirection.Outbound);
+        Assert.Equal("OUTBOUND_PROOF_REQUIRED",first.State);
+        var login=await OutboundProofLoginAsync();
+        await using var verifierDb=NpgsqlDataSource.Create(login.ConnectionString);
+        var verifier=new OutboundProofVerifier(verifierDb,receiver.Policy(),Store,key);
+        await Sql("""
+            CREATE FUNCTION integration.hold_outbound_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.verified_at IS NOT NULL THEN PERFORM pg_advisory_xact_lock(972616); END IF; RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER hold_outbound_commit AFTER UPDATE ON integration.outbound_proofs
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION integration.hold_outbound_commit()
+            """);
+        await using var observer=new NpgsqlConnection(postgres.AdminConnectionString);
+        await observer.OpenAsync();
+        await PostgresFixture.ExecuteAsync(observer,"SELECT pg_advisory_lock(972616)");
+        await using var gate=new PostgresReplyGate(login.Port);
+        var gated=new NpgsqlConnectionStringBuilder(login.ConnectionString){Port=gate.Port};
+        await using var gatedDb=NpgsqlDataSource.Create(gated.ConnectionString);
+        var unknown=new OutboundProofVerifier(gatedDb,receiver.Policy(),Store,key).VerifyAsync(tenant,installation,operation,default);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        await using var waiting=new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+                AND lower(trim(query)) LIKE 'commit%')
+            """,observer);
+        waiting.Parameters.AddWithValue(login.Username!);
+        while(await waiting.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25,timeout.Token);
+        gate.HoldReplies();
+        await PostgresFixture.ExecuteAsync(observer,"SELECT pg_advisory_unlock(972616)");
+        await gate.ReplyWithheld.WaitAsync(timeout.Token);
+        gate.Disconnect();
+        Assert.Equal("OUTBOUND_ACTIVATION_RECORDED",(await unknown.WaitAsync(timeout.Token)).Reason);
+        Assert.Equal(1L,await Sql("SELECT count(*) FROM integration.outbound_proofs WHERE tenant_id=$1 AND registration_id=$2 AND verified_at IS NOT NULL",tenant,operation));
+        Assert.Equal("OUTBOUND_ACTIVATION_RECORDED",(await verifier.VerifyAsync(tenant,installation,operation,default)).Reason);
+        await Enroll(successor,"panel-successor",2);
+        var second=await provisioner.RunAsync(tenant,installation,successor,Encoding.UTF8.GetBytes(successorSecret),true,default,SecretDirection.Outbound);
+        Assert.Equal("OUTBOUND_PROOF_REQUIRED",second.State);
+        var concurrent=await Task.WhenAll(Enumerable.Range(0,2).Select(_=>verifier.VerifyAsync(tenant,installation,successor,default)));
+        Assert.Single(concurrent,r=>r.Reason=="OUTBOUND_CREDENTIAL_ACTIVATED");
+        Assert.Equal("OUTBOUND_ACTIVATION_INELIGIBLE",(await verifier.VerifyAsync(tenant,installation,operation,default)).Reason);
+        Assert.Equal(operation,await Sql("SELECT retired_registration_id FROM integration.outbound_proofs WHERE tenant_id=$1 AND registration_id=$2 AND verified_at IS NOT NULL",tenant,successor));
+        Assert.Equal("revoked",(await lifecycle.RevokeAsync("issuer","subject",tenant,installation,second.Reference!.Value,default)).State);
+        Assert.Equal("OUTBOUND_ACTIVATION_INELIGIBLE",(await verifier.VerifyAsync(tenant,installation,successor,default)).Reason);
+
     }
 }

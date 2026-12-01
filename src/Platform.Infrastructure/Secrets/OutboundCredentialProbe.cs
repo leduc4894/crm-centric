@@ -15,10 +15,10 @@ internal sealed record OutboundProofAttempt(Guid Tenant, Guid Installation, Guid
 
 internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
 {
-    internal async Task<string> VerifyAsync(OutboundProofAttempt attempt, ReadOnlyMemory<byte> secret, CancellationToken ct)
+    internal async Task<(string Reason, byte[]? ReceiptDigest)> VerifyAsync(OutboundProofAttempt attempt, ReadOnlyMemory<byte> secret, CancellationToken ct)
     {
         var remaining = DateTimeOffset.FromUnixTimeSeconds(attempt.ExpiresAt) - DateTimeOffset.UtcNow;
-        if (remaining <= TimeSpan.Zero) return "OUTBOUND_ATTEMPT_EXPIRED";
+        if (remaining <= TimeSpan.Zero) return ("OUTBOUND_ATTEMPT_EXPIRED", null);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(remaining < TimeSpan.FromSeconds(15) ? remaining : TimeSpan.FromSeconds(15));
         var token = deadline.Token;
@@ -27,7 +27,7 @@ internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
             var issuer = new Uri(attempt.Issuer);
             var discovery = new Uri(attempt.Issuer.TrimEnd('/') + "/.well-known/openid-configuration");
             using var metadata = JsonDocument.Parse(await endpoints.FetchDiscoveryAsync(discovery, [issuer], 65536, token));
-            if (metadata.RootElement.GetProperty("issuer").GetString() != attempt.Issuer) return "OUTBOUND_ISSUER_INVALID";
+            if (metadata.RootElement.GetProperty("issuer").GetString() != attempt.Issuer) return ("OUTBOUND_ISSUER_INVALID", null);
             var jwks = new Uri(metadata.RootElement.GetProperty("jwks_uri").GetString()!);
             var grantEndpoint = new Uri(metadata.RootElement.GetProperty("token_endpoint").GetString()!);
             endpoints.RequireOrigin(grantEndpoint, [issuer]);
@@ -48,14 +48,14 @@ internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
             handler.MaxResponseDrainSize = 0;
             using var http = new HttpClient(handler);
             using var granted = await PostAsync(http, grant, 32768, token);
-            if (granted is null) return "OUTBOUND_GRANT_UNCONFIRMED";
+            if (granted is null) return ("OUTBOUND_GRANT_UNCONFIRMED", null);
             var body = granted.RootElement;
             if (body.EnumerateObject().GroupBy(p => p.Name).Any(g => g.Count() != 1)
                 || !string.Equals(body.GetProperty("token_type").GetString(), "Bearer", StringComparison.OrdinalIgnoreCase))
-                return "OUTBOUND_TOKEN_INVALID";
+                return ("OUTBOUND_TOKEN_INVALID", null);
             var bearer = body.GetProperty("access_token").GetString();
             if (bearer is null || !await OutboundAccessToken.VerifyAsync(bearer, keys, attempt.Issuer, attempt.Client, attempt.Audience, scopes))
-                return "OUTBOUND_TOKEN_INVALID";
+                return ("OUTBOUND_TOKEN_INVALID", null);
             var target = new Uri(attempt.Receiver, "/.well-known/crm-outbound-credential/v1");
             endpoints.RequireOrigin(target, [attempt.Receiver]);
             var request = new JsonObject
@@ -69,7 +69,7 @@ internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
             using var probe = new HttpRequestMessage(HttpMethod.Post, target) { Content = JsonContent.Create(request) };
             probe.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             using var response = await PostAsync(http, probe, 16384, token);
-            if (response is null) return "OUTBOUND_RECEIVER_UNCONFIRMED";
+            if (response is null) return ("OUTBOUND_RECEIVER_UNCONFIRMED", null);
             var receipt = JsonObject.Create(response.RootElement);
             request["tenantId"] = attempt.Tenant.ToString();
             request["installationId"] = attempt.Installation.ToString();
@@ -80,12 +80,12 @@ internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
             request["scopes"] = JsonSerializer.SerializeToNode(scopes);
             request["tokenSha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(bearer)));
             return receipt is not null && OutboundReceiverReceipt.Verify(receipt, request, attempt.ReceiverKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                ? "OUTBOUND_PROOF_VERIFIED" : "OUTBOUND_RECEIPT_INVALID";
+                ? ("OUTBOUND_PROOF_VERIFIED", SHA256.HashData(Encoding.UTF8.GetBytes(response.RootElement.GetRawText()))) : ("OUTBOUND_RECEIPT_INVALID", null);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "OUTBOUND_PROOF_UNCONFIRMED"; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return ("OUTBOUND_PROOF_UNCONFIRMED", null); }
         catch (Exception e) when (e is HttpRequestException or IOException or JsonException or InvalidOperationException
             or ArgumentException or FormatException or KeyNotFoundException or SecurityTokenException)
-        { return "OUTBOUND_PROOF_UNCONFIRMED"; }
+        { return ("OUTBOUND_PROOF_UNCONFIRMED", null); }
     }
 
     private static async Task<JsonDocument?> PostAsync(HttpClient http, HttpRequestMessage request, int limit, CancellationToken ct)

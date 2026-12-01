@@ -51,7 +51,7 @@ public sealed class LiveInstallationAuthority : Migration
         {{Reads(true)}}
         """);
 
-    internal static string Reads(bool enabled, bool lineage = false) => $$"""
+    internal static string Reads(bool enabled, bool lineage = false, bool outbound = false) => $$"""
         CREATE OR REPLACE FUNCTION platform.catalog_descriptors(t uuid,i uuid,iss text,sub text)
         RETURNS TABLE(kind text,descriptor jsonb) LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $f$
         BEGIN
@@ -77,6 +77,7 @@ public sealed class LiveInstallationAuthority : Migration
             RETURN QUERY SELECT b.direction,b.operation_id,b.payload_mac FROM integration.credential_bindings b
                 WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r AND b.status='active'
                   {{(lineage ? "AND (b.direction<>'inbound' OR integration.proved_inbound_binding(t,i,r))" : "")}}
+                  {{(outbound ? "AND (b.direction<>'outbound' OR integration.outbound_binding_eligible(t,i,r))" : "")}}
                   AND b.operation_id IS NOT NULL AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())
                 FOR SHARE OF b;
         END $f$;
@@ -89,7 +90,7 @@ public sealed class LiveInstallationAuthority : Migration
             {{(enabled ? "live:=integration.live_installation_authority(t,i);" : "")}}
             RETURN QUERY SELECT b.reference_id,b.direction,b.key_id,
                 CASE WHEN b.status='active' AND b.expires_at<=clock_timestamp() THEN 'expired'
-                    WHEN b.status='active' AND (NOT live {{(lineage ? "OR (b.direction='inbound' AND NOT integration.proved_inbound_binding(t,i,r))" : "")}}) THEN 'ineligible'
+                    WHEN b.status='active' AND (NOT live {{(outbound ? "OR (b.direction='outbound' AND NOT integration.outbound_binding_eligible(t,i,r))" : "")}} {{(lineage ? "OR (b.direction='inbound' AND NOT integration.proved_inbound_binding(t,i,r))" : "")}}) THEN 'ineligible'
                     ELSE b.status END
             FROM integration.credential_bindings b WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r FOR SHARE OF b;
         END $f$;

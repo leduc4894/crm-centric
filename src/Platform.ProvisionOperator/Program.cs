@@ -10,13 +10,14 @@ using Platform.Infrastructure.Secrets;
 var correlation = Guid.NewGuid();
 try
 {
-    if (args.Length != 4 || args[0] is not ("stage" or "apply") ||
+    if (args.Length != 4 || args[0] is not ("stage" or "apply" or "stage-outbound" or "apply-outbound") ||
         args.Skip(1).Any(s => !Guid.TryParseExact(s, "D", out var id) || id == Guid.Empty || id.ToString("D") != s))
         return Failure("PROVISION_INVALID");
     var ids = args.Skip(1).Select(Guid.Parse).ToArray();
     var settings = DatabaseOptions.Parse(ReadText("DatabaseFile"));
     await using var db = NpgsqlDataSource.Create(settings.ConnectionString);
-    var apply = args[0] == "apply";
+    var apply = args[0] is "apply" or "apply-outbound";
+    var direction = args[0] is "stage-outbound" or "apply-outbound" ? SecretDirection.Outbound : SecretDirection.Inbound;
     using var identity = apply ? new OpenBaoIdentity(new Uri(Setting("BaoOrigin")), null, Setting("AppRole"),
         ReadText("RoleIdFile"), ReadText("WrappingTokenFile")) : null;
     var mac = Read("MacKeyFile");
@@ -25,10 +26,10 @@ try
         var key = Read("ProvisionedKeyFile");
         try
         {
-            if (key.Length < 32 || mac.Length < 32) return Failure("PROVISION_INVALID");
+            if (key.Length == 0 || direction == SecretDirection.Inbound && key.Length < 32 || mac.Length < 32) return Failure("PROVISION_INVALID");
             var service = new OperatorProvisioning(db, (tenant, installation, direction) =>
                 new OpenBaoSecretStore(identity!, tenant, installation, direction, NullLogger<OpenBaoSecretStore>.Instance), mac);
-            var result = await service.RunAsync(ids[0], ids[1], ids[2], key, apply, default);
+            var result = await service.RunAsync(ids[0], ids[1], ids[2], key, apply, default, direction);
             correlation = result.CorrelationId;
             if (result.Reason != "OK" || result.Reference is not { } reference) return Failure(result.Reason);
             Console.WriteLine(JsonSerializer.Serialize(new
