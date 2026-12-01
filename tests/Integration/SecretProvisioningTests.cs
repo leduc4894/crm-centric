@@ -12,6 +12,37 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
     private Task<object?> Expire() => Sql("UPDATE integration.credential_bindings SET lease_until=clock_timestamp() WHERE operation_id=$1", operation);
 
     [Fact]
+    public async Task Proof_key_confirmation_is_operator_only_and_survives_a_lost_storage_reply()
+    {
+        await Sql("""
+            INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject)
+                VALUES($1,$2,'https://example.test/manifest',$3,'issuer','subject')
+            """, tenant, Guid.NewGuid(), installation);
+        var lost = await Provision(Service((t, i, d) => new Intercept(Store(t, i, d), async (r, op, v, ct) =>
+        {
+            Assert.Equal(SecretStatus.Success, (await Store(t, i, d).CreateOwnedAsync(r, op, v, ct)).Status);
+            throw new HttpRequestException("Lost storage reply");
+        })));
+        Assert.Equal("reconcile", lost.State);
+        var reference = Assert.IsType<SecretReference>(lost.Reference);
+        Assert.Equal(false, await Sql("""
+            SELECT has_function_privilege($1,'platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid)','EXECUTE')
+            """, postgres.ApplicationRole));
+        await using var privileged = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        var verifier = new PendingProofKeyVerifier(privileged, Store, key);
+        Assert.Equal("PROVISION_OWNERSHIP_CONFLICT", (await verifier.ConfirmAsync(tenant, installation, reference,
+            Guid.NewGuid(), value, default)).Reason);
+        var confirmations = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            verifier.ConfirmAsync(tenant, installation, reference, operation, value, default)));
+        Assert.All(confirmations, confirmation => Assert.Equal("proof_ready", confirmation.State));
+        Assert.Equal("proof_ready", await Status());
+        var lifecycle = new SecretLifecycle(database, Store, Service());
+        Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
+        Assert.Equal("revoked", (await lifecycle.RevokeAsync("issuer", "subject", tenant, installation, reference, default)).State);
+        Assert.Equal("PROOF_KEY_INELIGIBLE", (await verifier.ConfirmAsync(tenant, installation, reference, operation, value, default)).Reason);
+    }
+
+    [Fact]
     public async Task CrashBeforeWriteLeavesPending()
     {
         await Assert.ThrowsAsync<OperationCanceledException>(() => Provision(Service((_, _, _) => throw new OperationCanceledException())));
