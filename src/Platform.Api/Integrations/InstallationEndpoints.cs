@@ -53,7 +53,7 @@ internal static partial class InstallationEndpoints
                 root.TryGetProperty("manifestUrl", out var value) && value.ValueKind == JsonValueKind.String)
                 url = value.GetString();
         }
-        catch (JsonException) { url = null; }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { url = null; }
         if (url is null || url.Length > 2048 || !url.StartsWith("https://", StringComparison.Ordinal) ||
             !Uri.IsWellFormedUriString(url, UriKind.Absolute) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             uri.UserInfo.Length != 0)
