@@ -7,8 +7,10 @@ namespace Platform.Infrastructure.Persistence.Migrations;
 [Migration("20261201028000_ProofKeyEligibility")]
 public sealed class ProofKeyEligibility : Migration
 {
-    protected override void Up(MigrationBuilder migrations) => migrations.Sql("""
-        CREATE FUNCTION platform.proof_key_flow(t uuid,i uuid,r uuid,iss text,sub text)
+    protected override void Up(MigrationBuilder migrations) => migrations.Sql(Definitions(false));
+
+    internal static string Definitions(bool rotation, bool replace = false) => $$"""
+        CREATE {{(rotation || replace ? "OR REPLACE " : "")}}FUNCTION platform.proof_key_flow(t uuid,i uuid,r uuid,iss text,sub text)
         RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         BEGIN
             IF platform.binding_manager(t,iss,sub) IS NOT TRUE THEN RETURN 'PROOF_KEY_FLOW_DEFERRED'; END IF;
@@ -22,6 +24,14 @@ public sealed class ProofKeyEligibility : Migration
                     AND ((x.state='discovered' AND w.status='pending')
                       OR (x.state IN ('validated','pending_approval') AND w.status='completed')))
                 THEN RETURN 'PROOF_KEY_CONFIRMATION_REQUIRED'; END IF;
+            {{(rotation ? """
+            IF EXISTS(SELECT FROM integration.credential_bindings b JOIN integration.credential_bindings prior
+                ON (prior.tenant_id,prior.installation_id,prior.reference_id)=(b.tenant_id,b.installation_id,b.predecessor)
+                WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r AND b.direction='inbound'
+                    AND prior.direction='inbound' AND prior.status='active' AND prior.expires_at IS NULL AND prior.revoked_at IS NULL
+                    AND b.status IN ('pending','reconcile','proof_ready') AND b.revoked_at IS NULL)
+                THEN RETURN 'PROOF_KEY_CONFIRMATION_REQUIRED'; END IF;
+            """ : "")}}
             RETURN 'PROOF_KEY_FLOW_DEFERRED';
         END $f$;
         REVOKE ALL ON FUNCTION platform.proof_key_flow(uuid,uuid,uuid,text,text) FROM PUBLIC;
@@ -31,6 +41,12 @@ public sealed class ProofKeyEligibility : Migration
         BEGIN
             IF t IS DISTINCT FROM nullif(current_setting('crm.tenant_id',true),'')::uuid OR c IS NULL
                 OR octet_length(mac) IS DISTINCT FROM 32 THEN RETURN false; END IF;
+            {{(rotation ? """
+            IF EXISTS(SELECT FROM integration.credential_bindings b WHERE b.tenant_id=t AND b.installation_id=i
+                AND b.reference_id=r AND b.predecessor IS NOT NULL) THEN
+                RETURN integration.confirm_rotation_key(t,i,r,op,mac,c);
+            END IF;
+            """ : "")}}
             SELECT x.state INTO lifecycle FROM integration.installations x WHERE x.tenant_id=t AND x.id=i FOR UPDATE;
             IF NOT FOUND THEN RETURN false; END IF;
             SELECT w.status INTO discovery FROM integration.discovery_work w WHERE w.tenant_id=t AND w.installation_id=i;
@@ -47,7 +63,7 @@ public sealed class ProofKeyEligibility : Migration
                 WHERE tenant_id=t AND reference_id=r;
             RETURN true;
         END $f$;
-        """);
+        """;
 
     // Keep the corrected confirmation fence on rollback, including for already-issued receipts.
     protected override void Down(MigrationBuilder migrations) =>
