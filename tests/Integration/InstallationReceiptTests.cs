@@ -10,7 +10,32 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     private const string Path = "/api/v1/integrations/installations";
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
 
+    [Fact]
+    public async Task Invalid_operator_namespace_configuration_preserves_the_discovery_budget()
+    {
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        var result = await Fixtures.MigratorProcess.RunAsync(null, null, arguments: [tenant.ToString()], discoveryWorker: true,
+            environment: new Dictionary<string,string?>
+            {
+                ["ConnectionStrings__DiscoveryVerifier"] = db.MigrationConnectionString,
+                ["Discovery__EventNamespaces"] = """{"com.example.demo":"demo","com.example.other":null}""",
+                ["Integrations__InstallationProtocol"] = "enabled"
+            });
+        Assert.Equal(1, result.ExitCode);
+        using var diagnostic = JsonDocument.Parse(result.StandardError);
+        Assert.Equal("DISCOVERY_CONFIGURATION_INVALID", diagnostic.RootElement.GetProperty("reasonToken").GetString());
+        Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(), out _));
+        await using var dbConn = new NpgsqlConnection(db.AdminConnectionString);
+        await dbConn.OpenAsync();
+        await using var attempts = new NpgsqlCommand("select attempts from integration.discovery_work where tenant_id=@tenant and installation_id=@id", dbConn);
+        attempts.Parameters.AddWithValue("tenant", tenant);
+        attempts.Parameters.AddWithValue("id", Guid.Parse(admitted.Headers.Location!.OriginalString.Split('/')[^1]));
+        Assert.Equal(0, await attempts.ExecuteScalarAsync());
+    }
+
     [Theory]
+    [InlineData("untrustedTls", "INSTALLATION_TLS_CERTIFICATE_INVALID", "discovery_failed")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("revoke", "PUBLISHER_TRUST_UNAVAILABLE", "discovery_failed")]
     [InlineData("outage", "DISCOVERY_RETRY_PENDING", "discovered")]
@@ -79,10 +104,25 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
             async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
         await using var data = builder.Build();
-        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(), new Dictionary<string,string> { ["com.example.demo"] = "demo" });
-        Assert.Equal(outcome, await worker.ProcessAsync(tenant, default));
+        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(useSystemTrust: action == "untrustedTls"), new Dictionary<string,string> { ["com.example.demo"] = "demo" });
+        var correlation = Guid.NewGuid();
+        Assert.Equal(outcome, await worker.ProcessAsync(tenant, default, correlation));
         using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
-        Assert.Equal(expectedState, JsonDocument.Parse(await detail.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
+        using var representation = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
+        Assert.Equal(expectedState, representation.RootElement.GetProperty("state").GetString());
+        if (action == "untrustedTls")
+        {
+            Assert.Equal(outcome, representation.RootElement.GetProperty("reasonToken").GetString());
+            Assert.Equal(correlation, representation.RootElement.GetProperty("correlationId").GetGuid());
+            Assert.Equal("DISCOVERY_IDLE", await worker.ProcessAsync(tenant, default));
+            Assert.Equal(1, remote.Dials);
+            Assert.Equal(0, remote.Requests);
+            await using var attempts = new NpgsqlCommand("select attempts from integration.discovery_work where tenant_id=@tenant and installation_id=@id", admin);
+            attempts.Parameters.AddWithValue("tenant", tenant);
+            attempts.Parameters.AddWithValue("id", Guid.Parse(admitted.Headers.Location!.OriginalString.Split('/')[^1]));
+            Assert.Equal(1, await attempts.ExecuteScalarAsync());
+            return;
+        }
         if (action is "outage" or "missing" or "redirect") Assert.Equal(1, remote.Dials);
         else Assert.True(remote.Dials > 2);
     }
