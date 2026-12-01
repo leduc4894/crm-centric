@@ -94,6 +94,103 @@ public sealed class OpenBaoRecoveryTests : SecretStoreIntegrationFixture
     }
 
     [Fact]
+    public async Task RestoredAppRoleCannotReadOrLoginAfterRecoveryFence()
+    {
+        var reference = await ActiveReference();
+        var path = $"v1/secret/data/inbound/{tenant:D}/{installation:D}/{reference.Id:D}";
+        using var admin = bao.CreateOperatorClient();
+        var role = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/inbound/role-id");
+        var roleId = role.GetProperty("data").GetProperty("role_id").GetString();
+        async Task<string> Issue(HttpClient issuer)
+        {
+            using var issued = await issuer.PostAsJsonAsync("v1/auth/approle/role/inbound/secret-id", new { });
+            issued.EnsureSuccessStatusCode();
+            var json = await issued.Content.ReadFromJsonAsync<JsonElement>();
+            return json.GetProperty("data").GetProperty("secret_id").GetString()!;
+        }
+        Task<HttpResponseMessage> Login(HttpClient client, string id) =>
+            client.PostAsJsonAsync("v1/auth/approle/login", new { role_id = roleId, secret_id = id });
+        using var source = bao.CreateClient();
+        using var login = await Login(source, await Issue(admin));
+        login.EnsureSuccessStatusCode();
+        var authenticated = await login.Content.ReadFromJsonAsync<JsonElement>();
+        var token = authenticated.GetProperty("auth").GetProperty("client_token").GetString()!;
+        source.DefaultRequestHeaders.Add("X-Vault-Token", token);
+        using var first = await source.GetAsync(path);
+        first.EnsureSuccessStatusCode();
+        var unused = await Issue(admin);
+        var snapshot = await bao.SnapshotAsync();
+        try
+        {
+            using var revoked = await source.PostAsync("v1/auth/token/revoke-self", null);
+            revoked.EnsureSuccessStatusCode();
+            using var destroyed = await admin.PostAsJsonAsync("v1/auth/approle/role/inbound/secret-id/destroy", new { secret_id = unused });
+            destroyed.EnsureSuccessStatusCode();
+            using var sourceRead = await source.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, sourceRead.StatusCode);
+            using var unauthenticatedSource = bao.CreateClient();
+            using var sourceLogin = await Login(unauthenticatedSource, unused);
+            Assert.Equal(HttpStatusCode.BadRequest, sourceLogin.StatusCode);
+
+            await using var target = await bao.RestoreToIsolatedTargetAsync(snapshot);
+            await target.UnsealAsync();
+            using var direct = target.CreateClient();
+            direct.DefaultRequestHeaders.Add("X-Vault-Token", token);
+            using var stale = await direct.GetAsync(path);
+            stale.EnsureSuccessStatusCode();
+            using var operatorClient = target.CreateClient();
+            // Model a separately held, post-restore operator session independent of the restored token tree.
+            using var bootstrap = target.CreateOperatorClient();
+            var oldSelf = await bootstrap.GetFromJsonAsync<JsonElement>("v1/auth/token/lookup-self");
+            var oldAccessor = oldSelf.GetProperty("data").GetProperty("accessor").GetString();
+            using var newSession = await bootstrap.PostAsJsonAsync("v1/auth/token/create-orphan",
+                new { policies = new[] { "root" }, ttl = "5m" });
+            newSession.EnsureSuccessStatusCode();
+            var newSessionData = await newSession.Content.ReadFromJsonAsync<JsonElement>();
+            operatorClient.DefaultRequestHeaders.Add("X-Vault-Token",
+                newSessionData.GetProperty("auth").GetProperty("client_token").GetString()!);
+            using var list = new HttpRequestMessage(new HttpMethod("LIST"), "v1/auth/token/accessors");
+            using var listed = await operatorClient.SendAsync(list);
+            listed.EnsureSuccessStatusCode();
+            var inventory = await listed.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(inventory.GetProperty("data").GetProperty("keys").EnumerateArray()
+                .Any(entry => entry.GetString() == oldAccessor));
+            using var retired = await operatorClient.PostAsJsonAsync("v1/auth/token/revoke-accessor", new { accessor = oldAccessor });
+            retired.EnsureSuccessStatusCode();
+            using var oldOperatorRead = await bootstrap.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, oldOperatorRead.StatusCode);
+            using var disabled = await operatorClient.DeleteAsync("v1/sys/auth/approle");
+            disabled.EnsureSuccessStatusCode();
+            using var enabled = await operatorClient.PostAsJsonAsync("v1/sys/auth/approle", new { type = "approle" });
+            enabled.EnsureSuccessStatusCode();
+            using var rebuilt = await operatorClient.PostAsJsonAsync("v1/auth/approle/role/inbound", new
+            {
+                token_policies = "inbound", token_type = "service", token_ttl = 900, token_max_ttl = 3600,
+                secret_id_num_uses = 1, secret_id_ttl = 300
+            });
+            rebuilt.EnsureSuccessStatusCode();
+            using var denied = await direct.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            using var anonymous = target.CreateClient();
+            using var deniedLogin = await Login(anonymous, unused);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedLogin.StatusCode);
+            var newRole = await operatorClient.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/inbound/role-id");
+            roleId = newRole.GetProperty("data").GetProperty("role_id").GetString();
+            using var staleSecretId = await Login(anonymous, unused);
+            Assert.Equal(HttpStatusCode.BadRequest, staleSecretId.StatusCode);
+            using var freshLogin = await Login(anonymous, await Issue(operatorClient));
+            freshLogin.EnsureSuccessStatusCode();
+            var fresh = await freshLogin.Content.ReadFromJsonAsync<JsonElement>();
+            anonymous.DefaultRequestHeaders.Add("X-Vault-Token", fresh.GetProperty("auth").GetProperty("client_token").GetString()!);
+            using var freshRead = await anonymous.GetAsync(path);
+            freshRead.EnsureSuccessStatusCode();
+            using var endSession = await operatorClient.PostAsync("v1/auth/token/revoke-self", null);
+            endSession.EnsureSuccessStatusCode();
+        }
+        finally { CryptographicOperations.ZeroMemory(snapshot); }
+    }
+
+    [Fact]
     public async Task LostUnlockMaterialFailsClosed()
     {
         var reference = await ActiveReference();
