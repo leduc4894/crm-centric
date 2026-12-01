@@ -6,7 +6,7 @@ using Platform.Api.Operations;
 
 namespace Platform.Api.Integrations;
 
-internal static class InstallationEndpoints
+internal static partial class InstallationEndpoints
 {
     private const string Path = "/api/v1/integrations/installations";
 
@@ -14,6 +14,10 @@ internal static class InstallationEndpoints
     {
         var routes = endpoints.MapGroup(Path).RequireAuthorization().WithMetadata(new RequireAccessToken());
         routes.MapPost("", AdmitAsync);
+        routes.MapGet("", ListAsync);
+        routes.MapGet("/{id:guid}", DetailAsync);
+        routes.MapMethods("/{id:guid}", ["DELETE", "PATCH"], ConditionalAsync);
+        routes.MapPost("/{id:guid}/approvals", ConditionalAsync);
     }
 
     private static async Task AdmitAsync(HttpContext ctx, IConfiguration configuration)
