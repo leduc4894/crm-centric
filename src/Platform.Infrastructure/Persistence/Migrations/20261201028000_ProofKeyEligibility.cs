@@ -27,7 +27,14 @@ public sealed class ProofKeyEligibility : Migration
             {{(rotation ? """
             IF EXISTS(SELECT FROM integration.credential_bindings b JOIN integration.credential_bindings prior
                 ON (prior.tenant_id,prior.installation_id,prior.reference_id)=(b.tenant_id,b.installation_id,b.predecessor)
-                WHERE b.tenant_id=t AND b.installation_id=i AND b.reference_id=r AND b.direction='inbound'
+                JOIN integration.installations x ON (x.tenant_id,x.id)=(b.tenant_id,b.installation_id)
+                JOIN integration.installation_challenges j ON (j.tenant_id,j.installation_id,j.operation_id,j.credential_reference)
+                    =(x.tenant_id,x.id,x.active_proof_operation,prior.reference_id)
+                JOIN integration.publisher_anchors a ON (a.module_id,a.key_id,a.fingerprint,a.revision)
+                    =(j.module_id,j.signing_key,j.fingerprint,j.anchor_revision)
+                WHERE x.state IN ('active','degraded') AND j.status='consumed' AND NOT a.revoked AND j.origin=ANY(a.allowed_origins)
+                    AND x.candidate_hash=j.manifest_hash AND x.approved_hash=j.manifest_hash AND x.granted_scopes=j.granted_scopes
+                    AND b.tenant_id=t AND b.installation_id=i AND b.reference_id=r AND b.direction='inbound'
                     AND prior.direction='inbound' AND prior.status='active' AND prior.expires_at IS NULL AND prior.revoked_at IS NULL
                     AND b.status IN ('pending','reconcile','proof_ready') AND b.revoked_at IS NULL)
                 THEN RETURN 'PROOF_KEY_CONFIRMATION_REQUIRED'; END IF;
