@@ -120,6 +120,18 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, reference.Id, replacement, fresh, default)).State);
         Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
         Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
+        var rotation = Assert.IsType<Guid>(await Sql(
+            "SELECT operation_id FROM integration.installation_challenges WHERE tenant_id=$1 AND credential_reference=$2 AND status='pending'", tenant, reference.Id));
+        Assert.Equal("CHALLENGE_PREPARED", (await PrepareAsync(rotation)).Reason);
+        await using var replacementReceiver = SignedReceiver(() => Task.CompletedTask, replacement, fresh);
+        await replacementReceiver.StartAsync();
+        var rotationWorker = new InstallationChallengeWorker(db, replacementReceiver.Policy(privateOrigin: true));
+        Assert.Equal("INSTALLATION_ACTIVATED", (await rotationWorker.ProcessAsync(tenant, default)).Reason);
+        Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
+        Assert.Equal(true, await Sql("""
+            SELECT expires_at BETWEEN clock_timestamp()+interval '23 hours 59 minutes' AND clock_timestamp()+interval '24 hours'
+            FROM integration.credential_bindings WHERE tenant_id=$1 AND reference_id=$2
+            """, tenant, previous.Id));
     }
 
     [Fact]
@@ -468,7 +480,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
 
     }
 
-    private ManifestHttpsFixture SignedReceiver(Func<Task> beforeReply) => new(async ctx =>
+    private ManifestHttpsFixture SignedReceiver(Func<Task> beforeReply, Guid? signingOperation = null, byte[]? signingKey = null) => new(async ctx =>
     {
         using var request = await JsonDocument.ParseAsync(ctx.Request.Body);
         var doc = request.RootElement;
@@ -476,7 +488,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         Assert.Equal(10, doc.EnumerateObject().Count());
         Assert.Equal(tenant, doc.GetProperty("tenantId").GetGuid());
         Assert.Equal(installation, doc.GetProperty("installationId").GetGuid());
-        Assert.Equal(operation.ToString(), doc.GetProperty("keyId").GetString());
+        Assert.Equal((signingOperation ?? operation).ToString(), doc.GetProperty("keyId").GetString());
         Assert.Equal("https://demo.example.net", doc.GetProperty("origin").GetString());
         Assert.Equal("/modules/com.example.demo/installations/" + installation, doc.GetProperty("source").GetString());
         var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts/demo-module.manifest.json"));
@@ -489,7 +501,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         await ctx.Response.WriteAsJsonAsync(new
         {
             challengeId = doc.GetProperty("challengeId").GetGuid(),
-            proof = Convert.ToHexStringLower(HMACSHA256.HashData(value, Encoding.ASCII.GetBytes(frame)))
+            proof = Convert.ToHexStringLower(HMACSHA256.HashData(signingKey ?? value, Encoding.ASCII.GetBytes(frame)))
         });
     });
 
