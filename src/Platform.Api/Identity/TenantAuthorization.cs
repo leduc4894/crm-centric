@@ -5,7 +5,7 @@ using Platform.Infrastructure.Identity;
 
 namespace Platform.Api.Identity;
 
-public enum TenantPermission { TeamManage, AuditRead, ContactsRead, ContactsWrite, FieldsManage }
+public enum TenantPermission { TeamManage, AuditRead, ContactsRead, ContactsWrite, FieldsManage, ActiveMembership }
 
 public static class TenantAuthorization
 {
@@ -52,6 +52,12 @@ public static class TenantAuthorization
     {
         if (!TryGetTenantId(context.Request.Headers, out var tenantId))
             return new(default, null, "TENANT_CONTEXT_INVALID");
+        return await BeginForTenantAsync(context, connection, tenantId, mutation, ct, permission);
+    }
+
+    internal static async Task<AuthorizationResult> BeginForTenantAsync(HttpContext context, NpgsqlConnection connection,
+        Guid tenantId, bool mutation, CancellationToken ct, TenantPermission permission)
+    {
         var issuer = context.User.FindFirst("iss")?.Value;
         var subject = context.User.FindFirst("sub")?.Value;
         if (context.User.Identity?.IsAuthenticated != true || string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject))
@@ -79,6 +85,7 @@ public static class TenantAuthorization
                 await transaction.DisposeAsync();
                 return new(tenantId, null, "TENANT_ACCESS_DENIED");
             }
+            if (permission == TenantPermission.ActiveMembership) return new(tenantId, transaction, null);
             var role = await GetActiveRoleAsync(connection, transaction, tenantId, issuer, subject, ct);
             var permitted = permission switch
             {

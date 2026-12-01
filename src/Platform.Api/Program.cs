@@ -82,6 +82,7 @@ app.UseAuthorization();
 
 app.MapOperationalEndpoints();
 app.MapTenantEndpoints();
+app.MapDefaultOrganizationEndpoint();
 app.MapMembershipEndpoints();
 app.MapInviteEndpoints();
 app.MapAuditEndpoints();

@@ -14,7 +14,7 @@ public abstract class DefinitionEndpointFixture : IAsyncLifetime
 {
     protected readonly PostgresFixture db = new();
     protected readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
-    private FakeOidcIssuer issuer = null!;
+    protected FakeOidcIssuer issuer = null!;
     private ApiFactory factory = null!;
     private HttpClient client = null!;
     public async Task InitializeAsync()
