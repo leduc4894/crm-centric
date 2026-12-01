@@ -17,10 +17,39 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
     private X509Certificate2? authority;
     private CancellationTokenSource? stop;
     private Task? running;
+    private DirectRestoreFence? fence;
+    public string? RestoreChallenge => fence?.Challenge;
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(CancellationToken cancellationToken)
     {
         if (running is not null) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
+        fence = new DirectRestoreFence(configuration["DirectCredentials:Worker:FenceDirectory"] ?? "");
+        // This nonce is public: it identifies this process, but cannot create a root-owned grant.
+        logger.LogInformation("Direct worker awaiting operator grant {Challenge} {Reason} {CorrelationId}", fence.Challenge, "DIRECT_RESTORE_FENCE_REQUIRED", Guid.NewGuid());
+        stop = new CancellationTokenSource();
+        running = ObserveAsync(RunProtectedAsync(stop.Token),stop.Token);
+        return Task.CompletedTask;
+    }
+
+    private async Task RunProtectedAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var lease = fence!.TryAcquire();
+            if (lease is not null)
+            {
+                var (worker, source, seconds) = await InitializeAsync(ct);
+                lease.Dispose();
+                await worker.RunStreamAsync(source.EnumerateAsync,TimeSpan.FromSeconds(seconds),ct,fence.TryAcquire);
+                return;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(2),ct);
+        }
+    }
+
+    private async Task<(DirectCredentialRecoveryWorker Worker, DirectCredentialTenantSource Source, int Seconds)> InitializeAsync(CancellationToken cancellationToken)
+    {
         byte[]? mac=null;
         try
         {
@@ -61,13 +90,12 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
                 new OpenBaoDirectSecretCleanup(GetIdentity(cleaner),t,c,s,logs.CreateLogger<OpenBaoDirectSecretCleanup>()));
             var source=new DirectCredentialTenantSource(database);
             var worker=new DirectCredentialRecoveryWorker(provisioner,cleanup,logs.CreateLogger<DirectCredentialRecoveryWorker>());
-            stop=new CancellationTokenSource();
-            running=ObserveAsync(worker.RunStreamAsync(source.EnumerateAsync,TimeSpan.FromSeconds(seconds),stop.Token),stop.Token);
+            return (worker,source,seconds);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        { await DisposeAsync(); throw; }
+        { throw; }
         catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
-        { await DisposeAsync(); throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID"); }
+        { throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID"); }
         finally { if (mac is not null) CryptographicOperations.ZeroMemory(mac); }
     }
 
@@ -86,7 +114,7 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         try { await operation; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
-        { logger.LogError("Direct worker stopped {Reason} {CorrelationId}","DIRECT_WORKER_STOPPED",Guid.NewGuid()); lifetime?.StopApplication(); }
+        { logger.LogError("Direct worker stopped {Reason} {CorrelationId}","DIRECT_WORKER_STOPPED",Guid.NewGuid()); }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -104,6 +132,7 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         if (database is not null) { await database.DisposeAsync(); database=null; }
         authority?.Dispose(); authority=null;
         stop?.Dispose(); stop=null;
+        fence?.Dispose(); fence=null;
     }
 }
 
@@ -114,8 +143,6 @@ public static class DirectCredentialWorkerRegistration
         var setting=configuration["DirectCredentials:Worker:Enabled"];
         if (setting is null) return;
         if (!bool.TryParse(setting,out var enabled)) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
-        // A restored database and OpenBao snapshot cannot reveal later revocations on their own.
-        // Keep the runtime worker closed until independent recovery evidence has an enforced gate.
-        if (enabled) throw new InvalidOperationException("DIRECT_RESTORE_FENCE_REQUIRED");
+        if (enabled) services.AddHostedService<DirectCredentialWorkerHost>();
     }
 }

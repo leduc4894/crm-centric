@@ -887,6 +887,9 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             var read=await Role("direct-host-reader",$"path \"secret/data/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"read\"] }}");
             var clean=await Role("direct-host-cleaner",$"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"update\"] }}");
             var directory=Directory.CreateTempSubdirectory("direct-worker-host-");
+            var fenceDirectory=Directory.CreateDirectory(Path.Combine("/dev/shm", "direct-worker-fence-"+Guid.NewGuid().ToString("N")));
+            async Task RootFence(string command, params string[] args) => await ContainerImages.Docker(["run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fenceDirectory.FullName},target=/fence", "--entrypoint", "/bin/sh", ContainerImages.Pins["POSTGRES_IMAGE"], "-c", command, "sh", .. args]);
+            await RootFence("chown 0:0 /fence && chmod 755 /fence && touch /fence/lock && chmod 644 /fence/lock");
             try
             {
                 string Text(string name,string text) { var path=Path.Combine(directory.FullName,name);WritePrivateFile(path,System.Text.Encoding.UTF8.GetBytes(text));return path; }
@@ -903,18 +906,27 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                     ["DirectCredentials:Worker:CleanupRole"]="direct-host-cleaner",
                     ["DirectCredentials:Worker:CleanupRoleIdFile"]=Text("cleaner-id",clean.Id),
                     ["DirectCredentials:Worker:CleanupWrapperFile"]=Text("cleaner-wrap",clean.Wrap),
-                    ["DirectCredentials:Worker:IntervalSeconds"]="30"
+                    ["DirectCredentials:Worker:IntervalSeconds"]="30",
+                    ["DirectCredentials:Worker:FenceDirectory"]=fenceDirectory.FullName
                 };
-                entries["DirectCredentials:Worker:CleanupRole"]="direct-host-reader";
-                var rejectedConfig=new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(entries).Build();
-                await using (var rejected=new Platform.Api.Operations.DirectCredentialWorkerHost(rejectedConfig,NullLoggerFactory.Instance))
-                    await Assert.ThrowsAsync<InvalidOperationException>(()=>rejected.StartAsync(default));
-                entries["DirectCredentials:Worker:CleanupRole"]="direct-host-cleaner";
                 var config=new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(entries).Build();
                 await using var host=new Platform.Api.Operations.DirectCredentialWorkerHost(config,NullLoggerFactory.Instance);
                 await host.StartAsync(default);
                 try
                 {
+                    await Task.Delay(2500);
+                    Assert.Equal("retry_required", (string?)await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value));
+                    var exclusive=ContainerImages.Docker("run", "--rm", "--network", "none", "--user", "0:0", "--mount", $"type=bind,source={fenceDirectory.FullName},target=/fence", "--entrypoint", "/usr/bin/flock", ContainerImages.Pins["POSTGRES_IMAGE"], "-x", "/fence/lock", "/bin/sh", "-c", "touch /fence/held; while [ ! -e /fence/release ]; do sleep 1; done");
+                    try
+                    {
+                        var lockDeadline=DateTime.UtcNow.AddSeconds(15);
+                        while (!File.Exists(Path.Combine(fenceDirectory.FullName,"held")) && DateTime.UtcNow<lockDeadline) await Task.Delay(100);
+                        Assert.True(File.Exists(Path.Combine(fenceDirectory.FullName,"held")));
+                        await RootFence("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant", host.RestoreChallenge!, new string('a',64));
+                        await Task.Delay(3000);
+                        Assert.Equal("retry_required", (string?)await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value));
+                    }
+                    finally { await RootFence("touch /fence/release"); await exclusive.WaitAsync(TimeSpan.FromSeconds(30)); }
                     var until=DateTime.UtcNow.AddSeconds(15); object? state=null;
                     while (DateTime.UtcNow<until)
                     {
@@ -926,7 +938,12 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
                 }
                 finally { await host.StopAsync(default); }
             }
-            finally { directory.Delete(true); }
+            finally
+            {
+                await RootFence("rm -f /fence/grant /fence/lock /fence/held /fence/release && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
+                fenceDirectory.Delete();
+                directory.Delete(true);
+            }
         }
     }
 
@@ -938,9 +955,8 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,disabled);
         Assert.DoesNotContain(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
         var enabled=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="true" }).Build();
-        var blocked=Assert.Throws<InvalidOperationException>(()=>Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,enabled));
-        Assert.Equal("DIRECT_RESTORE_FENCE_REQUIRED",blocked.Message);
-        Assert.DoesNotContain(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
+        Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,enabled);
+        Assert.Contains(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
         var invalid=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="unexpected" }).Build();
         Assert.Throws<InvalidOperationException>(()=>Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(new Microsoft.Extensions.DependencyInjection.ServiceCollection(),invalid));
     }

@@ -1,0 +1,29 @@
+# Direct credential restore fence
+
+This is a manual recovery control for the optional direct credential worker. It does not detect a jointly rolled-back PostgreSQL and OpenBao snapshot. Credential HTTP routes remain unavailable, and production use also depends on an official patched OpenBao image and completion of the remaining security and acceptance checks.
+
+Run one worker container with a non-root UID, all Linux capabilities dropped and `no-new-privileges`. Before that container starts, a trusted host root administrator creates a dedicated root-owned directory on the host's ephemeral tmpfs (for example, under `/run`) and one root-owned regular file named `lock` with mode `0644`. The directory must not be writable by the container or other untrusted users. Bind-mount that same directory read-only into the CRM container and configure `DirectCredentials:Worker:Enabled=true` and `DirectCredentials:Worker:FenceDirectory` to the container path. The lock file and directory must keep the same inode for the lifetime of every worker that can access them. Never unlink, replace, remount, restore or recreate either while a worker may be running. After a host reboot, stop all old workers before creating new runtime state. Restrict the Docker socket and host root access to trusted administrators.
+
+The worker logs a public `Challenge` with `DIRECT_RESTORE_FENCE_REQUIRED` and waits; the challenge is new on every process start. A missing or invalid grant closes the worker without stopping other CRM routes. Only one challenged worker at a time is supported by the single `grant` file; coordinate separately before running multiple instances.
+
+Before issuing a grant, the administrator must establish independently that neither store was restored since the last trusted state, or complete the offline direct-credential quarantine and reconciliation. Keep the supporting evidence outside both PostgreSQL and OpenBao backups. Verify the worker process and challenge, and verify that the host and container paths refer to the same tmpfs directory and lock inode. If continuity or evidence is uncertain, do not grant access.
+
+The administrator must acquire an exclusive `flock` on the existing host lock **before** removing a grant or starting any restore, and hold it continuously through both store restores, `infra/openbao/quarantine-restored-direct-credentials.sql`, reconciliation, validation and any new grant. Every participant must use the same lock; stopping the CRM worker is required if the lock identity cannot be verified. Never restore the fence directory from backup. The lock serializes only operations that follow this protocol; privileged administrators must not bypass it.
+
+For example, in a trusted root shell, after verifying the existing lock and independent evidence:
+
+```sh
+exec 9</run/crm-direct-fence/lock
+flock -x 9
+rm -f /run/crm-direct-fence/grant
+# Perform any required offline restore, quarantine, reconciliation and validation here.
+# Set CHALLENGE to the current worker's public challenge and EVIDENCE_ID to a
+# 64-character lowercase hexadecimal identifier for independently reviewed evidence.
+printf 'crm-direct-restore-v1\n%s\n%s\n' "$CHALLENGE" "$EVIDENCE_ID" > /run/crm-direct-fence/grant
+chown root:root /run/crm-direct-fence/grant
+chmod 0644 /run/crm-direct-fence/grant
+flock -u 9
+exec 9<&-
+```
+
+The evidence identifier is an operator label: the application does not validate the underlying evidence. A fresh process challenge requires a fresh explicit grant. If any restore or quarantine step fails, leave the grant absent and the worker fenced. Before future credential endpoints or consumers are enabled, they must hold the same shared lock throughout every database and OpenBao operation and pass an integrated restore-versus-in-flight-provider test.

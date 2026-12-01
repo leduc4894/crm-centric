@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Hosting;
 using Xunit;
 
 namespace Integration;
@@ -10,6 +11,31 @@ public sealed class DirectCredentialRouteFenceTests : DefinitionEndpointFixture
 {
     private const string Root = "/api/v1/integrations/connections";
     private const string Scope = "integrations.install";
+
+    [Fact]
+    public async Task MissingWorkerGrantLeavesOtherCrmRoutesAvailable()
+    {
+        await using var waiting = new ApiFactory(new Dictionary<string,string?>
+        {
+            ["ConnectionStrings:Platform"] = db.ApplicationConnectionString,
+            ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri,
+            ["Oidc:Audience"] = "crm-api",
+            ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri,
+            ["DirectCredentials:Worker:Enabled"] = "true",
+            ["DirectCredentials:Worker:FenceDirectory"] = "/dev/shm/nonexistent-" + Guid.NewGuid().ToString("N")
+        });
+        // WebApplicationFactory injects its configuration after Program's early registration.
+        using var configured = waiting.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            Microsoft.Extensions.DependencyInjection.ServiceCollectionHostedServiceExtensions.AddHostedService<Platform.Api.Operations.DirectCredentialWorkerHost>(services)));
+        using var client = configured.CreateClient();
+        var hosted = (IEnumerable<Microsoft.Extensions.Hosting.IHostedService>)configured.Services.GetService(typeof(IEnumerable<Microsoft.Extensions.Hosting.IHostedService>))!;
+        Assert.Contains(hosted, service => service is Platform.Api.Operations.DirectCredentialWorkerHost worker && worker.RestoreChallenge is not null);
+        using var request = new HttpRequestMessage(HttpMethod.Post, Root) { Content = new StringContent("{\"name\":\"Available\",\"baseUrl\":\"https://example.test\"}", System.Text.Encoding.UTF8, "application/json") };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = "owner", Role = "owner", Scope = Scope }));
+        request.Headers.Add("X-Tenant-Id", tenant.ToString());
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
 
     [Fact]
     public async Task ExistingConnectionFailsClosedForEveryCredentialRouteWithoutReadingOrMutating()
