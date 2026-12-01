@@ -43,7 +43,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         });
         await remote.StartAsync();
         var reference = SecretReference.Restore((Guid)(await Sql("SELECT credential_reference FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op))!);
-        var service = new InstallationChallengeWorker(workerDb, remote.Policy());
+        var service = new InstallationChallengeWorker(workerDb, remote.Policy(privateOrigin: scenario == "valid"));
         if (scenario == "expire")
             await Sql("UPDATE integration.installation_challenges SET issued_at=0,expires_at=300 WHERE tenant_id=$1 AND operation_id=$2", tenant, op);
         if (scenario == "exhaust")

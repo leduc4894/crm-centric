@@ -116,7 +116,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         var policy = action == "droppedHandshake"
             ? new Platform.Infrastructure.Integrations.EndpointPolicy((_, _) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
                 (_, _) => ValueTask.FromResult<Stream>(new MemoryStream()))
-            : remote.Policy(useSystemTrust: action == "untrustedTls");
+            : remote.Policy(useSystemTrust: action == "untrustedTls", privateOrigin: action == "success");
         var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, policy,
             new Dictionary<string,string> { ["com.example.demo"] = "demo" });
         var correlation = Guid.NewGuid();

@@ -48,11 +48,11 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
         listener = new(IPAddress.Loopback, new Uri(server.Urls.Single()).Port);
     }
 
-    internal EndpointPolicy Policy(Func<string,IPAddress[]>? resolve = null, bool useSystemTrust = false) => new(
-        (host, _) => Task.FromResult(resolve?.Invoke(host) ?? [IPAddress.Parse("8.8.8.8")]),
+    internal EndpointPolicy Policy(Func<string,IPAddress[]>? resolve = null, bool useSystemTrust = false, bool privateOrigin = false) => new(
+        (host, _) => Task.FromResult(resolve?.Invoke(host) ?? [IPAddress.Parse(privateOrigin ? "10.40.8.7" : "8.8.8.8")]),
         async (endpoint, token) =>
         {
-            if (!endpoint.Address.Equals(IPAddress.Parse("8.8.8.8"))) throw new InvalidOperationException("Unexpected dial");
+            if (!endpoint.Address.Equals(IPAddress.Parse(privateOrigin ? "10.40.8.7" : "8.8.8.8"))) throw new InvalidOperationException("Unexpected dial");
             Dials++;
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try { await socket.ConnectAsync(listener, token); return new NetworkStream(socket, ownsSocket: true); }
