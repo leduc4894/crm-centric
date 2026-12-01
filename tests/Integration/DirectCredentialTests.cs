@@ -25,6 +25,22 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
     }
 
     [Fact]
+    public async Task DisconnectedProbeLeaseCannotBeUsedForDispatch()
+    {
+        var lease=await DirectProbeLease.AcquireAsync(db.ApplicationConnectionString,tenant,Guid.NewGuid(),default);
+        try
+        {
+            await lease.EnsureActiveAsync(default);
+            await using var admin=new NpgsqlConnection(db.AdminConnectionString); await admin.OpenAsync();
+            await using var terminate=new NpgsqlCommand("SELECT count(*) FROM (SELECT pg_catalog.pg_terminate_backend(a.pid) FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND a.usename=$1 AND a.xact_start IS NULL) x",admin);
+            terminate.Parameters.AddWithValue(db.ApplicationRole); Assert.Equal(1L,await terminate.ExecuteScalarAsync());
+            var error=await Record.ExceptionAsync(()=>lease.EnsureActiveAsync(default));
+            Assert.True(error is NpgsqlException or InvalidOperationException);
+        }
+        finally { try { await lease.DisposeAsync(); } catch (NpgsqlException) { } catch (InvalidOperationException) { } }
+    }
+
+    [Fact]
     public async Task RevocationWaitsForStartedDirectProbeLease()
     {
         var id=await CreateDraft(); var reserved=await Reserve(tenant,id,"owner","outbound-api-key",Guid.NewGuid(),new byte[32]);

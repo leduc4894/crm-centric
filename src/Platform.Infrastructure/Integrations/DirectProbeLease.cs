@@ -42,6 +42,14 @@ public sealed class DirectProbeLease : IAsyncDisposable
         finally { await connection.DisposeAsync(); }
     }
 
+
+    public async Task EnsureActiveAsync(CancellationToken ct)
+    {
+        if (disposed) throw new InvalidOperationException("DIRECT_PROBE_LEASE_CLOSED");
+        await using var command=new NpgsqlCommand("SELECT 1",connection) { CommandTimeout=5 };
+        if (await command.ExecuteScalarAsync(ct) is not 1) throw new InvalidOperationException("DIRECT_PROBE_LEASE_CLOSED");
+    }
+
     private static NpgsqlCommand LockCommand(NpgsqlConnection connection,Guid tenant,Guid target,bool release)
     {
         var function=release ? "pg_advisory_unlock_shared" : "pg_advisory_lock_shared";

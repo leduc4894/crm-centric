@@ -5,16 +5,19 @@ using Npgsql;
 using Platform.Infrastructure.Configuration;
 using Platform.Infrastructure.Persistence;
 using Platform.Infrastructure.Secrets;
+using Platform.Infrastructure.Integrations;
 
 namespace Platform.Api.Operations;
 
 // Opt-in in-process worker. Workload identities remain separate and cannot issue SecretIDs.
-public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILoggerFactory logs, IHostApplicationLifetime? lifetime = null) : IHostedService, IAsyncDisposable
+public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILoggerFactory logs, IHostApplicationLifetime? lifetime = null, EndpointPolicy? probePolicy = null) : IHostedService, IAsyncDisposable
 {
     private readonly ILogger<DirectCredentialWorkerHost> logger=logs.CreateLogger<DirectCredentialWorkerHost>();
     private NpgsqlDataSource? database, apiDatabase;
     private ProtectedBaoIdentityProvider? reader, cleaner, writer;
     private DirectCredentialProvisioner? apiProvisioner;
+    private DirectProbeProfiles? profiles;
+    private EndpointPolicy? probes;
     private X509Certificate2? authority;
     private CancellationTokenSource? stop;
     private Task? running;
@@ -26,8 +29,10 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         var lease = fence?.TryAcquire();
         if (lease is null) return null;
         var provisioner = Volatile.Read(ref apiProvisioner);
-        if (provisioner is null || apiDatabase is null) { lease.Dispose(); return null; }
-        return new DirectCredentialAccess(lease, provisioner, new DirectCredentialRevocation(apiDatabase));
+        var approved=Volatile.Read(ref profiles); var transport=Volatile.Read(ref probes);
+        if (provisioner is null || apiDatabase is null || approved is null || transport is null) { lease.Dispose(); return null; }
+        return new DirectCredentialAccess(lease, provisioner, new DirectCredentialRevocation(apiDatabase),approved,transport,
+            DatabaseOptions.Parse(configuration.GetConnectionString("Platform")).ConnectionString);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -84,6 +89,8 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
                 finally { CryptographicOperations.ZeroMemory(bytes); }
             }
             var databaseOptions=DatabaseOptions.Parse(ReadText("DatabaseFile"));
+            var approvedProfiles=new DirectProbeProfiles(configuration["DirectCredentials:Worker:ProbeProfiles"]);
+            var approvedTransport=probePolicy ?? EndpointPolicy.ForInstallationWorker(configuration["DirectCredentials:Worker:ProbePrivateNetworks"]);
             mac=DirectWorkerSecretFile.Read(Setting("FingerprintFile"));
             if (mac.Length<32) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
             var address=new Uri(Setting("BaoOrigin"),UriKind.Absolute);
@@ -126,6 +133,8 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
                 new OpenBaoDirectSecretCleanup(GetIdentity(cleaner),t,c,s,logs.CreateLogger<OpenBaoDirectSecretCleanup>()));
             var source=new DirectCredentialTenantSource(database);
             var worker=new DirectCredentialRecoveryWorker(provisioner,cleanup,logs.CreateLogger<DirectCredentialRecoveryWorker>());
+            Volatile.Write(ref profiles,approvedProfiles);
+            Volatile.Write(ref probes,approvedTransport);
             Volatile.Write(ref apiProvisioner,candidate);
             return (worker,source,seconds);
         }
@@ -163,6 +172,8 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
     private async Task ClearDependenciesAsync()
     {
         Volatile.Write(ref apiProvisioner,null);
+        Volatile.Write(ref profiles,null);
+        Volatile.Write(ref probes,null);
         writer?.Dispose(); writer=null;
         reader?.Dispose(); reader=null;
         cleaner?.Dispose(); cleaner=null;
@@ -181,10 +192,14 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
     }
 }
 
-public sealed class DirectCredentialAccess(IDisposable lease, DirectCredentialProvisioner provisioner, DirectCredentialRevocation revocation) : IDisposable
+public sealed class DirectCredentialAccess(IDisposable lease, DirectCredentialProvisioner provisioner, DirectCredentialRevocation revocation,
+    DirectProbeProfiles profiles, EndpointPolicy transport, string connectionString) : IDisposable
 {
     public DirectCredentialProvisioner Provisioner { get; } = provisioner;
     public DirectCredentialRevocation Revocation { get; } = revocation;
+    public DirectProbeProfiles Profiles { get; } = profiles;
+    public EndpointPolicy Transport { get; } = transport;
+    internal string ConnectionString { get; } = connectionString;
     public void Dispose() => lease.Dispose();
 }
 

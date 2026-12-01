@@ -17,6 +17,63 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
 {
     private readonly byte[] macKey = fingerprintKey.Length >= 32 ? fingerprintKey.ToArray() : throw new ArgumentException("A 256-bit key is required.");
 
+    public async Task<DirectProvisionResult> TestOutboundAsync(string issuer,string subject,Guid tenant,Guid connection,long version,
+        string baseUrl,DirectProbeProfiles profiles,EndpointPolicy transport,string leaseConnectionString,CancellationToken ct)
+    {
+        var correlation=Guid.NewGuid();
+        var target=profiles.Resolve(baseUrl);
+        if (target is null) return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation);
+        try
+        {
+            var initial=await ReadBinding();
+            if (initial.Binding is null || initial.Connection?.BaseUrl!=baseUrl)
+                return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation);
+            var binding=initial.Binding;
+            var stored=await resolve(tenant,connection,"outbound-api-key").ReadAsync(binding.Operation,ct);
+            byte[]? credential=null;
+            try
+            {
+                if (stored.Status!=SecretStatus.Success || stored.OperationId!=binding.Operation || stored.Version!=1 ||
+                    stored.Value.Length is <1 or >4096 || !Printable(stored.Value.Span))
+                    return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation);
+                var digest=Fingerprint(tenant,connection,"outbound-api-key",binding.Request,binding.ActorIssuer,binding.ActorSubject,stored.Value.Span);
+                if (!CryptographicOperations.FixedTimeEquals(digest,binding.Fingerprint))
+                    return new("failed","DIRECT_CREDENTIAL_FINGERPRINT_MISMATCH",correlation);
+                await using var lease=await DirectProbeLease.AcquireAsync(leaseConnectionString,tenant,connection,ct);
+                var current=await ReadBinding();
+                if (current.Binding is null || current.Binding.Operation!=binding.Operation || current.Connection?.BaseUrl!=baseUrl ||
+                    current.Connection.Version!=version || !CryptographicOperations.FixedTimeEquals(current.Binding.Fingerprint,binding.Fingerprint) ||
+                    profiles.Resolve(current.Connection.BaseUrl)!=target)
+                    return new("unavailable","DIRECT_CREDENTIAL_STALE",correlation);
+                await lease.EnsureActiveAsync(ct);
+                credential=stored.Value.ToArray();
+                await transport.ProbeReadOnlyAsync(target,[target],credential,ct);
+                return new("ready","DIRECT_CREDENTIAL_PROBE_READY",correlation);
+            }
+            finally
+            {
+                if (credential is not null) CryptographicOperations.ZeroMemory(credential);
+                if (MemoryMarshal.TryGetArray(stored.Value,out ArraySegment<byte> bytes) && bytes.Array is not null)
+                    CryptographicOperations.ZeroMemory(bytes.Array.AsSpan(bytes.Offset,bytes.Count));
+            }
+            async Task<(DirectConnection? Connection,DirectCredentialTestBinding? Binding)> ReadBinding()
+            {
+                await using var db=await apiDatabase.OpenConnectionAsync(ct);
+                await using var tx=await VerifiedTenantTransaction.BeginAsync(db,issuer,subject,tenant,ct);
+                var current=await DirectConnectionStore.ReadAsync(db,tx,tenant,connection,issuer,subject,ct);
+                var found=await DirectCredentialStore.ReadTestAsync(db,tx,tenant,connection,"outbound-api-key",version,issuer,subject,ct);
+                await tx.CommitAsync(ct);
+                return (current,found);
+            }
+        }
+        catch (UnauthorizedAccessException) { return new("unavailable","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
+        catch (PostgresException ex) when (ex.SqlState=="42501") { return new("unavailable","DIRECT_CREDENTIAL_FORBIDDEN",correlation); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new("failed","DIRECT_PROBE_TIMEOUT",correlation); }
+        catch (HttpRequestException) { return new("failed","DIRECT_PROBE_FAILED",correlation); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidOperationException)
+        { return new("unavailable","DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlation); }
+    }
+
     public async Task<DirectProvisionResult> TestInboundAsync(string issuer,string subject,Guid tenant,Guid connection,long version,CancellationToken ct)
     {
         var correlation=Guid.NewGuid();

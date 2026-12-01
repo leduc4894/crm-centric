@@ -6,11 +6,13 @@ using System.Text;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
 using Platform.Api.Operations;
 using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Integrations;
 using Xunit;
 
 namespace Integration;
@@ -20,7 +22,20 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
     [Fact]
     public async Task AuthorizedAdminCanSaveAndReadMetadataWithRealScopedIdentities()
     {
-        using var initial = await Send(HttpMethod.Post, "/api/v1/integrations/connections", """{"name":"Live","baseUrl":"https://example.test"}""", scope:"integrations.install");
+        string? capturedKey=null, capturedPath=null;
+        var probeStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pauseProbe=0;
+        await using var target=new ManifestHttpsFixture(async ctx=>
+        {
+            capturedKey=ctx.Request.Headers["X-API-Key"].ToString();
+            capturedPath=ctx.Request.Path;
+            if (Volatile.Read(ref pauseProbe)!=0)
+            { probeStarted.TrySetResult(); await releaseProbe.Task.WaitAsync(ctx.RequestAborted); }
+            await ctx.Response.WriteAsync("ok");
+        });
+        await target.StartAsync();
+        using var initial = await Send(HttpMethod.Post, "/api/v1/integrations/connections", """{"name":"Live","baseUrl":"https://demo.example.net/customer-input"}""", scope:"integrations.install");
         Assert.Equal(HttpStatusCode.Created, initial.StatusCode);
         using var document = JsonDocument.Parse(await initial.Content.ReadAsStringAsync());
         var connection = document.RootElement.GetProperty("id").GetGuid();
@@ -71,10 +86,12 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 ["DirectCredentials:Worker:ReaderRole"]="api-reader", ["DirectCredentials:Worker:ReaderRoleIdFile"]=Text("reader-id",read.Id), ["DirectCredentials:Worker:ReaderWrapperFile"]=Text("reader-wrap",read.Wrap),
                 ["DirectCredentials:Worker:WriterRole"]="api-writer", ["DirectCredentials:Worker:WriterRoleIdFile"]=Text("writer-id",write.Id), ["DirectCredentials:Worker:WriterWrapperFile"]=Text("writer-wrap",write.Wrap),
                 ["DirectCredentials:Worker:CleanupRole"]="api-cleaner", ["DirectCredentials:Worker:CleanupRoleIdFile"]=Text("cleaner-id",clean.Id), ["DirectCredentials:Worker:CleanupWrapperFile"]=Text("cleaner-wrap",clean.Wrap),
-                ["DirectCredentials:Worker:IntervalSeconds"]="30", ["DirectCredentials:Worker:FenceDirectory"]=fence.FullName
+                ["DirectCredentials:Worker:IntervalSeconds"]="30", ["DirectCredentials:Worker:FenceDirectory"]=fence.FullName,
+                ["DirectCredentials:Worker:ProbeProfiles"]="https://demo.example.net /manifest"
             };
             await using var api = new ApiFactory(config);
-            using var configured = api.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddHostedService<DirectCredentialWorkerHost>()));
+            using var configured = api.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            { services.AddSingleton(target.Policy()); services.AddHostedService<DirectCredentialWorkerHost>(); }));
             using var client = configured.CreateClient();
             var host = configured.Services.GetServices<IHostedService>().OfType<DirectCredentialWorkerHost>().Single();
             await Root("printf 'crm-direct-restore-v1\\n%s\\n%s\\n' \"$1\" \"$2\" > /fence/grant && chmod 644 /fence/grant",host.RestoreChallenge!,new string('a',64));
@@ -293,6 +310,74 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 var count=concurrentBody.RootElement.GetProperty("items").GetArrayLength();
                 Assert.True((concurrentList.Headers.ETag?.ToString(),count) is ("\"v2\"",1) or ("\"v3\"",2));
             }
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var expire=new NpgsqlCommand("UPDATE integration.direct_credential_test_limits SET started_at=clock_timestamp()-interval '2 minutes' WHERE tenant_id=$1",owner,tx);
+                expire.Parameters.AddWithValue(tenant); await expire.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            var beforeProbe=relay.DirectRequests;
+            using (var unauthorizedProbe=await Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v3\"",subject:"agent"))
+                Assert.Equal(HttpStatusCode.Forbidden,unauthorizedProbe.StatusCode);
+            Assert.Equal(beforeProbe,relay.DirectRequests); Assert.Equal(0,target.Requests);
+            var stalePause=relay.PauseNextRead();
+            var staleProbe=Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v3\"");
+            await stalePause.Started.WaitAsync(TimeSpan.FromSeconds(20));
+            try
+            {
+                await using var owner=new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var change=new NpgsqlCommand("UPDATE integration.direct_connections SET version=version+1,base_url='https://unapproved.example' WHERE tenant_id=$1 AND id=$2",owner,tx);
+                change.Parameters.AddWithValue(tenant); change.Parameters.AddWithValue(connection); await change.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            finally { stalePause.Release(); }
+            using (var staleResult=await staleProbe.WaitAsync(TimeSpan.FromSeconds(20)))
+            {
+                Assert.Equal(HttpStatusCode.OK,staleResult.StatusCode);
+                using var staleBody=JsonDocument.Parse(await staleResult.Content.ReadAsStringAsync());
+                Assert.Equal("unavailable",staleBody.RootElement.GetProperty("status").GetString());
+            }
+            Assert.Equal(0,target.Requests);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var restoreConnection=new NpgsqlCommand("UPDATE integration.direct_connections SET version=3,base_url='https://demo.example.net/customer-input' WHERE tenant_id=$1 AND id=$2",owner,tx);
+                restoreConnection.Parameters.AddWithValue(tenant); restoreConnection.Parameters.AddWithValue(connection); await restoreConnection.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            using (var probe=await Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v3\""))
+            {
+                Assert.Equal(HttpStatusCode.OK,probe.StatusCode);
+                using var probeBody=JsonDocument.Parse(await probe.Content.ReadAsStringAsync());
+                Assert.Equal("ready",probeBody.RootElement.GetProperty("status").GetString());
+            }
+            Assert.Equal("token-example",capturedKey); Assert.Equal(1,target.Requests);
+            Assert.Equal("/manifest",capturedPath);
+            using (var generic=await Send(HttpMethod.Post,"/api/v1/integrations/connections","""{"name":"Generic","baseUrl":"https://unapproved.example"}""",scope:"integrations.install"))
+            {
+                Assert.Equal(HttpStatusCode.Created,generic.StatusCode);
+                using var genericBody=JsonDocument.Parse(await generic.Content.ReadAsStringAsync());
+                var genericId=genericBody.RootElement.GetProperty("id").GetGuid();
+                using var request=new HttpRequestMessage(HttpMethod.Post,$"https://localhost/api/v1/integrations/connections/{genericId:D}/credentials/outbound-api-key/test");
+                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="owner",Role="owner",Scope="integrations.install" }));
+                request.Headers.Add("X-Tenant-Id",tenant.ToString()); request.Headers.Add("If-Match","\"v1\"");
+                var providerBefore=relay.DirectRequests;
+                using var unavailable=await client.SendAsync(request);
+                Assert.Equal(HttpStatusCode.OK,unavailable.StatusCode);
+                using var unavailableBody=JsonDocument.Parse(await unavailable.Content.ReadAsStringAsync());
+                Assert.Equal("unavailable",unavailableBody.RootElement.GetProperty("status").GetString());
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(1,target.Requests);
+                for (var attempt=0;attempt<5;attempt++)
+                {
+                    using var limitedRequest=new HttpRequestMessage(HttpMethod.Post,$"https://localhost/api/v1/integrations/connections/{genericId:D}/credentials/outbound-api-key/test");
+                    limitedRequest.Headers.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new() { Subject="owner",Role="owner",Scope="integrations.install" }));
+                    limitedRequest.Headers.Add("X-Tenant-Id",tenant.ToString()); limitedRequest.Headers.Add("If-Match","\"v1\"");
+                    using var limited=await client.SendAsync(limitedRequest);
+                    Assert.Equal(attempt==4 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK,limited.StatusCode);
+                }
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(1,target.Requests);
+            }
             var revocationPause=relay.PauseNextRead();
             var testingDuringRevocation=Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v3\"");
             await revocationPause.Started.WaitAsync(TimeSpan.FromSeconds(20));
@@ -306,6 +391,16 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 using var staleBody=JsonDocument.Parse(await staleReadiness.Content.ReadAsStringAsync());
                 Assert.Equal("unavailable",staleBody.RootElement.GetProperty("status").GetString());
             }
+            Volatile.Write(ref pauseProbe,1);
+            var runningProbe=Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v4\"");
+            await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var outboundRevoke=Call(HttpMethod.Delete,"/credentials/outbound-api-key","\"v4\"",Guid.NewGuid().ToString());
+            var outboundRestore=ContainerImages.Docker("run","--rm","--network","none","--user","0:0","--mount",$"type=bind,source={fence.FullName},target=/fence","--entrypoint","/usr/bin/flock",ContainerImages.Pins["POSTGRES_IMAGE"],"-x","/fence/lock","/bin/sh","-c","touch /fence/outbound-held");
+            try { await Task.Delay(700); Assert.False(outboundRevoke.IsCompleted); Assert.False(File.Exists(Path.Combine(fence.FullName,"outbound-held"))); }
+            finally { releaseProbe.TrySetResult(); }
+            using (var finishedProbe=await runningProbe.WaitAsync(TimeSpan.FromSeconds(20))) Assert.Equal(HttpStatusCode.OK,finishedProbe.StatusCode);
+            using (var finishedRevoke=await outboundRevoke.WaitAsync(TimeSpan.FromSeconds(20))) Assert.Equal(HttpStatusCode.Accepted,finishedRevoke.StatusCode);
+            await outboundRestore.WaitAsync(TimeSpan.FromSeconds(20));
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();
@@ -335,7 +430,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
         }
         finally
         {
-            await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release /fence/test-held && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
+            await Root("rm -f /fence/grant /fence/lock /fence/held /fence/release /fence/test-held /fence/outbound-held && chown \"$1:$2\" /fence",ContainerImages.RuntimeUid,ContainerImages.RuntimeGid);
             fence.Delete(); files.Delete(true);
         }
     }

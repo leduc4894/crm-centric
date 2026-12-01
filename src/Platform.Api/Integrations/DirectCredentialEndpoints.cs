@@ -72,8 +72,7 @@ internal static class DirectCredentialEndpoints
             if (access is null) { await commit(); await Error(context, 503, "DIRECT_RESTORE_FENCE_REQUIRED"); return; }
             if (unavailable)
             {
-                if (context.Request.RouteValues["slot"]!.ToString()! != "inbound-hmac")
-                { await commit(); await Error(context,503,"DIRECT_CREDENTIAL_TEST_UNAVAILABLE"); return; }
+                var testSlot=context.Request.RouteValues["slot"]!.ToString()!;
                 if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
                 { await Error(context,400,"REQUEST_INVALID"); return; }
                 var testPrecondition=MembershipPreconditions.Parse(context.Request.Headers.IfMatch,out var expectedVersion);
@@ -85,7 +84,15 @@ internal static class DirectCredentialEndpoints
                 var admitted=await rate.ExecuteScalarAsync(context.RequestAborted) is true;
                 await commit();
                 if (!admitted) { await Error(context,429,"DIRECT_CREDENTIAL_TEST_RATE_LIMITED"); return; }
-                var result=await access.Provisioner.TestInboundAsync(issuer,subject,tenant,connectionId,expectedVersion,context.RequestAborted);
+                if (testSlot=="outbound-api-key" && access.Profiles.Resolve(connection.BaseUrl) is null)
+                {
+                    await context.Response.WriteAsJsonAsync(new { status="unavailable",reasonToken="DIRECT_CREDENTIAL_TEST_UNAVAILABLE",correlationId=Guid.NewGuid() },context.RequestAborted);
+                    return;
+                }
+                var result=testSlot=="inbound-hmac"
+                    ? await access.Provisioner.TestInboundAsync(issuer,subject,tenant,connectionId,expectedVersion,context.RequestAborted)
+                    : await access.Provisioner.TestOutboundAsync(issuer,subject,tenant,connectionId,expectedVersion,connection.BaseUrl,
+                        access.Profiles,access.Transport,access.ConnectionString,context.RequestAborted);
                 if (result.Reason=="DIRECT_CREDENTIAL_FORBIDDEN") { await Error(context,403,result.Reason); return; }
                 await context.Response.WriteAsJsonAsync(new { status=result.State,reasonToken=result.Reason,correlationId=result.CorrelationId },context.RequestAborted);
                 return;
