@@ -47,7 +47,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 21);
+        await AssertHistoryCountAsync(connection, 22);
         await AssertSentinelAsync(connection);
     }
 
@@ -162,7 +162,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261127041000_AtomicContactNote",
             "20261201010000_IntegrationBindings",
             "20261201011000_SecretOperations", "20261201012000_CredentialLifecycle",
-            "20261201013000_CredentialEligibility"
+            "20261201013000_CredentialEligibility", "20261201014000_ManifestSnapshots"
         }, migrations);
     }
 }
