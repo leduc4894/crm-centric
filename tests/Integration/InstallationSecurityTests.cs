@@ -55,6 +55,24 @@ public sealed class InstallationSecurityTests
     }
 
     [Fact]
+    public async Task PublisherDiscoveryRejectsSameOriginRedirectBeforeSecondDial()
+    {
+        await using var fixture = new ManifestHttpsFixture(ctx =>
+        {
+            ctx.Response.Redirect("/next");
+            return Task.CompletedTask;
+        });
+        await fixture.StartAsync();
+        var source = ManifestHttpsFixture.Source;
+        using var key = Key.Create(SignatureAlgorithm.Ed25519);
+        var verifier = new ManifestVerifier([new("demo.module", "key1", source, key.PublicKey)]);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            verifier.FetchVerifiedAsync(source, fixture.Policy(), default));
+        Assert.Equal("INSTALLATION_REDIRECT_DENIED", error.Message);
+        Assert.Equal(1, fixture.Dials);
+    }
+
+    [Fact]
     public async Task DnsRebindAndForbiddenRedirectNeverConnect()
     {
         var answers = new Queue<IPAddress[]>([[IPAddress.Parse("8.8.8.8")], [IPAddress.Loopback]]);

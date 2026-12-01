@@ -38,7 +38,7 @@ public sealed class InstallationStore(NpgsqlDataSource database)
         {
             for (Exception? cause = error; cause != null; cause = cause.InnerException)
                 if (cause.Message is "MANIFEST_URL_INVALID" or "ENDPOINT_ORIGIN_DENIED" or "ENDPOINT_ADDRESS_DENIED" or
-                    "ENDPOINT_RESPONSE_TOO_LARGE" or "ENDPOINT_REDIRECT_LIMIT") return new(cause.Message, correlationId);
+                    "ENDPOINT_RESPONSE_TOO_LARGE" or "ENDPOINT_REDIRECT_LIMIT" or "INSTALLATION_REDIRECT_DENIED") return new(cause.Message, correlationId);
             return new("INSTALLATION_FETCH_FAILED", correlationId);
         }
         catch (IOException) { return new("INSTALLATION_FETCH_FAILED", correlationId); }

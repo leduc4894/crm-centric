@@ -43,11 +43,18 @@ public sealed class EndpointPolicy
         return await connect(new IPEndPoint(addresses[0], endpoint.Port), cancellation);
     }
 
-    public async Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, CancellationToken cancellation)
+    public Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, CancellationToken cancellation) =>
+        FetchWithPolicyAsync(uri, origins, limit, cancellation, allowRedirects: true);
+
+    internal Task<byte[]> FetchDiscoveryAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, CancellationToken cancellation) =>
+        FetchWithPolicyAsync(uri, origins, limit, cancellation, allowRedirects: false);
+
+    private async Task<byte[]> FetchWithPolicyAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit,
+        CancellationToken cancellation, bool allowRedirects)
     {
         using var handler = CreateHandler();
         using var client = new HttpClient(handler);
-        return await FetchAsync(uri, origins, limit, client, cancellation);
+        return await FetchAsync(uri, origins, limit, client, cancellation, allowRedirects);
     }
 
     internal SocketsHttpHandler CreateHandler()
@@ -71,7 +78,7 @@ public sealed class EndpointPolicy
     }
 
     internal async Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, HttpClient client,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool allowRedirects = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -80,6 +87,8 @@ public sealed class EndpointPolicy
         {
             RequireOrigin(uri, origins);
             using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (!allowRedirects && (int)response.StatusCode is >= 300 and < 400)
+                throw new HttpRequestException("INSTALLATION_REDIRECT_DENIED");
             if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } next)
             {
                 uri = new Uri(uri, next);

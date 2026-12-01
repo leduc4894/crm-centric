@@ -20,8 +20,8 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers, IRe
             throw new HttpRequestException("MANIFEST_URL_INVALID");
         policy.RequireOrigin(source, trust.Select(p => p.Origin).ToArray());
         var sourceOrigin = new[] { source };
-        var manifest = await policy.FetchAsync(source, sourceOrigin, 256 * 1024, cancellation);
-        var sidecar = await policy.FetchAsync(new Uri(source.AbsoluteUri + ".sig.json"), sourceOrigin, 4096, cancellation);
+        var manifest = await policy.FetchDiscoveryAsync(source, sourceOrigin, 256 * 1024, cancellation);
+        var sidecar = await policy.FetchDiscoveryAsync(new Uri(source.AbsoluteUri + ".sig.json"), sourceOrigin, 4096, cancellation);
         var proof = Authenticate(manifest, sidecar, source) ?? throw new InvalidDataException("MANIFEST_SIGNATURE_INVALID");
         namespaces.TryGetValue(proof.ModuleId, out var eventNamespace);
         if (eventNamespace is not null && namespaces.Any(p => p.Key != proof.ModuleId &&
@@ -29,7 +29,7 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers, IRe
              eventNamespace.StartsWith(p.Value + ".", StringComparison.Ordinal))))
             throw new InvalidDataException("MANIFEST_NAMESPACE_INVALID");
         var schemas = await ManifestSchemas.ReadAsync(manifest, source, eventNamespace,
-            (uri, token) => policy.FetchAsync(uri, sourceOrigin, 65536, token), cancellation);
+            (uri, token) => policy.FetchDiscoveryAsync(uri, sourceOrigin, 65536, token), cancellation);
         return (manifest, proof, schemas);
     }
 
