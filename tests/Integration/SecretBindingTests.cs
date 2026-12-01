@@ -124,6 +124,36 @@ public sealed class SecretBindingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MalformedBindingArgumentsHaveCorrelatedErrorsBeforeDatabaseAccess()
+    {
+        await using var database = NpgsqlDataSource.Create(db.ApplicationConnectionString);
+        var store = new SecretBindingStore(database);
+        AssertClosed(await store.LookupInboundAsync(installation,null!,default), "WEBHOOK_AUTH_INVALID");
+
+        // Every invalid argument must still be classified when the database is unavailable.
+        await database.DisposeAsync();
+        foreach (var key in new[] { null!, "", " ", "key/", "é", "key\n", new string('a',65) })
+        {
+            AssertClosed(await store.LookupInboundAsync(installation,key,default), "WEBHOOK_AUTH_INVALID");
+            AssertClosed(await store.CreateAsync("issuer","subject",tenant,installation,SecretDirection.Inbound,key,default), "BINDING_INVALID");
+        }
+        foreach (var (issuer, subject) in new[] { (null!, "subject"), ("issuer", null!), (" ", "subject"), ("issuer", ""),
+            ("issuer", "\0"), ("issuer", "\uD800"), (new string('a',2049), "subject"), ("issuer",new string('a',257)) })
+        {
+            AssertClosed(await store.CreateAsync(issuer,subject,tenant,installation,SecretDirection.Inbound,"key",default), "BINDING_INVALID");
+            AssertClosed(await store.ReadAsync(issuer,subject,tenant,installation,SecretReference.Create(),default), "BINDING_INVALID");
+        }
+        AssertClosed(await store.CreateAsync("issuer","subject",tenant,installation,(SecretDirection)42,"key",default), "BINDING_INVALID");
+    }
+
+    private static void AssertClosed<T>(BindingResult<T> result, string reason) where T : class
+    {
+        Assert.Null(result.Binding);
+        Assert.Equal(reason, result.Reason);
+        Assert.NotEqual(Guid.Empty, result.CorrelationId);
+    }
+
+    [Fact]
     public async Task AuditFailureRollsBackBinding()
     {
         await Bind();
