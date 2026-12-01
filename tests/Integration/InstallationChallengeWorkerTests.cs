@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Integration;
 
-public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFixture
+public sealed partial class InstallationChallengeWorkerTests : SecretStoreIntegrationFixture
 {
     [Fact]
     public async Task Invalid_private_route_preserves_the_prepared_challenge_budget()

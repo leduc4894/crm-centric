@@ -3,16 +3,33 @@ using System.Text;
 using System.Text.Json;
 using Integration.Fixtures;
 using Npgsql;
+using Microsoft.Extensions.Logging.Abstractions;
+using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Secrets;
 using Xunit;
 
 namespace Integration;
 
-public sealed class ProvisionOperatorTests : SecretStoreIntegrationFixture
+public sealed partial class InstallationChallengeWorkerTests
 {
-    [Fact]
-    public async Task Enrolled_operator_replays_lost_commit_and_writes_one_scoped_key()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Enrolled_operator_replays_lost_commit_and_writes_one_scoped_key(bool rotation)
     {
+        var intent = Guid.NewGuid();
+        var payload = RandomNumberGenerator.GetBytes(32);
+        Guid? previous = null;
+        if (rotation)
+        {
+            var approved = await ApproveAsync();
+            await using var receiver = SignedReceiver(() => Task.CompletedTask);
+            await receiver.StartAsync();
+            await using var worker = await WorkerLogin();
+            var dispatch = new InstallationChallengeWorker(worker, receiver.Policy(privateOrigin: true));
+            Assert.Equal("INSTALLATION_ACTIVATED",(await dispatch.ProcessAsync(tenant,default)).Reason);
+            previous = Assert.IsType<Guid>(await Sql("SELECT credential_reference FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2",tenant,approved));
+        }
         var role = "enrolled_provisioner";
         var settings = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
             { Username = role, Password = Guid.NewGuid().ToString("N"), Pooling = false };
@@ -25,11 +42,14 @@ public sealed class ProvisionOperatorTests : SecretStoreIntegrationFixture
             GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO enrolled_provisioner;
             """);
         await Sql("""
-            INSERT INTO integration.operator_provision_scopes(login_oid,login_name,tenant_id,installation_id,operation_id,issuer,subject)
-            VALUES ('enrolled_provisioner'::regrole::oid,'enrolled_provisioner',$1,$2,$3,'issuer','subject')
-            """, tenant, installation, operation);
+            INSERT INTO integration.operator_provision_scopes(login_oid,login_name,tenant_id,installation_id,operation_id,issuer,subject,predecessor)
+            VALUES ('enrolled_provisioner'::regrole::oid,'enrolled_provisioner',$1,$2,$3,'issuer','subject',$4::uuid)
+            """, tenant, installation, intent, (object?)previous ?? DBNull.Value);
+        if (!rotation)
+        {
         await Sql("INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject) VALUES($1,$2,'https://fixture.example/manifest',$3,'issuer','subject')",tenant,Guid.NewGuid(),installation);
         await Sql("INSERT INTO integration.discovery_work(tenant_id,installation_id) VALUES($1,$2)",tenant,installation);
+        }
         Assert.Equal(false,await Sql("""
             SELECT EXISTS(SELECT FROM pg_proc p WHERE p.pronamespace='platform'::regnamespace
                 AND p.proname<>'operator_provision_intent' AND has_function_privilege('enrolled_provisioner',p.oid,'EXECUTE'))
@@ -44,7 +64,7 @@ public sealed class ProvisionOperatorTests : SecretStoreIntegrationFixture
             env["Provision__"+name]=file;
         }
         Task<MigratorProcess.Result> Run(string verb,Guid t, Guid i) => MigratorProcess.RunAsync(null,null,
-            arguments:[verb,t.ToString(),i.ToString(),operation.ToString()],environment:env,provisionOperator:true);
+            arguments:[verb,t.ToString(),i.ToString(),intent.ToString()],environment:env,provisionOperator:true);
         string Reason(MigratorProcess.Result failed)
         {
             Assert.Equal(1,failed.ExitCode);
@@ -56,10 +76,13 @@ public sealed class ProvisionOperatorTests : SecretStoreIntegrationFixture
         {
             Mount("DatabaseFile",Encoding.UTF8.GetBytes(settings.ConnectionString));
             Mount("MacKeyFile",key);
-            Mount("ProvisionedKeyFile",value);
+            Mount("ProvisionedKeyFile",payload);
             Assert.Equal("PROVISION_INVALID",Reason(await Run("unsupported",tenant,installation)));
             Assert.Equal("PROVISION_NOT_FOUND",Reason(await Run("stage",Guid.NewGuid(),installation)));
             Assert.Equal("PROVISION_NOT_FOUND",Reason(await Run("stage",tenant,Guid.NewGuid())));
+            await PostgresFixture.ExecuteAsync(admin,"GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO enrolled_provisioner");
+            Assert.Equal("PROVISION_NOT_FOUND",Reason(await Run("stage",tenant,installation)));
+            await PostgresFixture.ExecuteAsync(admin,"REVOKE EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) FROM enrolled_provisioner");
             await Sql("""
                 CREATE FUNCTION integration.hold_stage_commit() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN PERFORM pg_advisory_xact_lock(69231); RETURN NULL; END $$;
@@ -100,13 +123,30 @@ public sealed class ProvisionOperatorTests : SecretStoreIntegrationFixture
                 Assert.Equal(0,applied.ExitCode);
                 using var appliedJson=JsonDocument.Parse(applied.StandardOutput);
                 Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED",appliedJson.RootElement.GetProperty("status").GetString());
-                Assert.DoesNotContain(Convert.ToBase64String(value), applied.StandardOutput+applied.StandardError);
+                Assert.DoesNotContain(Convert.ToBase64String(payload), applied.StandardOutput+applied.StandardError);
             }
             var stored=await Store(tenant,installation,SecretDirection.Inbound).ReadAsync(reference,default);
             Assert.Equal(1,stored.Version);
-            Assert.Equal(operation,stored.OperationId);
-            Assert.True(CryptographicOperations.FixedTimeEquals(value,stored.Value.Span));
+            Assert.Equal(intent,stored.OperationId);
+            Assert.True(CryptographicOperations.FixedTimeEquals(payload,stored.Value.Span));
             Assert.Equal("pending",await Sql("SELECT status FROM integration.credential_bindings WHERE tenant_id=$1 AND reference_id=$2",tenant,reference.Id));
+            var proofCredentials = await ReadOnlyChallengeCredentialsAsync(reference);
+            using var proofIdentity = new OpenBaoIdentity(bao.Address,bao.Authority,"challenge-reader",proofCredentials.RoleId,proofCredentials.Wrapper);
+            await using var proofDb = await ProofConfirmationLogin();
+            var verifier = new PendingProofKeyVerifier(proofDb,(t,i,d) => new OpenBaoSecretStore(proofIdentity,t,i,d,
+                NullLogger<OpenBaoSecretStore>.Instance),key);
+            Assert.Equal("proof_ready",(await verifier.ConfirmAsync(tenant,installation,reference.Id,intent,payload,default)).State);
+            if (rotation)
+            {
+                var challenge = Assert.IsType<Guid>(await Sql("SELECT operation_id FROM integration.installation_challenges WHERE tenant_id=$1 AND credential_reference=$2",tenant,reference.Id));
+                Assert.Equal("CHALLENGE_PREPARED",(await PrepareAsync(challenge)).Reason);
+                await using var receiver = SignedReceiver(() => Task.CompletedTask,intent,payload);
+                await receiver.StartAsync();
+                await using var worker = await WorkerLogin();
+                var dispatch = new InstallationChallengeWorker(worker,receiver.Policy(privateOrigin:true));
+                Assert.Equal("INSTALLATION_ACTIVATED",(await dispatch.ProcessAsync(tenant,default)).Reason);
+                Assert.Equal(0,(await Run("stage",tenant,installation)).ExitCode);
+            }
         }
         finally { folder.Delete(true); }
     }
