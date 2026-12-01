@@ -1,4 +1,5 @@
 using System.Net;
+using Integration.Fixtures;
 using System.Text.Json;
 using Npgsql;
 using Xunit;
@@ -37,6 +38,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     [Theory]
     [InlineData("droppedHandshake", "DISCOVERY_RETRY_PENDING", "discovered")]
     [InlineData("untrustedTls", "INSTALLATION_TLS_CERTIFICATE_INVALID", "discovery_failed")]
+    [InlineData("approval", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalRevoke", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("revoke", "PUBLISHER_TRUST_UNAVAILABLE", "discovery_failed")]
     [InlineData("outage", "DISCOVERY_RETRY_PENDING", "discovered")]
@@ -117,6 +120,13 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
         using var representation = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
         Assert.Equal(expectedState, representation.RootElement.GetProperty("state").GetString());
+        if (action.StartsWith("approval", StringComparison.Ordinal))
+        {
+            var path = admitted.Headers.Location!.OriginalString;
+            var installation = Guid.Parse(path.Split('/')[^1]);
+            await ExerciseApprovalAsync(admin, path, installation, representation.RootElement.GetProperty("manifestHash").GetString()!,
+                action == "approvalRevoke");
+        }
         if (action == "untrustedTls")
         {
             Assert.Equal(outcome, representation.RootElement.GetProperty("reasonToken").GetString());
@@ -133,6 +143,89 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         if (action == "droppedHandshake") Assert.Equal(0, remote.Requests);
         else if (action is "outage" or "missing" or "redirect") Assert.Equal(1, remote.Dials);
         else Assert.True(remote.Dials > 2);
+    }
+
+    private async Task ExerciseApprovalAsync(NpgsqlConnection admin, string path, Guid installation, string hash, bool revokeFirst)
+    {
+        var password = Guid.NewGuid().ToString("N");
+        const string read = "platform.approval_evidence(uuid,uuid,bigint,text,text)";
+        const string finish = "platform.commit_install_approval(uuid,uuid,bigint,text,text,bytea,text[],text,text,bytea,bytea,text,text,bigint,bytea,bytea,uuid)";
+        await PostgresFixture.ExecuteAsync(admin, $"""
+            CREATE ROLE approval_verifier LOGIN PASSWORD '{password}';
+            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO approval_verifier;
+            GRANT USAGE ON SCHEMA platform TO approval_verifier;
+            GRANT EXECUTE ON FUNCTION {read}, {finish} TO approval_verifier;
+            """);
+        await using var access = new NpgsqlCommand("SELECT has_function_privilege($1,$2,'EXECUTE')", admin);
+        access.Parameters.AddWithValue(db.ApplicationRole);
+        access.Parameters.AddWithValue(finish);
+        Assert.Equal(false, await access.ExecuteScalarAsync());
+
+        var operation = Guid.NewGuid();
+        await using var seed = new NpgsqlCommand("""
+            SELECT set_config('crm.tenant_id',@tenant::text,false);
+            SELECT * FROM platform.secret_intent(@tenant,@id,'inbound',@op,sha256('fixture'::bytea),@iss,'owner',gen_random_uuid());
+            SELECT platform.confirm_pending_proof_key(@tenant,@id,b.reference_id,@op,b.payload_mac,gen_random_uuid())
+                FROM integration.credential_bindings b WHERE b.tenant_id=@tenant AND b.operation_id=@op
+            """, admin);
+        seed.Parameters.AddWithValue("tenant", tenant); seed.Parameters.AddWithValue("id", installation);
+        seed.Parameters.AddWithValue("op", operation); seed.Parameters.AddWithValue("iss", Issuer);
+        await seed.ExecuteNonQueryAsync();
+        var body = JsonSerializer.Serialize(new { manifestHash = hash, grantedScopes = new[] { "demo.panel.read" } });
+        var target = path + "/approvals";
+        Task<HttpResponseMessage> Approve(string payload, string match = "\"v2\"") =>
+            Send(HttpMethod.Post, target, payload, match: [match]);
+        using (var fenced = await Approve(body)) await Problem(fenced, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+        var login = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = "approval_verifier", Password = password };
+        await RestartApiAsync("enabled", login.ConnectionString);
+        using (var unrelated = await Send(HttpMethod.Get, path)) Assert.Equal(HttpStatusCode.NotFound, unrelated.StatusCode);
+        using (var anonymous = await Send(HttpMethod.Post, target, body, anonymous: true)) Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using (var agent = await Send(HttpMethod.Post, target, body, subject: "agent", match: ["\"v2\""]))
+            await Problem(agent, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+        using (var foreign = await Send(HttpMethod.Post, target, body, subject: "other", selected: other.ToString(), match: ["\"v2\""]))
+            await Problem(foreign, HttpStatusCode.NotFound, "NOT_FOUND");
+        using (var spoof = await Approve(JsonSerializer.Serialize(new { manifestHash=hash, grantedScopes=Array.Empty<string>(), tenantId=other })))
+            await Problem(spoof, HttpStatusCode.BadRequest, "REQUEST_INVALID");
+        using (var denied = await Approve(body.Replace("demo.panel.read", "other.read")))
+            await Problem(denied, HttpStatusCode.Conflict, "INSTALLATION_SCOPE_DENIED");
+        await using var revoke = new NpgsqlCommand("SELECT platform.revoke_publisher('com.example.demo','demo',gen_random_uuid())", admin);
+        if (revokeFirst)
+        {
+            await using var tx = await admin.BeginTransactionAsync();
+            revoke.Transaction = tx;
+            Assert.Equal("PUBLISHER_REVOKED", await revoke.ExecuteScalarAsync());
+            var approving = Approve(body);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var blocked = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='approval_verifier' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))", admin, tx);
+            while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
+            await tx.CommitAsync();
+            using var rejected = await approving;
+            await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+        }
+        else
+        {
+            using var result = await Approve(body);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.Equal("\"v3\"", result.Headers.ETag!.Tag);
+            using var responseBody = JsonDocument.Parse(await result.Content.ReadAsStringAsync());
+            Assert.Equal("pending_approval", responseBody.RootElement.GetProperty("state").GetString());
+            Assert.Equal("demo.panel.read", responseBody.RootElement.GetProperty("grantedScopes")[0].GetString());
+            using var replay = await Approve(body);
+            await Problem(replay, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+            using var repeat = await Approve(body, "\"v3\"");
+            await Problem(repeat, HttpStatusCode.Conflict, "INSTALLATION_STATE_INVALID");
+            Assert.Equal("PUBLISHER_REVOKED", await revoke.ExecuteScalarAsync());
+        }
+        await using var count = new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.approved'),
+                (SELECT count(*) FROM integration.installation_challenges WHERE tenant_id=$1 AND installation_id=$2 AND attempts=0
+                    AND expires_at-issued_at=300 AND octet_length(nonce)=32 AND credential_operation=$3),
+                (SELECT count(*) FROM integration.credential_bindings WHERE tenant_id=$1 AND installation_id=$2 AND status='active')
+            """, admin);
+        count.Parameters.AddWithValue(tenant); count.Parameters.AddWithValue(installation); count.Parameters.AddWithValue(operation);
+        await using var row = await count.ExecuteReaderAsync();
+        Assert.True(await row.ReadAsync()); Assert.Equal(revokeFirst ? 0 : 1, row.GetInt64(0));
+        Assert.Equal(revokeFirst ? 0 : 1, row.GetInt64(1)); Assert.Equal(0, row.GetInt64(2));
     }
 
     [Theory]

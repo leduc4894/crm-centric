@@ -35,16 +35,16 @@ public abstract class DefinitionEndpointFixture(bool durableCommits = false, str
         StartApi(installationMode);
     }
 
-    protected async Task RestartApiAsync(string mode)
+    protected async Task RestartApiAsync(string mode, string? approvalVerifier = null)
     {
         client.Dispose();
         await factory.DisposeAsync();
-        StartApi(mode);
+        StartApi(mode, approvalVerifier);
     }
 
-    private void StartApi(string? mode)
+    private void StartApi(string? mode, string? approvalVerifier = null)
     {
-        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocol"] = mode, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
+        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["ConnectionStrings:ApprovalVerifier"] = approvalVerifier, ["Integrations:ServiceRole"] = approvalVerifier is null ? null : "approval-verifier", ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocol"] = mode, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
         client = factory.CreateClient();
     }
     public async Task DisposeAsync() { client.Dispose(); await factory.DisposeAsync(); await issuer.DisposeAsync(); await db.DisposeAsync(); }
