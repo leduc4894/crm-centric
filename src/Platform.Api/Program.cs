@@ -118,6 +118,7 @@ app.MapTagEndpoints();
 app.MapTimelineEndpoints();
 app.MapCustomFieldEndpoints();
 app.MapDirectConnectionEndpoints();
+app.MapDirectCredentialEndpoints();
 app.MapInstallationEndpoints(app.Configuration["Integrations:InstallationProtocol"]);
 app.Run();
 return 0;
