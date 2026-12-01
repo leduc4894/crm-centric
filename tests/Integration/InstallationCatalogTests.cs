@@ -58,7 +58,7 @@ public sealed class InstallationCatalogTests
             Assert.Equal(manifest, (byte[]) (await Query(owner, "SELECT manifest FROM integration.manifest_snapshots"))!);
             var contracts = Path.Combine(AppContext.BaseDirectory, "../../../../../docs/contracts");
             var sample = await File.ReadAllBytesAsync(Path.Combine(contracts, "demo-module.manifest.json"));
-            var pins = await ManifestSchemas.ReadAsync(sample, new Uri("https://demo.example.net/manifest"),
+            var pins = await ManifestSchemas.ReadAsync(sample, new Uri("https://demo.example.net/manifest"), "demo",
                 (uri, token) => File.ReadAllBytesAsync(Path.Combine(contracts, Path.GetFileName(uri.AbsolutePath)), token), default);
             byte[] Release(string version, string displayName = "Demo")
             {

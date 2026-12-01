@@ -18,7 +18,7 @@ internal static class ManifestSchemas
         return JsonSchema.FromText(reader.ReadToEnd(), "https://contracts.invalid/module-manifest.schema.json", Offline);
     });
 
-    internal static async Task<IReadOnlyList<PinnedSchema>> ReadAsync(byte[] manifest, Uri source,
+    internal static async Task<IReadOnlyList<PinnedSchema>> ReadAsync(byte[] manifest, Uri source, string? eventNamespace,
         Func<Uri, CancellationToken, Task<byte[]>> fetch, CancellationToken cancellation)
     {
         using var document = JsonDocument.Parse(manifest, new() { AllowDuplicateProperties = false });
@@ -36,7 +36,10 @@ internal static class ManifestSchemas
             if (!root.TryGetProperty(group, out var descriptors)) continue;
             foreach (var descriptor in descriptors.EnumerateArray())
             {
-                if (!ids.Add(descriptor.GetProperty(group == "events" ? "type" : "id").GetString()!))
+                var id = descriptor.GetProperty(group == "events" ? "type" : "id").GetString()!;
+                if (group == "events" && (string.IsNullOrWhiteSpace(eventNamespace) || !id.StartsWith(eventNamespace + ".", StringComparison.Ordinal)))
+                    throw new InvalidDataException("MANIFEST_NAMESPACE_INVALID");
+                if (!ids.Add(id))
                     throw new InvalidDataException("MANIFEST_DESCRIPTOR_DUPLICATE");
                 if (descriptor.GetProperty("requiredScopes").EnumerateArray().Any(s => !scopes.Contains(s.GetString()!)))
                     throw new InvalidDataException("MANIFEST_SCOPE_INVALID");
@@ -87,6 +90,48 @@ internal static class ManifestSchemas
         }
     }
 
+    private static JsonElement ResolvePointer(JsonElement root, string reference)
+    {
+        if (!reference.StartsWith('#')) throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+        var fragment = reference.AsSpan(1);
+        using var bytes = new MemoryStream();
+        for (var i = 0; i < fragment.Length;)
+        {
+            if (fragment[i] == '%')
+            {
+                if (i + 2 >= fragment.Length || !Uri.IsHexDigit(fragment[i+1]) || !Uri.IsHexDigit(fragment[i+2]))
+                    throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+                bytes.WriteByte((byte)((Uri.FromHex(fragment[i+1]) << 4) | Uri.FromHex(fragment[i+2])));
+                i += 3;
+            }
+            else
+            {
+                int end = reference.IndexOf('%', i + 1);
+                int length = (end < 0 ? fragment.Length : end - 1) - i;
+                bytes.Write(System.Text.Encoding.UTF8.GetBytes(fragment.Slice(i, length).ToString()));
+                i += length;
+            }
+        }
+        string pointer;
+        try { pointer = new System.Text.UTF8Encoding(false, true).GetString(bytes.ToArray()); }
+        catch (System.Text.DecoderFallbackException) { throw new InvalidDataException("SCHEMA_REFERENCE_INVALID"); }
+        if (pointer.Length == 0) return root;
+        if (pointer[0] != '/') throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+        var target = root;
+        foreach (var part in pointer[1..].Split('/'))
+        {
+            for (int i = 0; i < part.Length; i++)
+                if (part[i] == '~' && (++i == part.Length || part[i] is not ('0' or '1')))
+                    throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+            if (target.ValueKind == JsonValueKind.Object &&
+                target.TryGetProperty(part.Replace("~1","/").Replace("~0","~"), out var next)) target = next;
+            else if (target.ValueKind == JsonValueKind.Array && part.Length > 0 && (part.Length == 1 || part[0] != '0') &&
+                part.All(char.IsAsciiDigit) && int.TryParse(part, out int index) && index < target.GetArrayLength()) target = target[index];
+            else throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+        }
+        return target;
+    }
+
     private static void Walk(JsonElement root, JsonElement schema, int depth, bool panel, ref int budget)
     {
         if (depth > 8 || --budget < 0) throw new InvalidDataException("SCHEMA_DEPTH_INVALID");
@@ -104,13 +149,7 @@ internal static class ManifestSchemas
                 throw new InvalidDataException("SCHEMA_DIALECT_INVALID");
             if (name == "$ref")
             {
-                var pointer = value.GetString();
-                if (pointer == null || !pointer.StartsWith("#/", StringComparison.Ordinal))
-                    throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
-                var target = root;
-                foreach (var part in pointer[2..].Split('/'))
-                    if (target.ValueKind != JsonValueKind.Object || !target.TryGetProperty(part.Replace("~1","/").Replace("~0","~"), out target))
-                        throw new InvalidDataException("SCHEMA_REFERENCE_INVALID");
+                var target = ResolvePointer(root, value.GetString()!);
                 Walk(root, target, depth + 1, panel, ref budget);
                 continue;
             }

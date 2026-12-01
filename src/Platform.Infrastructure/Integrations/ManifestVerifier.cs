@@ -6,11 +6,15 @@ namespace Platform.Infrastructure.Integrations;
 
 public sealed record PublisherTrust(string ModuleId, string KeyId, Uri Origin, PublicKey Key);
 
-public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers)
+internal sealed record ManifestProof(string ModuleId, string KeyId, string KeyFingerprint, Uri Source, byte[] Sidecar);
+
+public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers, IReadOnlyDictionary<string,string>? eventNamespaces = null)
 {
     private readonly PublisherTrust[] trust = publishers.ToArray();
 
-    internal async Task<(byte[] Bytes, string Hash, IReadOnlyList<PinnedSchema> Schemas)> FetchVerifiedAsync(Uri source, EndpointPolicy policy, CancellationToken cancellation)
+    private readonly Dictionary<string,string> namespaces = new(eventNamespaces ?? new Dictionary<string,string>(), StringComparer.Ordinal);
+
+    internal async Task<(byte[] Bytes, ManifestProof Proof, IReadOnlyList<PinnedSchema> Schemas)> FetchVerifiedAsync(Uri source, EndpointPolicy policy, CancellationToken cancellation)
     {
         if (!source.IsAbsoluteUri || source.Query.Length != 0 || source.Fragment.Length != 0)
             throw new HttpRequestException("MANIFEST_URL_INVALID");
@@ -18,14 +22,22 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers)
         var sourceOrigin = new[] { source };
         var manifest = await policy.FetchAsync(source, sourceOrigin, 256 * 1024, cancellation);
         var sidecar = await policy.FetchAsync(new Uri(source.AbsoluteUri + ".sig.json"), sourceOrigin, 4096, cancellation);
-        var hash = Verify(manifest, sidecar, source) ?? throw new InvalidDataException("MANIFEST_SIGNATURE_INVALID");
-        var schemas = await ManifestSchemas.ReadAsync(manifest, source,
+        var proof = Authenticate(manifest, sidecar, source) ?? throw new InvalidDataException("MANIFEST_SIGNATURE_INVALID");
+        namespaces.TryGetValue(proof.ModuleId, out var eventNamespace);
+        if (eventNamespace is not null && namespaces.Any(p => p.Key != proof.ModuleId &&
+            (p.Value == eventNamespace || p.Value.StartsWith(eventNamespace + ".", StringComparison.Ordinal) ||
+             eventNamespace.StartsWith(p.Value + ".", StringComparison.Ordinal))))
+            throw new InvalidDataException("MANIFEST_NAMESPACE_INVALID");
+        var schemas = await ManifestSchemas.ReadAsync(manifest, source, eventNamespace,
             (uri, token) => policy.FetchAsync(uri, sourceOrigin, 65536, token), cancellation);
-        return (manifest, hash, schemas);
+        return (manifest, proof, schemas);
     }
 
     // Only authenticates the exact fetched bytes. Descriptor validation precedes persistence.
-    public string? Verify(ReadOnlyMemory<byte> manifest, ReadOnlyMemory<byte> sidecar, Uri source)
+    public string? Verify(ReadOnlyMemory<byte> manifest, ReadOnlyMemory<byte> sidecar, Uri source) =>
+        Authenticate(manifest, sidecar, source) is null ? null : Convert.ToHexStringLower(SHA256.HashData(manifest.Span));
+
+    internal ManifestProof? Authenticate(ReadOnlyMemory<byte> manifest, ReadOnlyMemory<byte> sidecar, Uri source)
     {
         if (manifest.Length is 0 or > 262144 || sidecar.Length is 0 or > 4096 ||
             !source.IsAbsoluteUri || source.Scheme != Uri.UriSchemeHttps ||
@@ -49,7 +61,8 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers)
             var matches = trust.Where(p => p.ModuleId == moduleId && p.KeyId == keyId &&
                 p.Origin.GetLeftPart(UriPartial.Authority) == source.GetLeftPart(UriPartial.Authority)).Take(2).ToArray();
             return matches.Length == 1 && SignatureAlgorithm.Ed25519.Verify(matches[0].Key, manifest.Span, signature)
-                ? Convert.ToHexStringLower(SHA256.HashData(manifest.Span)) : null;
+                ? new(moduleId, keyId, Convert.ToHexStringLower(SHA256.HashData(matches[0].Key.Export(KeyBlobFormat.RawPublicKey))),
+                    source, sidecar.ToArray()) : null;
         }
         catch (JsonException)
         {
