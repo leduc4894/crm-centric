@@ -42,7 +42,9 @@ internal static class DirectCredentialEndpoints
         // fail-closed response does not reveal cross-tenant connection existence.
         var host = context.RequestServices.GetServices<IHostedService>().OfType<DirectCredentialWorkerHost>().SingleOrDefault();
         using var access = host?.TryAcquireCredentialAccess();
-        await TenantEndpointTransaction.RunAsync(context, configuration, false, async (db, tx, tenant, commit) =>
+        IConfiguration databaseConfiguration = access is null ? configuration : new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string,string?> { ["ConnectionStrings:Platform"]=access.ConnectionString }).Build();
+        await TenantEndpointTransaction.RunAsync(context, databaseConfiguration, false, async (db, tx, tenant, commit) =>
         {
             if (!Guid.TryParseExact(id, "D", out var connectionId) ||
                 (context.Request.RouteValues.TryGetValue("slot", out var slotValue) &&

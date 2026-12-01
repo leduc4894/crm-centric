@@ -354,6 +354,18 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             }
             Assert.Equal("token-example",capturedKey); Assert.Equal(1,target.Requests);
             Assert.Equal("/manifest",capturedPath);
+            var liveConfig=configured.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
+            var originalDatabase=liveConfig["ConnectionStrings:Platform"];
+            try
+            {
+                liveConfig["ConnectionStrings:Platform"]=new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString) { Database="different_direct_snapshot" }.ConnectionString;
+                using var snapshotProbe=await Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v3\"");
+                Assert.Equal(HttpStatusCode.OK,snapshotProbe.StatusCode);
+                using var snapshotBody=JsonDocument.Parse(await snapshotProbe.Content.ReadAsStringAsync());
+                Assert.Equal("ready",snapshotBody.RootElement.GetProperty("status").GetString());
+            }
+            finally { liveConfig["ConnectionStrings:Platform"]=originalDatabase; }
+            Assert.Equal(2,target.Requests);
             using (var generic=await Send(HttpMethod.Post,"/api/v1/integrations/connections","""{"name":"Generic","baseUrl":"https://unapproved.example"}""",scope:"integrations.install"))
             {
                 Assert.Equal(HttpStatusCode.Created,generic.StatusCode);
@@ -367,7 +379,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 Assert.Equal(HttpStatusCode.OK,unavailable.StatusCode);
                 using var unavailableBody=JsonDocument.Parse(await unavailable.Content.ReadAsStringAsync());
                 Assert.Equal("unavailable",unavailableBody.RootElement.GetProperty("status").GetString());
-                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(1,target.Requests);
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(2,target.Requests);
                 for (var attempt=0;attempt<5;attempt++)
                 {
                     using var limitedRequest=new HttpRequestMessage(HttpMethod.Post,$"https://localhost/api/v1/integrations/connections/{genericId:D}/credentials/outbound-api-key/test");
@@ -376,7 +388,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                     using var limited=await client.SendAsync(limitedRequest);
                     Assert.Equal(attempt==4 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK,limited.StatusCode);
                 }
-                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(1,target.Requests);
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(2,target.Requests);
             }
             var revocationPause=relay.PauseNextRead();
             var testingDuringRevocation=Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v3\"");

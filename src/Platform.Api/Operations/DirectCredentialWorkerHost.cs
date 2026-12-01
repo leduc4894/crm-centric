@@ -16,6 +16,7 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
     private NpgsqlDataSource? database, apiDatabase;
     private ProtectedBaoIdentityProvider? reader, cleaner, writer;
     private DirectCredentialProvisioner? apiProvisioner;
+    private string? apiConnectionString;
     private DirectProbeProfiles? profiles;
     private EndpointPolicy? probes;
     private X509Certificate2? authority;
@@ -29,10 +30,9 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
         var lease = fence?.TryAcquire();
         if (lease is null) return null;
         var provisioner = Volatile.Read(ref apiProvisioner);
-        var approved=Volatile.Read(ref profiles); var transport=Volatile.Read(ref probes);
-        if (provisioner is null || apiDatabase is null || approved is null || transport is null) { lease.Dispose(); return null; }
-        return new DirectCredentialAccess(lease, provisioner, new DirectCredentialRevocation(apiDatabase),approved,transport,
-            DatabaseOptions.Parse(configuration.GetConnectionString("Platform")).ConnectionString);
+        var approved=Volatile.Read(ref profiles); var transport=Volatile.Read(ref probes); var platformDb=Volatile.Read(ref apiConnectionString);
+        if (provisioner is null || apiDatabase is null || approved is null || transport is null || platformDb is null) { lease.Dispose(); return null; }
+        return new DirectCredentialAccess(lease, provisioner, new DirectCredentialRevocation(apiDatabase),approved,transport,platformDb);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -125,7 +125,9 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
                     throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
                 writer=new(address,authority,writerRole,writerId,writerFile);
                 _=writer.Get();
-                apiDatabase=NpgsqlDataSource.Create(DatabaseOptions.Parse(configuration.GetConnectionString("Platform")).ConnectionString);
+                var platformDb=DatabaseOptions.Parse(configuration.GetConnectionString("Platform")).ConnectionString;
+                apiDatabase=NpgsqlDataSource.Create(platformDb);
+                Volatile.Write(ref apiConnectionString,platformDb);
                 candidate=new DirectCredentialProvisioner(apiDatabase,database,(t,c,s)=>
                     new OpenBaoDirectSecretStore(GetIdentity(reader),GetIdentity(writer),t,c,s,logs.CreateLogger<OpenBaoDirectSecretStore>()),mac);
             }
@@ -172,6 +174,7 @@ public sealed class DirectCredentialWorkerHost(IConfiguration configuration, ILo
     private async Task ClearDependenciesAsync()
     {
         Volatile.Write(ref apiProvisioner,null);
+        Volatile.Write(ref apiConnectionString,null);
         Volatile.Write(ref profiles,null);
         Volatile.Write(ref probes,null);
         writer?.Dispose(); writer=null;
