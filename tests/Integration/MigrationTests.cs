@@ -47,7 +47,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 17);
+        await AssertHistoryCountAsync(connection, 18);
         await AssertSentinelAsync(connection);
     }
 
@@ -129,6 +129,8 @@ public sealed class MigrationTests : IAsyncLifetime
             Assert.True(await reader.ReadAsync());
             Assert.Equal("crm", reader.GetString(0));
             Assert.True(await reader.ReadAsync());
+            Assert.Equal("integration", reader.GetString(0));
+            Assert.True(await reader.ReadAsync());
             Assert.Equal("outbox", reader.GetString(0));
             Assert.True(await reader.ReadAsync());
             Assert.Equal("platform", reader.GetString(0));
@@ -157,7 +159,8 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261127032000_ContactFieldValue", "20261127033000_AtomicContactAttributes",
             "20261127034000_DefinitionNames", "20261127035000_ExactFieldNumbers",
             "20261127036000_ExactNumberWhitespace", "20261127040000_TimelineEntries",
-            "20261127041000_AtomicContactNote"
+            "20261127041000_AtomicContactNote",
+            "20261201010000_IntegrationBindings"
         }, migrations);
     }
 }
