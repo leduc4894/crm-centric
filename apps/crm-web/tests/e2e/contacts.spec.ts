@@ -101,7 +101,6 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
   await fixture.withContactSessions(browser, async (first: Page, second: Page, agent: Page) => {
     first.setDefaultTimeout(15_000);
     second.setDefaultTimeout(15_000);
-    await button(first, 'Tenant A').click();
     await list(first);
     await button(first, 'Thêm liên hệ').click();
     await expect(first.getByLabel('Tên liên hệ')).toBeFocused();
@@ -110,6 +109,8 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await button(first, 'Tạo').press('Enter');
     await expect(first.getByRole('heading', { name: contact, exact: true })).toBeVisible();
     const contactId = first.url().split('/').at(-1)!;
+    await fixture.rehearseConfiguration(first);
+    await expect(first.getByRole('heading', { name: contact, exact: true })).toBeVisible();
     await button(first, 'Chỉnh sửa').click();
     await first.getByLabel('Điện thoại').fill('123456789');
     const patch = first.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith('/contacts/' + contactId));
@@ -149,7 +150,7 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await button(first, 'Tạo trường').click();
     expect((await definition).status()).toBe(201);
     await expect(first.getByText('Browser settings field', { exact: true })).toBeVisible();
-    await button(agent, 'Tenant A').click();
+    await openContact(agent);
     await agent.getByRole('navigation').getByRole('link', { name: 'Trường tùy chỉnh' }).click();
     await expect(agent.getByText('Browser settings field', { exact: true })).toBeVisible();
     await agent.getByLabel('Khóa trường').fill('agent_forbidden');
@@ -189,7 +190,6 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await button(first, 'Tạo trường').click();
     await expect(first.getByLabel('Browser required')).toBeVisible();
     await expect(button(first, 'Lưu Browser required')).toBeDisabled();
-    await button(second, 'Tenant A').click();
     await second.route(url => url.pathname.endsWith('/timeline'), route => route.fulfill({ status: 503 }), { times: 1 });
     await openContact(second);
     await expect(button(second, 'Tải lại hoạt động')).toBeVisible();
@@ -235,7 +235,6 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await expect(first.getByRole('heading', { name: contact, exact: true })).toHaveCount(0);
     await expect(button(first, 'Sign in')).toBeVisible();
     await button(first, 'Sign in').click();
-    await button(first, 'Tenant A').click();
     await openContact(first);
     await expect(button(first, 'Gỡ Browser tag')).toBeVisible();
     await expect(first.getByLabel('Browser number')).toHaveValue(precise);
@@ -273,28 +272,18 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await button(first, 'Lọc').click();
     await received.promise;
     try {
-      await button(first, 'Tenant B').click();
-      await expect(first.getByText('Chưa có liên hệ.')).toBeVisible();
+      await button(first, 'Sign out').click();
+      await expect(button(first, 'Sign in')).toBeVisible();
       release.resolve();
       await Promise.all([fulfilled.promise, settled.promise]);
-      await first.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-      await expect(first.getByText('Chưa có liên hệ.')).toBeVisible();
-      await expect(first.getByRole('row')).toHaveCount(0);
       await expect(first.locator('a[href^="/app/contacts/"]')).toHaveCount(0);
-      await button(first, 'Tenant A').click();
-      await first.getByLabel('Tìm kiếm').fill('no matching synthetic contact');
-      await button(first, 'Lọc').click();
-      await expect(first.getByText('Chưa có liên hệ.')).toBeVisible();
     } finally {
       release.resolve();
       first.off('requestfinished', onSettled);
       first.off('requestfailed', onSettled);
     }
     await expect(first.getByRole('link', { name: contact, exact: true })).toHaveCount(0);
-    await button(first, 'Sign out').click();
-    await expect(button(first, 'Sign in')).toBeVisible();
     await fixture.signInAgain(first);
-    await button(first, 'Tenant A').click();
     await openContact(first);
     await expect(first.getByLabel('Browser number')).toHaveValue(precise);
     const writeReceived = signal();
@@ -312,20 +301,20 @@ test('contact persists across sessions, rejects stale notes and isolates delayed
     await button(first, 'Thêm ghi chú').click();
     await writeReceived.promise;
     try {
-      await button(first, 'Tenant B').click();
-      await expect(button(first, 'Tenant B')).toHaveAttribute('aria-pressed', 'true');
-      await expect(first.getByLabel('Ghi chú')).toHaveCount(0);
-      await expect(first.getByRole('alert')).toContainText('NOT_FOUND');
-      await button(first, 'Tenant A').click();
+      await openContact(agent);
+      await agent.getByLabel('Ghi chú').fill('Agent draft before revocation');
+      await fixture.revokeAgent();
+      await agent.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(agent.getByRole('alert')).toContainText('TENANT_ACCESS_DENIED');
+      await expect(agent.getByLabel('Ghi chú')).toHaveCount(0);
       await button(first, 'Sign out').click();
       await expect(button(first, 'Sign in')).toBeVisible();
-      await fixture.signInAgain(first);
-      await button(first, 'Tenant A').click();
+      await fixture.signInAgain(first, 1);
+      await expect(first.getByRole('alert')).toContainText('TENANT_ACCESS_DENIED');
       releaseWrite.resolve();
       await writeSettled.promise;
-      await openContact(first);
-      await expect(first.getByLabel('Ghi chú')).toHaveValue('');
-      await expect(first.getByText('Pending scope transition note', { exact: true })).toBeVisible();
+      await expect(first.getByRole('heading', { name: contact, exact: true })).toHaveCount(0);
+      await expect(first.getByLabel('Ghi chú')).toHaveCount(0);
     } finally {
       releaseWrite.resolve();
     }

@@ -70,6 +70,7 @@ export class RealOidcFixture {
   private stateDir = '';
   private env: NodeJS.ProcessEnv = {};
   private server: ChildProcess | undefined;
+  private databaseContainer = '';
   private apiPort = 0;
   private issuer = '';
   private password = secret();
@@ -91,10 +92,8 @@ export class RealOidcFixture {
     try {
       await this.start();
       const a = await this.signIn(browser, 0);
-      await expect(a.getByRole('button', { name: 'Tenant A', exact: true })).toBeVisible();
-      await expect(a.getByRole('button', { name: 'Tenant B', exact: true })).toHaveCount(0);
-      await a.getByRole('button', { name: 'Tenant A', exact: true }).click();
-      await expect(a.getByRole('button', { name: 'Tenant A', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => Boolean(this.tokens[0])).toBe(true);
+      await expect(a.getByRole('button', { name: /^Tenant [AB]$/ })).toHaveCount(0);
       expect(this.tokens[0]?.startsWith('Bearer ')).toBeTruthy();
       await Promise.all(this.tokenReads);
       expect(this.responseCaptureFailed).toBe(false); expect(this.issuedTokens.length).toBeGreaterThanOrEqual(2);
@@ -122,7 +121,7 @@ export class RealOidcFixture {
       const consumedCallback = this.callbackUrl;
       expect(consumedCallback).not.toBe('');
       let replayTenantRequests = 0;
-      a.on('request', (request) => { if (new URL(request.url()).pathname === '/api/v1/tenants') replayTenantRequests++; });
+      a.on('request', (request) => { if (new URL(request.url()).pathname === '/api/v1/organization/default') replayTenantRequests++; });
       await privateOperation(() => a.goto(consumedCallback));
       await expect(a.getByRole('alert')).toContainText('OIDC_CALLBACK_FAILED');
       await expect(a.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
@@ -134,7 +133,9 @@ export class RealOidcFixture {
       await a.getByRole('button', { name: 'Sign in' }).click();
       await expect(a.locator('#username')).toBeVisible();
       const b = await this.signIn(browser, 1);
-      await expect(b.getByRole('button', { name: 'Tenant B', exact: true })).toBeVisible();
+      await expect(b.getByRole('alert')).toContainText('TENANT_ACCESS_DENIED');
+      await b.getByRole('link', { name: 'Liên hệ' }).click();
+      await expect(b.getByRole('button', { name: 'Thêm liên hệ' })).toHaveCount(0);
       await expect(b.getByRole('button', { name: 'Tenant A', exact: true })).toHaveCount(0);
       expect(this.callbackUrl).not.toBe('');
       const replayContext = await browser.newContext(); this.contexts.push(replayContext);
@@ -147,7 +148,7 @@ export class RealOidcFixture {
       await expect(replay).toHaveURL(`${webOrigin}/auth/callback`);
       const wrongStateContext = await browser.newContext(); this.contexts.push(wrongStateContext);
       const wrongState = await wrongStateContext.newPage(); let authenticatedRequests = 0; let changedState = false;
-      wrongState.on('request', (request) => { if (new URL(request.url()).pathname === '/api/v1/tenants') authenticatedRequests++; });
+      wrongState.on('request', (request) => { if (new URL(request.url()).pathname === '/api/v1/organization/default') authenticatedRequests++; });
       // Playwright does not route a later navigation redirect; intercept the login POST
       // and change only its Location response header before the browser follows it.
       await wrongState.route((url) => url.pathname.includes('/login-actions/authenticate'), async (route) => privateOperation(async () => {
@@ -187,18 +188,46 @@ export class RealOidcFixture {
     } finally { await this.stop(); }
   }
 
-  async signInAgain(page: Page) {
+  async signInAgain(page: Page, index = 0) {
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await privateOperation(async () => { await page.locator('#username').fill(this.users[0]!); await page.locator('#password').fill(this.password); await page.locator('#kc-login').click(); });
+    await privateOperation(async () => { await page.locator('#username').fill(this.users[index]!); await page.locator('#password').fill(this.password); await page.locator('#kc-login').click(); });
     await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 30_000 });
+  }
+
+  async rehearseConfiguration(page: Page) {
+    const inventory = await readFile(join(root, 'docs/operations/default-organization-inventory.sql'), 'utf8');
+    const query = () => command('docker', ['exec', '-i', this.databaseContainer, 'psql', '-XAt', '-U', 'postgres', '-d', 'crm', '-v', 'ON_ERROR_STOP=1'], this.env, inventory);
+    const before = await query();
+    expect(before).toContain(`${this.tenantIds[0]}|active|2|2|1|1`);
+    const restart = (value: string) => command('docker', ['compose', '--env-file', 'infra/compose/images.lock.env',
+      '--project-name', owner, 'up', '-d', '--no-deps', '--wait', '--wait-timeout', '90', '--force-recreate', 'crm-api'],
+      { ...this.env, DefaultOrganization__TenantId: value, LOCAL_UID: String(process.getuid!()), LOCAL_GID: String(process.getgid!()) });
+    try {
+      await restart('invalid');
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(page.getByRole('alert')).toContainText('DEFAULT_ORGANIZATION_CONFIGURATION_INVALID');
+    } finally {
+      await restart(this.tenantIds[0]!);
+    }
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(await query()).toBe(before);
+  }
+
+  async revokeAgent() {
+    const sql = `UPDATE platform.memberships SET status='inactive', version=version+1
+      WHERE tenant_id='${this.tenantIds[0]}' AND subject='${this.subjects[1]}' AND role='agent' AND status='active';`;
+    const result = await command('docker', ['exec', '-i', this.databaseContainer, 'psql', '-U', 'postgres', '-d', 'crm', '-v', 'ON_ERROR_STOP=1'], this.env, sql);
+    expect(result.trim()).toBe('UPDATE 1');
   }
 
   private async start(sharedMembership = false) {
     if (process.env['CRM_REAL_OIDC_TEST'] !== '1') throw new Error('E2E_FIXTURE_OPT_IN_REQUIRED');
     this.stateDir = await mkdtemp(join(tmpdir(), 'crm-browser-oidc-'));
     this.apiPort = await port(); const idpPort = await port(); this.issuer = `http://localhost:${idpPort}/realms/crm-local`;
-    this.env = { ...process.env, LOCAL_STACK_PROJECT: owner, LOCAL_STACK_STATE_DIR: join(this.stateDir, 'state'), LOCAL_API_PORT: String(this.apiPort), LOCAL_IDP_PORT: String(idpPort), CI_RESOURCE_OWNER: fixtureResourceOwner(owner, process.env['CI_RESOURCE_OWNER']) };
-    await command('bash', ['scripts/dev-up.sh'], { ...this.env, CONTACT_CURSOR_SIGNING_KEY: randomBytes(32).toString('base64') });
+    this.env = { ...process.env, DefaultOrganization__TenantId: this.tenantIds[0], LOCAL_STACK_PROJECT: owner, LOCAL_STACK_STATE_DIR: join(this.stateDir, 'state'), LOCAL_API_PORT: String(this.apiPort), LOCAL_IDP_PORT: String(idpPort), CI_RESOURCE_OWNER: fixtureResourceOwner(owner, process.env['CI_RESOURCE_OWNER']) };
+    this.env['CONTACT_CURSOR_SIGNING_KEY'] = randomBytes(32).toString('base64');
+    await command('bash', ['scripts/dev-up.sh'], this.env);
     const password = (await readFile(join(this.stateDir, 'state', 'idp_admin_password'), 'utf8')).trim();
     const login = new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: 'local-admin', password });
     const result = await responseOk(await fetch(`http://localhost:${idpPort}/realms/master/protocol/openid-connect/token`, { method: 'POST', body: login }), 'ADMIN_LOGIN');
@@ -210,6 +239,7 @@ export class RealOidcFixture {
     }
     const containers = (await command('docker', ['ps', '-q', '--filter', `label=com.docker.compose.project=${owner}`, '--filter', 'label=com.docker.compose.service=crm-db'], this.env)).trim();
     if (!/^[a-f0-9]{12,64}$/.test(containers)) throw new Error('E2E_OWNED_DB_INVALID');
+    this.databaseContainer = containers;
     const sql = `INSERT INTO platform.tenants VALUES ('${this.tenantIds[0]}','Tenant A','active',now()),('${this.tenantIds[1]}','Tenant B','active',now());\n` + this.subjects.map((sub, i) => `INSERT INTO platform.memberships VALUES ('${this.tenantIds[i]}',gen_random_uuid(),'${this.issuer}','${sub}','owner','active',1); INSERT INTO platform.staff_bindings VALUES ('${this.issuer}','${sub}','active','e2e');`).join('\n');
     const membership = sharedMembership ? `INSERT INTO platform.memberships VALUES ('${this.tenantIds[1]}',gen_random_uuid(),'${this.issuer}','${this.subjects[0]}','owner','active',1), ('${this.tenantIds[0]}',gen_random_uuid(),'${this.issuer}','${this.subjects[1]}','agent','active',1);` : '';
     await command('docker', ['exec', '-i', containers, 'psql', '-U', 'postgres', '-d', 'crm', '-v', 'ON_ERROR_STOP=1'], this.env, sql + membership);
@@ -238,7 +268,7 @@ export class RealOidcFixture {
       const url = new URL(request.url()); const headers = request.headers();
       if (url.href.startsWith(`${this.issuer}/protocol/openid-connect/auth`) && url.searchParams.get('code_challenge_method') === 'S256' && (url.searchParams.get('code_challenge')?.length ?? 0) >= 43) this.observedPkce = true;
       if (url.origin === webOrigin && url.pathname === '/auth/callback' && url.searchParams.has('code')) this.callbackUrl = request.url();
-      if (url.origin === webOrigin && url.pathname === '/api/v1/tenants' && request.method() === 'GET') this.tokens[index] = headers.authorization ?? '';
+      if (url.origin === webOrigin && url.pathname === '/api/v1/organization/default' && request.method() === 'GET') this.tokens[index] = headers.authorization ?? '';
       else if (headers.authorization?.startsWith('Bearer ')) this.unexpectedBearer = true;
       if (url.origin === webOrigin && url.pathname.startsWith('/health/') && (headers.authorization || headers.cookie || headers['x-tenant-id'])) this.healthCredentials = true;
     });
