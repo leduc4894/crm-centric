@@ -279,6 +279,17 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
                 damage.Parameters.AddWithValue(tenant);
                 damage.Parameters.AddWithValue(installation);
                 Assert.Equal(1, await damage.ExecuteNonQueryAsync());
+                await using var appLogin = new NpgsqlConnection(db.ApplicationConnectionString);
+                await appLogin.OpenAsync();
+                await using var tenantContext = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)", appLogin);
+                tenantContext.Parameters.AddWithValue(tenant.ToString());
+                await tenantContext.ExecuteNonQueryAsync();
+                await using var gated = new NpgsqlCommand("SELECT platform.request_installation_reapproval($1,$2,4,$3,'owner','acl-check')", appLogin);
+                gated.Parameters.AddWithValue(tenant);
+                gated.Parameters.AddWithValue(installation);
+                gated.Parameters.AddWithValue(Issuer);
+                var denied = await Assert.ThrowsAsync<PostgresException>(() => gated.ExecuteScalarAsync());
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
                 using var invalid = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]);
                 await Problem(invalid, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
                 using var retained = await Send(HttpMethod.Get, path);
