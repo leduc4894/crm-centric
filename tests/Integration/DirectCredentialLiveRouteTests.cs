@@ -26,10 +26,16 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
         var probeStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseProbe=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pauseProbe=0;
+        var interruptProbe=0;
         await using var target=new ManifestHttpsFixture(async ctx=>
         {
             capturedKey=ctx.Request.Headers["X-API-Key"].ToString();
             capturedPath=ctx.Request.Path;
+            if (Volatile.Read(ref interruptProbe)!=0)
+            {
+                ctx.Response.ContentLength=128;
+                await ctx.Response.WriteAsync("partial"); await ctx.Response.Body.FlushAsync(); ctx.Abort(); return;
+            }
             if (Volatile.Read(ref pauseProbe)!=0)
             { probeStarted.TrySetResult(); await releaseProbe.Task.WaitAsync(ctx.RequestAborted); }
             await ctx.Response.WriteAsync("ok");
@@ -366,6 +372,28 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             }
             finally { liveConfig["ConnectionStrings:Platform"]=originalDatabase; }
             Assert.Equal(2,target.Requests);
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var expire=new NpgsqlCommand("UPDATE integration.direct_credential_test_limits SET started_at=clock_timestamp()-interval '2 minutes' WHERE tenant_id=$1",owner,tx);
+                expire.Parameters.AddWithValue(tenant); await expire.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            Volatile.Write(ref interruptProbe,1);
+            try
+            {
+                using var interrupted=await Call(HttpMethod.Post,"/credentials/outbound-api-key/test","\"v3\"");
+                Assert.Equal(HttpStatusCode.OK,interrupted.StatusCode);
+                Assert.Equal("no-store",interrupted.Headers.CacheControl?.ToString());
+                var interruptedText=await interrupted.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("token-example",interruptedText);
+                using var interruptedBody=JsonDocument.Parse(interruptedText);
+                Assert.Equal("failed",interruptedBody.RootElement.GetProperty("status").GetString());
+                Assert.Equal("DIRECT_PROBE_FAILED",interruptedBody.RootElement.GetProperty("reasonToken").GetString());
+                Assert.NotEqual(Guid.Empty,interruptedBody.RootElement.GetProperty("correlationId").GetGuid());
+            }
+            finally { Volatile.Write(ref interruptProbe,0); }
+            Assert.Equal(3,target.Requests);
             using (var generic=await Send(HttpMethod.Post,"/api/v1/integrations/connections","""{"name":"Generic","baseUrl":"https://unapproved.example"}""",scope:"integrations.install"))
             {
                 Assert.Equal(HttpStatusCode.Created,generic.StatusCode);
@@ -379,7 +407,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 Assert.Equal(HttpStatusCode.OK,unavailable.StatusCode);
                 using var unavailableBody=JsonDocument.Parse(await unavailable.Content.ReadAsStringAsync());
                 Assert.Equal("unavailable",unavailableBody.RootElement.GetProperty("status").GetString());
-                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(2,target.Requests);
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(3,target.Requests);
                 for (var attempt=0;attempt<5;attempt++)
                 {
                     using var limitedRequest=new HttpRequestMessage(HttpMethod.Post,$"https://localhost/api/v1/integrations/connections/{genericId:D}/credentials/outbound-api-key/test");
@@ -388,7 +416,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                     using var limited=await client.SendAsync(limitedRequest);
                     Assert.Equal(attempt==4 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK,limited.StatusCode);
                 }
-                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(2,target.Requests);
+                Assert.Equal(providerBefore,relay.DirectRequests); Assert.Equal(3,target.Requests);
             }
             var revocationPause=relay.PauseNextRead();
             var testingDuringRevocation=Call(HttpMethod.Post,"/credentials/inbound-hmac/test","\"v3\"");

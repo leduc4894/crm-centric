@@ -18,22 +18,31 @@ public sealed partial class EndpointPolicy
         using var client=new HttpClient(handler);
         using var request=new HttpRequestMessage(HttpMethod.Get,target);
         request.Headers.TryAddWithoutValidation("X-API-Key",Encoding.ASCII.GetString(credential));
-        using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
-        if ((int)response.StatusCode is >=300 and <400) throw new HttpRequestException("DIRECT_PROBE_REDIRECT_DENIED");
-        if (!response.IsSuccessStatusCode) throw new HttpRequestException("DIRECT_PROBE_FAILED");
-        if (response.Content.Headers.ContentLength>16384) throw new HttpRequestException("DIRECT_PROBE_RESPONSE_TOO_LARGE");
-        await using var body=await response.Content.ReadAsStreamAsync(deadline.Token);
-        var buffer=new byte[4096];
         try
         {
-            var total=0;
-            int read;
-            while ((read=await body.ReadAsync(buffer,deadline.Token))!=0)
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+            if ((int)response.StatusCode is >=300 and <400) throw new HttpRequestException("DIRECT_PROBE_REDIRECT_DENIED");
+            if (!response.IsSuccessStatusCode) throw new HttpRequestException("DIRECT_PROBE_FAILED");
+            if (response.Content.Headers.ContentLength>16384) throw new HttpRequestException("DIRECT_PROBE_RESPONSE_TOO_LARGE");
+            await using var body=await response.Content.ReadAsStreamAsync(deadline.Token);
+            var buffer=new byte[4096];
+            try
             {
-                total+=read;
-                if (total>16384) throw new HttpRequestException("DIRECT_PROBE_RESPONSE_TOO_LARGE");
+                var total=0;
+                int read;
+                while ((read=await body.ReadAsync(buffer,deadline.Token))!=0)
+                {
+                    total+=read;
+                    if (total>16384) throw new HttpRequestException("DIRECT_PROBE_RESPONSE_TOO_LARGE");
+                }
             }
+            finally { CryptographicOperations.ZeroMemory(buffer); }
         }
-        finally { CryptographicOperations.ZeroMemory(buffer); }
+        catch (IOException)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested) throw new OperationCanceledException(deadline.Token);
+            throw new HttpRequestException("DIRECT_PROBE_RESPONSE_INTERRUPTED");
+        }
     }
 }

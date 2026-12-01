@@ -67,6 +67,39 @@ public sealed class DirectProbeTransportTests
         Assert.InRange(started.Elapsed,TimeSpan.FromSeconds(4),TimeSpan.FromSeconds(8));
     }
 
+    [Fact]
+    public async Task TruncatedHttpsBodyReturnsSanitizedTransportFailure()
+    {
+        await using var server=new ManifestHttpsFixture(async ctx=>
+        {
+            ctx.Response.ContentLength=128;
+            await ctx.Response.WriteAsync("partial");
+            await ctx.Response.Body.FlushAsync();
+            ctx.Abort();
+        });
+        await server.StartAsync();
+        var error=await Assert.ThrowsAsync<HttpRequestException>(()=>Probe(server.Policy(),ManifestHttpsFixture.Source,[ManifestHttpsFixture.Source],"fixture-key"u8.ToArray()));
+        Assert.Equal("DIRECT_PROBE_RESPONSE_INTERRUPTED",error.Message);
+        Assert.Null(error.InnerException);
+        Assert.Equal(1,server.Requests);
+    }
+
+    [Fact]
+    public async Task CallerCancellationRemainsCancellationDuringHttpsBody()
+    {
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server=new ManifestHttpsFixture(async ctx=>
+        {
+            await ctx.Response.StartAsync(); started.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(10),ctx.RequestAborted);
+        });
+        await server.StartAsync();
+        using var cancellation=new CancellationTokenSource();
+        var operation=server.Policy().ProbeReadOnlyAsync(ManifestHttpsFixture.Source,[ManifestHttpsFixture.Source],"fixture-key"u8.ToArray(),cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>operation);
+    }
+
     [Theory]
     [InlineData(true)] [InlineData(false)]
     public async Task RejectsRedirectsAndOversizedResponses(bool redirect)
