@@ -149,3 +149,17 @@ class DirectCredentialConsumerTests(unittest.TestCase):
         failed = {"id": "00000000-0000-4000-8000-000000000001", "status": "failed"}
         self.assertTrue(list(validator.iter_errors(failed)))
         self.assertFalse(list(validator.iter_errors({**failed, "reasonToken": "DIRECT_CREDENTIAL_FAILED", "correlationId": "00000000-0000-4000-8000-000000000002"})))
+
+    def test_credential_values_reject_line_terminators(self):
+        schema = json.loads((SCHEMA.parent / "direct-credential-write.schema.json").read_text())
+        validator = Draft202012Validator(schema)
+        valid_hmac = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        for slot, value in [("outbound-api-key", "example\n"),
+                            ("outbound-api-key", "example\r"),
+                            ("outbound-api-key", "example\r\n"),
+                            ("outbound-api-key", "example\u007f"),
+                            ("outbound-api-key", "example\u2028"),
+                            ("inbound-hmac", valid_hmac + "\n"),
+                            ("inbound-hmac", valid_hmac + "\r")]:
+            with self.subTest(slot=slot, terminal=repr(value[-1])):
+                self.assertTrue(list(validator.iter_errors({"slot": slot, "value": value})))

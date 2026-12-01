@@ -5,7 +5,7 @@
   "inputHashes": {
     "crm-api.openapi.yaml": "3e52a648d78581afe3baec703c366de7b7f5237f0709a98e1fe0579bfb20942f",
     "direct-connection-create.schema.json": "26760093a4bd741494f2ba9ab2c9ea515af6556a2b035118817bd41ba9c70f6a",
-    "direct-credential-write.schema.json": "77a71cf27deb3e37b6f789f183ce6306362dfad2949139f8017a8bae92f352d1"
+    "direct-credential-write.schema.json": "769bd66f46a552f6f1d6ec03799898f5aaac615b06c3dd4fb4774a10d4109294"
   },
   "openapiTypescript": "7.13.0"
 }
