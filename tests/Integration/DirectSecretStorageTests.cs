@@ -711,4 +711,18 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         }
     }
 
+    [Fact]
+    public async Task WorkerChecksOwnRoleAtStartupAndRejectsExcessPrivileges()
+    {
+        await using var worker=await CreateWorkerAsync();
+        await using var self=await worker.OpenConnectionAsync();
+        await Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateSelfAsync(self,default);
+        var login=new NpgsqlConnectionStringBuilder(worker.ConnectionString).Username!;
+        await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString);await owner.OpenAsync();
+        await using (var grant=new NpgsqlCommand($"GRANT UPDATE (name) ON integration.direct_connections TO {PostgresFixture.Quote(login)}",owner)) await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateSelfAsync(self,default));
+        await using (var revoke=new NpgsqlCommand($"REVOKE UPDATE (name) ON integration.direct_connections FROM {PostgresFixture.Quote(login)}; REVOKE EXECUTE ON FUNCTION platform.list_direct_worker_tenants(uuid,integer) FROM {PostgresFixture.Quote(login)}",owner)) await revoke.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ValidateSelfAsync(self,default));
+    }
+
 }

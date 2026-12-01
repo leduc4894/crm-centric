@@ -1,0 +1,9 @@
+# Direct credentials — 2026-12-02
+
+Objective: continue Task 3 of [the direct credentials plan](../superpowers/plans/2026-12-01-direct-connection-credentials.md), using direct n8n-style connections; contact creation remains controlled by user-built workflows. Existing decisions and earlier evidence are in [the previous handoff](2026-12-01-direct-secret-storage-handoff.md). No public credential routes or new container have been enabled, and production remains blocked on an official patched OpenBao image.
+
+Completed commits on `wave-3`: `2434dfe` adds version-checked, idempotent internal revocation fencing recovery and retires active references. The revoke group passed 5/5 on PostgreSQL/OpenBao in the working tree and clean export before a replay reason refinement; two recovery/replay cases and the wrong-tenant case passed after refinement in both. `0d6a2f8` adds paged tenant inventory for the restricted worker, including suspended tenants and without direct table access; 2/2 targeted tests passed in both environments, including a one-connection pool.
+
+Current uncommitted slice: worker self-role validation verifies that the session is the intended independent login and has exactly the required function/schema permissions. The 3 targeted real PostgreSQL/OpenBao tests passed 3/3 in the working tree; two relevant tests passed 2/2 on a clean export. Existing unrelated outbound edits and untracked migrations 470/480 must remain untouched.
+
+Remaining: wire an opt-in hosted worker to protected configuration and separate reader/cleanup identities; provision the dedicated role safely; implement and test coordinated restore with missing material and a fail-closed gate before credential use; cover remaining commit ambiguity/security races. No full CI, restore drill or deployment has been performed. The claim/provider in-flight revocation limitation remains as recorded in the previous handoff.

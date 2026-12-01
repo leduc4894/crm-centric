@@ -31,10 +31,41 @@ public static class DirectWorkerRoleGrants
         await transaction.CommitAsync(CancellationToken.None);
     }
 
-    public static async Task ValidateAsync(NpgsqlConnection connection, string workerRole, CancellationToken ct)
+    public static Task ValidateAsync(NpgsqlConnection connection, string workerRole, CancellationToken ct) =>
+        ValidateCoreAsync(connection, workerRole, false, ct);
+
+    public static async Task ValidateSelfAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var identity = new NpgsqlCommand("SELECT current_user,session_user",connection);
+        string role;
+        await using (var row=await identity.ExecuteReaderAsync(ct))
+        {
+            if (!await row.ReadAsync(ct) || row.GetString(0)!=row.GetString(1)) throw new InvalidOperationException("DIRECT_WORKER_ROLE_INVALID");
+            role=row.GetString(0);
+        }
+        await ValidateCoreAsync(connection,role,true,ct);
+        await using var required = new NpgsqlCommand("""
+            SELECT has_schema_privilege(current_user,'platform','USAGE') AND coalesce(bool_and(p.oid IS NOT NULL AND has_function_privilege(current_user,p.oid,'EXECUTE')),false)
+              FROM unnest(ARRAY[
+                'platform.claim_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)',
+                'platform.publish_direct_credential(uuid,uuid,uuid,text,text,uuid,text)',
+                'platform.retry_direct_credential(uuid,uuid,uuid,text,text,uuid,uuid)',
+                'platform.expire_direct_credential(uuid,uuid,uuid,uuid)',
+                'platform.direct_credential_cleanup_slot(uuid,uuid,uuid)',
+                'platform.direct_cleanup_candidates(uuid,uuid,uuid,integer)',
+                'platform.direct_recovery_candidates(uuid,uuid,uuid,integer)',
+                'platform.direct_recovery_metadata(uuid,uuid,uuid)',
+                'platform.direct_recovery_terminal(uuid,uuid,uuid)',
+                'platform.list_direct_worker_tenants(uuid,integer)']::text[]) AS names(signature)
+              LEFT JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(names.signature)
+            """,connection);
+        if (await required.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("DIRECT_WORKER_ROLE_INVALID");
+    }
+
+    private static async Task ValidateCoreAsync(NpgsqlConnection connection, string workerRole, bool self, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname=@role AND r.rolname<>current_user
+            SELECT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname=@role AND (@self OR r.rolname<>current_user)
               AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
               AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid))
             AND NOT has_database_privilege(@role,current_database(),'CREATE')
@@ -61,6 +92,7 @@ public static class DirectWorkerRoleGrants
                     'platform.list_direct_worker_tenants(uuid,integer)'::regprocedure))))
             """, connection);
         command.Parameters.AddWithValue("role", workerRole);
+        command.Parameters.AddWithValue("self", self);
         if (await command.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("DIRECT_WORKER_ROLE_INVALID");
     }
 }
