@@ -11,6 +11,17 @@ namespace Integration;
 public sealed class InstallationSecurityTests
 {
     [Fact]
+    public void ProductionTransportUsesOfflineSystemTrust()
+    {
+        using var handler = new EndpointPolicy().CreateHandler();
+        var chain = Assert.IsType<System.Security.Cryptography.X509Certificates.X509ChainPolicy>(
+            handler.SslOptions.CertificateChainPolicy);
+        Assert.True(chain.DisableCertificateDownloads);
+        Assert.Equal(System.Security.Cryptography.X509Certificates.X509ChainTrustMode.System, chain.TrustMode);
+        Assert.Equal(System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck, chain.RevocationMode);
+    }
+
+    [Fact]
     public async Task TransportVerifiesHostnameAndResolvesEveryRedirect()
     {
         await using var fixture = new ManifestHttpsFixture(ctx =>

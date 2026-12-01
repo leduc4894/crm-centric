@@ -45,18 +45,29 @@ public sealed class EndpointPolicy
 
     public async Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, CancellationToken cancellation)
     {
-        using var handler = new SocketsHttpHandler
+        using var handler = CreateHandler();
+        using var client = new HttpClient(handler);
+        return await FetchAsync(uri, origins, limit, client, cancellation);
+    }
+
+    internal SocketsHttpHandler CreateHandler()
+    {
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.Zero,
             ConnectCallback = (context, token) => ConnectAsync(context.DnsEndPoint, token)
         };
-        if (authority != null) handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
+        var policy = new X509ChainPolicy
         {
-            TrustMode = X509ChainTrustMode.CustomRootTrust, CustomTrustStore = { authority },
             RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true
         };
-        using var client = new HttpClient(handler);
-        return await FetchAsync(uri, origins, limit, client, cancellation);
+        if (authority is not null)
+        {
+            policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            policy.CustomTrustStore.Add(authority);
+        }
+        handler.SslOptions.CertificateChainPolicy = policy;
+        return handler;
     }
 
     internal async Task<byte[]> FetchAsync(Uri uri, IReadOnlyCollection<Uri> origins, int limit, HttpClient client,
