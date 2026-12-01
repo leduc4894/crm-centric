@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Platform.Infrastructure.Integrations;
@@ -60,8 +61,24 @@ public sealed class EndpointPolicy
         CancellationToken cancellation, bool allowRedirects)
     {
         using var handler = CreateHandler();
+        var certificateRejected = false;
+        if (!allowRedirects)
+        {
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, errors) =>
+            {
+                certificateRejected = errors != SslPolicyErrors.None;
+                return !certificateRejected;
+            };
+        }
         using var client = new HttpClient(handler);
-        return await FetchAsync(uri, origins, limit, client, cancellation, allowRedirects);
+        try
+        {
+            return await FetchAsync(uri, origins, limit, client, cancellation, allowRedirects);
+        }
+        catch (HttpRequestException error) when (certificateRejected && error.HttpRequestError == HttpRequestError.SecureConnectionError)
+        {
+            throw new HttpRequestException("INSTALLATION_TLS_CERTIFICATE_INVALID", error);
+        }
     }
 
     internal SocketsHttpHandler CreateHandler()

@@ -74,7 +74,7 @@ public sealed class DiscoveryWorker(NpgsqlDataSource database, EndpointPolicy po
             for (Exception? cause=e; cause!=null; cause=cause.InnerException)
             {
                 if (cause.Message == "ENDPOINT_ORIGIN_DENIED") return await Reject("INSTALLATION_ORIGIN_DENIED");
-                if (cause.Message is "ENDPOINT_ADDRESS_DENIED" or "ENDPOINT_RESPONSE_TOO_LARGE" or "INSTALLATION_REDIRECT_DENIED")
+                if (cause.Message is "ENDPOINT_ADDRESS_DENIED" or "ENDPOINT_RESPONSE_TOO_LARGE" or "INSTALLATION_REDIRECT_DENIED" or "INSTALLATION_TLS_CERTIFICATE_INVALID")
                     return await Reject(cause.Message);
             }
             return await Reject("INSTALLATION_FETCH_FAILED", e.StatusCode is null or HttpStatusCode.RequestTimeout or

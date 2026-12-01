@@ -41,7 +41,7 @@ public sealed class InstallationStore(NpgsqlDataSource database)
             {
                 if (cause.Message == "ENDPOINT_ORIGIN_DENIED") return new("INSTALLATION_ORIGIN_DENIED", correlationId);
                 if (cause.Message is "MANIFEST_URL_INVALID" or "ENDPOINT_ADDRESS_DENIED" or
-                    "ENDPOINT_RESPONSE_TOO_LARGE" or "ENDPOINT_REDIRECT_LIMIT" or "INSTALLATION_REDIRECT_DENIED") return new(cause.Message, correlationId);
+                    "ENDPOINT_RESPONSE_TOO_LARGE" or "ENDPOINT_REDIRECT_LIMIT" or "INSTALLATION_REDIRECT_DENIED" or "INSTALLATION_TLS_CERTIFICATE_INVALID") return new(cause.Message, correlationId);
             }
             return new("INSTALLATION_FETCH_FAILED", correlationId);
         }

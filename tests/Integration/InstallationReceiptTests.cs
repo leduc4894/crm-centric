@@ -35,6 +35,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     }
 
     [Theory]
+    [InlineData("droppedHandshake", "DISCOVERY_RETRY_PENDING", "discovered")]
     [InlineData("untrustedTls", "INSTALLATION_TLS_CERTIFICATE_INVALID", "discovery_failed")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("revoke", "PUBLISHER_TRUST_UNAVAILABLE", "discovery_failed")]
@@ -104,7 +105,13 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
             async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
         await using var data = builder.Build();
-        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, remote.Policy(useSystemTrust: action == "untrustedTls"), new Dictionary<string,string> { ["com.example.demo"] = "demo" });
+        // EOF during the handshake before the peer delivers a certificate.
+        var policy = action == "droppedHandshake"
+            ? new Platform.Infrastructure.Integrations.EndpointPolicy((_, _) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+                (_, _) => ValueTask.FromResult<Stream>(new MemoryStream()))
+            : remote.Policy(useSystemTrust: action == "untrustedTls");
+        var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, policy,
+            new Dictionary<string,string> { ["com.example.demo"] = "demo" });
         var correlation = Guid.NewGuid();
         Assert.Equal(outcome, await worker.ProcessAsync(tenant, default, correlation));
         using var detail = await Send(HttpMethod.Get, admitted.Headers.Location!.OriginalString);
@@ -123,7 +130,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             Assert.Equal(1, await attempts.ExecuteScalarAsync());
             return;
         }
-        if (action is "outage" or "missing" or "redirect") Assert.Equal(1, remote.Dials);
+        if (action == "droppedHandshake") Assert.Equal(0, remote.Requests);
+        else if (action is "outage" or "missing" or "redirect") Assert.Equal(1, remote.Dials);
         else Assert.True(remote.Dials > 2);
     }
 

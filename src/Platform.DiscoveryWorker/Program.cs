@@ -19,6 +19,8 @@ try
     var configured = Environment.GetEnvironmentVariable("Discovery__EventNamespaces");
     var namespaces = configured == null ? new Dictionary<string,string>() :
         JsonSerializer.Deserialize<Dictionary<string,string>>(configured) ?? throw new ArgumentException();
+    if (namespaces.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || string.IsNullOrWhiteSpace(pair.Value)))
+        throw new ArgumentException();
     await using var source = NpgsqlDataSource.Create(database.ConnectionString);
     var worker = new DiscoveryWorker(source, new EndpointPolicy(), namespaces);
     var outcome = await worker.ProcessAsync(tenant, CancellationToken.None, correlation);
