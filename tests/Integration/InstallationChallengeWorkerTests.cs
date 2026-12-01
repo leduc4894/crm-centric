@@ -164,6 +164,10 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             SELECT expires_at BETWEEN clock_timestamp()+interval '23 hours 59 minutes' AND clock_timestamp()+interval '24 hours'
             FROM integration.credential_bindings WHERE tenant_id=$1 AND reference_id=$2
             """, tenant, previous.Id));
+        Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
+        await Sql("UPDATE integration.credential_bindings SET expires_at=clock_timestamp() WHERE tenant_id=$1 AND reference_id=$2", tenant, previous.Id);
+        Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
+        Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
     }
 
     [Fact]
