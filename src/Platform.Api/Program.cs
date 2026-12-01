@@ -13,9 +13,10 @@ using System.Diagnostics;
 var builder = WebApplication.CreateBuilder(args);
 PlatformLogging.Configure(builder.Logging, "crm-api");
 try { DirectCredentialWorkerRegistration.Add(builder.Services,builder.Configuration); }
-catch (InvalidOperationException)
+catch (InvalidOperationException ex)
 {
-    ProcessDiagnostic.Write(Console.Error,"crm-api","configuration_failed",Guid.NewGuid().ToString("N"),reasonToken:"DIRECT_WORKER_CONFIGURATION_INVALID");
+    var reason=ex.Message=="DIRECT_RESTORE_FENCE_REQUIRED" ? "DIRECT_RESTORE_FENCE_REQUIRED" : "DIRECT_WORKER_CONFIGURATION_INVALID";
+    ProcessDiagnostic.Write(Console.Error,"crm-api","configuration_failed",Guid.NewGuid().ToString("N"),reasonToken:reason);
     return 1;
 }
 builder.Services.AddDbContext<PlatformDbContext>((services, options) =>

@@ -114,6 +114,8 @@ public static class DirectCredentialWorkerRegistration
         var setting=configuration["DirectCredentials:Worker:Enabled"];
         if (setting is null) return;
         if (!bool.TryParse(setting,out var enabled)) throw new InvalidOperationException("DIRECT_WORKER_CONFIGURATION_INVALID");
-        if (enabled) services.AddHostedService<DirectCredentialWorkerHost>();
+        // A restored database and OpenBao snapshot cannot reveal later revocations on their own.
+        // Keep the runtime worker closed until independent recovery evidence has an enforced gate.
+        if (enabled) throw new InvalidOperationException("DIRECT_RESTORE_FENCE_REQUIRED");
     }
 }

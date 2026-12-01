@@ -938,8 +938,9 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,disabled);
         Assert.DoesNotContain(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
         var enabled=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="true" }).Build();
-        Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,enabled);
-        Assert.Contains(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
+        var blocked=Assert.Throws<InvalidOperationException>(()=>Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(services,enabled));
+        Assert.Equal("DIRECT_RESTORE_FENCE_REQUIRED",blocked.Message);
+        Assert.DoesNotContain(services,s=>s.ImplementationType==typeof(Platform.Api.Operations.DirectCredentialWorkerHost));
         var invalid=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["DirectCredentials:Worker:Enabled"]="unexpected" }).Build();
         Assert.Throws<InvalidOperationException>(()=>Platform.Api.Operations.DirectCredentialWorkerRegistration.Add(new Microsoft.Extensions.DependencyInjection.ServiceCollection(),invalid));
     }
