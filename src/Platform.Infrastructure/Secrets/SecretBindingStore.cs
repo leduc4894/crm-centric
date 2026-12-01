@@ -82,6 +82,8 @@ public sealed class SecretBindingStore(NpgsqlDataSource database)
         catch (UnauthorizedAccessException) { return new(null, absentReason, correlation); }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         { return new(null, "BINDING_CONFLICT", correlation); }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation && ex.MessageText == "CREDENTIAL_INELIGIBLE")
+        { return new(null, "CREDENTIAL_INELIGIBLE", correlation); }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         { return new(null, "BINDING_INVALID", correlation); }
         catch (NpgsqlException) { return new(null, "BINDING_UNAVAILABLE", correlation); }

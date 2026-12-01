@@ -32,6 +32,7 @@ public class PublisherAnchorTests
             foreach (var (privilege, recipient) in new[]
             {
                 ("EXECUTE ON FUNCTION platform.publish_install_discovery(uuid,uuid,bigint,uuid,bytea,jsonb,text,text,bytea,bigint,text,text,bytea,uuid)", "test_trust_admin"),
+                ("EXECUTE ON FUNCTION integration.lock_provisioning_installation(uuid,uuid)", appRole),
                 ("EXECUTE ON FUNCTION integration.live_installation_authority(uuid,uuid)", "test_inherited"),
                 ("EXECUTE ON FUNCTION platform.reconcile_publisher_revocation(uuid)", appRole),
                 ("EXECUTE ON FUNCTION platform.claim_install_discovery(uuid)", appRole),

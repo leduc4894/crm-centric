@@ -11,12 +11,119 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
     private Task<object?> Status() => Sql("SELECT status FROM integration.credential_bindings WHERE operation_id=$1", operation);
     private Task<object?> Expire() => Sql("UPDATE integration.credential_bindings SET lease_until=clock_timestamp() WHERE operation_id=$1", operation);
 
-    private async Task AddReceiptAsync()
+    [Fact]
+    public async Task Ineligible_active_retry_returns_denial_without_a_reference()
+    {
+        Assert.Equal("active", (await Provision(Service())).State);
+        var retry = await Provision(Service());
+        Assert.Equal("CREDENTIAL_INELIGIBLE",retry.Reason);
+        Assert.Null(retry.Reference);
+        Assert.NotEqual(Guid.Empty,retry.CorrelationId);
+    }
+
+    [Fact]
+    public async Task Reconciliation_serializes_new_provision_and_permanently_fences_storage_writes()
+    {
+        Assert.Equal("active", (await Provision(Service())).State);
+        await AttachTrustAsync();
+        await AddReceiptAsync("https://demo.example.net/manifest");
+        await Sql("UPDATE integration.discovery_work SET status='completed',verified_origin='https://demo.example.net',anchor_revision=1 WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        var pending = (Guid)(await Sql("""
+            SELECT ref FROM platform.secret_intent($1,$2,'inbound',$3,sha256('fixture'::bytea),'issuer','subject',gen_random_uuid())
+            """,tenant,installation,Guid.NewGuid()))!;
+        Assert.Equal("PUBLISHER_REVOKED",await Sql("SELECT platform.revoke_publisher('com.example.demo','fixture',gen_random_uuid())"));
+        var writes = 0;
+        var service = Service((t,i,d) => { Interlocked.Increment(ref writes); return Store(t,i,d); });
+        Task<ProvisionResult> NewOperation() => service.ProvisionAsync("issuer","subject",tenant,installation,
+            SecretDirection.Inbound,Guid.NewGuid(),value,default);
+        var beforePoll = await NewOperation();
+        Assert.Equal("CREDENTIAL_INELIGIBLE",beforePoll.Reason);
+        Assert.Null(beforePoll.Reference);
+        var deniedBinding = await new SecretBindingStore(database).CreateAsync("issuer","subject",tenant,installation,SecretDirection.Inbound,"blocked",default);
+        Assert.Equal("CREDENTIAL_INELIGIBLE",deniedBinding.Reason);
+        var deniedClaim = await Assert.ThrowsAsync<PostgresException>(() => Sql(
+            "SELECT platform.claim_secret_intent($1,$2,$3,'issuer','subject',gen_random_uuid())",tenant,installation,pending));
+        Assert.Equal("CREDENTIAL_INELIGIBLE",deniedClaim.MessageText);
+        await using var operatorConnection = new NpgsqlConnection(postgres.MigrationConnectionString);
+        await operatorConnection.OpenAsync();
+        await using var tx = await operatorConnection.BeginTransactionAsync();
+        await using var reconcile = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",operatorConnection,tx);
+        reconcile.Parameters.AddWithValue(tenant.ToString()); await reconcile.ExecuteScalarAsync();
+        reconcile.CommandText="SELECT platform.reconcile_publisher_revocation($1)";
+        reconcile.Parameters.Clear(); reconcile.Parameters.AddWithValue(tenant);
+        Assert.Equal("REVOCATION_APPLIED",await reconcile.ExecuteScalarAsync());
+        var racing = NewOperation();
+        await using var observer = new NpgsqlConnection(postgres.AdminConnectionString);
+        await observer.OpenAsync();
+        await using var blocked = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND $2=ANY(pg_blocking_pids(pid)))
+            """,observer);
+        blocked.Parameters.AddWithValue(postgres.ApplicationRole);
+        blocked.Parameters.AddWithValue(operatorConnection.ProcessID);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (await blocked.ExecuteScalarAsync(deadline.Token) is not true) await Task.Delay(25,deadline.Token);
+        await tx.CommitAsync();
+        foreach (var outcome in new[]{await racing,await NewOperation()})
+        {
+            Assert.Equal("CREDENTIAL_INELIGIBLE",outcome.Reason);
+            Assert.Null(outcome.Reference);
+            Assert.NotEqual(Guid.Empty,outcome.CorrelationId);
+        }
+        Assert.Equal(0,writes);
+        Assert.Equal(0L,await Sql("SELECT count(*) FROM integration.credential_bindings WHERE tenant_id=$1 AND installation_id=$2 AND status<>'revoked'",tenant,installation));
+        Assert.Equal("REVOCATION_IDLE",await Sql("SELECT platform.reconcile_publisher_revocation($1)",tenant));
+        // A pre-330 writer could persist this row after the original audit committed.
+        await Sql("""
+            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,operation_id,payload_mac,lease_id,lease_until)
+            VALUES($1,$2,'inbound','late-binding',gen_random_uuid(),sha256('fixture'::bytea),gen_random_uuid(),now()+interval '30 seconds')
+            """,tenant,installation);
+        Assert.Equal("REVOCATION_APPLIED",await Sql("SELECT platform.reconcile_publisher_revocation($1)",tenant));
+        Assert.Equal(1L,await Sql("""
+            SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.publisher_revoked'
+                AND summary::jsonb->>'reasonToken'='PUBLISHER_REVOCATION_REPAIRED'
+            """,tenant,installation));
+        Assert.Equal(true,await Sql("""
+            SELECT status='revoked' AND lease_id IS NULL AND lease_until IS NULL FROM integration.credential_bindings
+            WHERE tenant_id=$1 AND installation_id=$2 AND key_id='late-binding'
+            """,tenant,installation));
+        Assert.Equal("REVOCATION_IDLE",await Sql("SELECT platform.reconcile_publisher_revocation($1)",tenant));
+    }
+
+    [Fact]
+    public async Task Already_sent_storage_write_cannot_revive_a_reconciled_binding()
+    {
+        await Provision(Service());
+        await AttachTrustAsync();
+        await AddReceiptAsync("https://demo.example.net/manifest");
+        await Sql("UPDATE integration.discovery_work SET status='completed',verified_origin='https://demo.example.net',anchor_revision=1 WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inFlight = Service((t,i,d) => new Intercept(Store(t,i,d),async (r,op,bytes,ct) =>
+        {
+            var written = await Store(t,i,d).CreateOwnedAsync(r,op,bytes,ct);
+            sent.SetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(20),ct);
+            return written;
+        })).ProvisionAsync("issuer","subject",tenant,installation,SecretDirection.Inbound,Guid.NewGuid(),value,default);
+        try
+        {
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal("PUBLISHER_REVOKED",await Sql("SELECT platform.revoke_publisher('com.example.demo','fixture',gen_random_uuid())"));
+            Assert.Equal("REVOCATION_APPLIED",await Sql("SELECT platform.reconcile_publisher_revocation($1)",tenant));
+        }
+        finally { release.TrySetResult(); }
+        var result = await inFlight;
+        Assert.Equal("PROVISION_LEASE_LOST",result.Reason);
+        Assert.Null(result.Reference);
+        Assert.Equal(0L,await Sql("SELECT count(*) FROM integration.credential_bindings WHERE tenant_id=$1 AND status<>'revoked'",tenant));
+    }
+
+    private async Task AddReceiptAsync(string source = "https://example.test/manifest")
     {
         await Sql("""
             INSERT INTO integration.install_requests(tenant_id,request_key,manifest_url,installation_id,actor_issuer,actor_subject)
-                VALUES($1,$2,'https://example.test/manifest',$3,'issuer','subject')
-            """, tenant, Guid.NewGuid(), installation);
+                VALUES($1,$2,$4,$3,'issuer','subject')
+            """, tenant, Guid.NewGuid(), installation, source);
         await Sql("INSERT INTO integration.discovery_work(tenant_id,installation_id) VALUES($1,$2)", tenant, installation);
     }
 
@@ -140,6 +247,7 @@ public sealed class SecretProvisioningTests : SecretStoreIntegrationFixture
         Assert.Equal("reconcile", result.State);
         Assert.Equal("PROVISION_WRITE_UNKNOWN", result.Reason);
         Assert.Equal("active", (await Recover(Service())).State);
+        await AttachTrustAsync();
         Assert.Equal(result.Reference, (await Provision(Service())).Reference);
     }
 

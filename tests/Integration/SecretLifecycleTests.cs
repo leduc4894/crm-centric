@@ -21,6 +21,8 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
         var rotated = await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound,
             nextOperation, nextValue, default);
         Assert.Equal("active", rotated.State);
+        Assert.Equal("CREDENTIAL_INELIGIBLE", (await Read(old)).Reason);
+        await AttachTrustAsync();
         var retry = await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound,
             nextOperation, nextValue, default);
         Assert.Equal(rotated.Reference, retry.Reference);
@@ -30,8 +32,6 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
             SecretDirection.Inbound, nextOperation, nextValue, default);
         Assert.Equal("PROVISION_NOT_FOUND", ordinary.Reason);
         Assert.NotEqual(old, rotated.Reference);
-        Assert.Equal("CREDENTIAL_INELIGIBLE", (await Read(old)).Reason);
-        await AttachTrustAsync();
         Assert.Equal(SecretStatus.Success, (await Read(old)).Status);
         Assert.Equal(SecretStatus.Success, (await Read(rotated.Reference!.Value)).Status);
         Assert.Equal(true, await Sql("SELECT expires_at BETWEEN now()+interval '23 hours 59 minutes' AND now()+interval '24 hours' FROM integration.credential_bindings WHERE reference_id=$1", old.Id));

@@ -103,7 +103,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
-                      AND p.proname='live_installation_authority' AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')

@@ -83,6 +83,7 @@ public sealed class SecretProvisioner
                         tenant, installation, reference.Id, issuer, subject);
                     state = await current.ExecuteScalarAsync(ct) as string ?? "missing";
                     if (state == "active") return new(state, "OK", correlation, reference);
+                    if (state == "ineligible") return new(state, "CREDENTIAL_INELIGIBLE", correlation);
                     if (state == "expired") return new(state, "CREDENTIAL_EXPIRED", correlation);
                     if (state == "missing") return new("failed", "PROVISION_NOT_FOUND", correlation);
                 }
@@ -128,6 +129,8 @@ public sealed class SecretProvisioner
                 return new(state, reason, correlation, reference);
             }
         }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.CheckViolation && error.MessageText == "CREDENTIAL_INELIGIBLE")
+        { return new("ineligible", "CREDENTIAL_INELIGIBLE", correlation); }
         catch (UnauthorizedAccessException) { return new("failed", "PROVISION_NOT_FOUND", correlation); }
         catch (PostgresException e) when (confirmedState == "failed" && e.SqlState == PostgresErrorCodes.UniqueViolation)
         { return new("conflict", "PROVISION_CONFLICT", correlation); }
