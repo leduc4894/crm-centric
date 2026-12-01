@@ -28,7 +28,7 @@ public sealed class SecretProvisioner
         SecretDirection direction, Guid operationId, ReadOnlyMemory<byte> secret, CancellationToken ct) =>
         RunAsync(issuer, subject, tenant, installation, direction, operationId, secret, ct);
 
-    private byte[] PayloadMac(Guid tenant, Guid operation, ReadOnlyMemory<byte> payload)
+    internal byte[] PayloadMac(Guid tenant, Guid operation, ReadOnlyMemory<byte> payload)
     {
         using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, macKey);
         hmac.AppendData(tenant.ToByteArray());
@@ -38,7 +38,7 @@ public sealed class SecretProvisioner
     }
 
     internal async Task<ProvisionResult> RunAsync(string issuer, string subject, Guid tenant, Guid installation,
-        SecretDirection direction, Guid operationId, ReadOnlyMemory<byte>? payload, CancellationToken ct)
+        SecretDirection direction, Guid operationId, ReadOnlyMemory<byte>? payload, CancellationToken ct, SecretReference? predecessor = null)
     {
         var correlation = Guid.NewGuid();
         if (!ValidManagementScope(issuer, subject, tenant, installation) || !Enum.IsDefined(direction)
@@ -58,8 +58,10 @@ public sealed class SecretProvisioner
                 await using var tx = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenant, ct);
                 var directionName = direction == SecretDirection.Inbound ? "inbound" : "outbound";
                 await using var intent = Command(connection,
-                    "SELECT * FROM platform.secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",
+                    predecessor.HasValue ? "SELECT * FROM platform.rotation_intent($1,$2,$3,$4,$5,$6,$7,$8,$9)"
+                        : "SELECT * FROM platform.secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",
                     tenant, installation, directionName, operationId, (object?)mac ?? DBNull.Value, issuer, subject, correlation);
+                if (predecessor is {} prior) intent.Parameters.Add(new NpgsqlParameter { Value = prior.Id });
                 intent.Parameters[4].NpgsqlDbType = NpgsqlDbType.Bytea;
                 string state;
                 await using (var reader = await intent.ExecuteReaderAsync(ct))
@@ -72,6 +74,7 @@ public sealed class SecretProvisioner
                 if (mac != null && !CryptographicOperations.FixedTimeEquals(mac, expected))
                     return new("conflict", "PROVISION_PAYLOAD_CONFLICT", correlation);
                 if (state == "active") return new(state, "OK", correlation, reference);
+                if (state == "quarantined") return new(state, "CREDENTIAL_OPERATOR_REQUIRED", correlation);
                 if (state == "revoked") return new(state, "PROVISION_REVOKED", correlation);
                 await using var claim = Command(connection, "SELECT platform.claim_secret_intent($1,$2,$3,$4,$5,$6)",
                     tenant, installation, reference.Id, issuer, subject, fence);

@@ -9,6 +9,7 @@ public static class DatabaseRoleGrants
         await ValidateAsync(connection, applicationRole, cancellationToken, requireContactSchema: true);
         var role = new NpgsqlCommandBuilder().QuoteIdentifier(applicationRole);
         await using var command = new NpgsqlCommand($"""
+            GRANT EXECUTE ON FUNCTION platform.rotation_intent(uuid,uuid,text,uuid,bytea,text,text,uuid,uuid), platform.manage_secret(uuid,uuid,uuid,text,text,boolean,uuid), platform.eligible_secret(uuid,uuid,uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.secret_intent(uuid,uuid,text,uuid,bytea,text,text,uuid), platform.claim_secret_intent(uuid,uuid,uuid,text,text,uuid), platform.finish_secret_intent(uuid,uuid,uuid,text,text,uuid,text,uuid) TO {role};
             GRANT EXECUTE ON FUNCTION platform.create_secret_binding(uuid,uuid,text,text,text,text,uuid), platform.read_secret_binding(uuid,uuid,uuid,text,text), platform.inbound_binding(uuid,text) TO {role};
             GRANT USAGE ON SCHEMA platform, crm, outbox TO {role};
@@ -57,6 +58,10 @@ public static class DatabaseRoleGrants
               FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
                 AND c.relname IN ('installations','credential_bindings')
             ) AND (
+              SELECT (count(*)=1 OR NOT @require_contact_schema)
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c WHERE c.oid=to_regclass('integration.credential_work_holds')
+            ) AND (
               -- Evaluate the login and every role it can assume, including non-inherited grants.
               SELECT bool_and(
                   NOT has_database_privilege(rolname, current_database(), 'CREATE')
@@ -75,7 +80,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('rotation_intent','manage_secret','eligible_secret','secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
@@ -85,7 +90,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE (n.nspname='integration' AND c.relname IN ('installations','credential_bindings') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                    WHERE (n.nspname='integration' AND c.relname IN ('installations','credential_bindings','credential_work_holds') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
                        OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))
