@@ -3,6 +3,7 @@ import { useAuth } from './auth/AuthProvider';
 import { App } from './App';
 import { ContactShell } from './contacts/ContactShell';
 import { CustomFieldsPage } from './settings/CustomFieldsPage';
+import { ConnectionsPage } from './connections/ConnectionsPage';
 import { contactIdPattern } from './contacts/crmClient';
 
 const rootRoute = createRootRoute({ component: App, notFoundComponent: NotFound });
@@ -19,7 +20,8 @@ function Detail() {
   return contactIdPattern.test(contactId) ? <ContactShell recordId={contactId} /> : <NotFound />;
 }
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/app/settings/custom-fields', component: CustomFieldsPage });
-const routeTree = rootRoute.addChildren([platformRoute, callbackRoute, contactsRoute, detailRoute, settingsRoute]);
+const connectionsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/app/connections', component: ConnectionsPage });
+const routeTree = rootRoute.addChildren([platformRoute, callbackRoute, contactsRoute, detailRoute, settingsRoute, connectionsRoute]);
 export function createAppRouter(history?: RouterHistory) {
   return createRouter({ routeTree, ...(history && { history }), defaultPreload: false });
 }

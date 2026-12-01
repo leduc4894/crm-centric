@@ -1,0 +1,121 @@
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useAuth, useAuthClient } from '../auth/AuthProvider';
+import { useTenant } from '../tenant/TenantProvider';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const tag = /^"v[1-9]\d*"$/;
+type Slot = 'outbound-api-key' | 'inbound-hmac';
+type Connection = { id: string; name: string; baseUrl: string; state: 'draft'; version: number };
+type Metadata = { slot: Slot; status: string; version: number; keyId: string | null };
+type Operation = { id: string; status: string; reasonToken?: string; correlationId?: string };
+type Scope = { tenantId: string; token: string; signal: AbortSignal; current(): boolean; secure: boolean; invalidate(id: string): void; denyMembership(id: string): void };
+class Failure extends Error { constructor(readonly reason: string, readonly correlation: string, readonly status: number) { super(reason); } }
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const reason = (v: unknown) => typeof v === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(v) ? v : 'WEB_CONNECTION_API_ERROR';
+const correlation = (v: unknown) => typeof v === 'string' && (uuid.test(v) || /^[0-9a-f]{32}$/i.test(v)) ? v : crypto.randomUUID();
+const slots: { id: Slot; name: string; help: string }[] = [
+  { id: 'outbound-api-key', name: 'API key', help: 'CRM gửi key này khi gọi ứng dụng ngoài.' },
+  { id: 'inbound-hmac', name: 'HMAC', help: 'Khóa base64 của 32 byte dùng để xác minh webhook.' },
+];
+export function ConnectionEditor(scope: Scope) {
+  const [connection, setConnection] = useState<Connection | null>(null);
+  const [items, setItems] = useState<Metadata[]>([]), [etag, setEtag] = useState<string | null>(null);
+  const [name, setName] = useState(''), [url, setUrl] = useState(''), [openId, setOpenId] = useState('');
+  const [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null), [notice, setNotice] = useState('');
+  const [operation, setOperation] = useState<Operation | null>(null);
+  const inputs = useRef<Record<Slot, HTMLInputElement | null>>({ 'outbound-api-key': null, 'inbound-hmac': null });
+  const lock = useRef(false);
+  async function request(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}) {
+    if (!scope.current() || scope.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    const timeout = AbortSignal.timeout(10000);
+    const response = await fetch('/api/v1/integrations/connections' + path, { method, signal: AbortSignal.any([scope.signal, timeout]), credentials: 'omit', redirect: 'error', cache: 'no-store', headers: { Authorization: 'Bearer ' + scope.token, 'X-Tenant-Id': scope.tenantId, Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (!scope.current() || scope.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    let data: unknown; try { data = await response.json(); } catch { data = null; }
+    if (!scope.current() || scope.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!response.ok) {
+      const problem = object(data) ? data : {};
+      const error = new Failure(reason(problem.reasonToken), correlation(problem.correlationId ?? response.headers.get('x-correlation-id')), response.status);
+      if (response.status === 401) scope.invalidate(error.correlation);
+      if (response.status === 403 && error.reason === 'TENANT_ACCESS_DENIED') scope.denyMembership(error.correlation);
+      throw error;
+    }
+    return { data, etag: response.headers.get('etag') };
+  }
+  function parseConnection(data: unknown): Connection {
+    if (!object(data) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || data.state !== 'draft' || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    return data as Connection;
+  }
+  async function refresh(id: string) {
+    const result = await request('/' + id + '/credentials');
+    if (!object(result.data) || !Array.isArray(result.data.items) || result.data.items.length > 2 || !result.data.items.every((v: unknown) => object(v) && slots.some(s => s.id === v.slot) && ['pending', 'active', 'revoked', 'retry_required'].includes(String(v.status)) && Number.isSafeInteger(v.version) && (v.version as number) > 0 && (v.keyId === null || (typeof v.keyId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.keyId)))) || !result.etag || !tag.test(result.etag)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    setItems(result.data.items as Metadata[]); setEtag(result.etag); setUncertain(false);
+  }
+  async function run(action: () => Promise<void>, ambiguous = false) {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setFailure(null); setNotice('');
+    try { await action(); } catch (error) {
+      if (!scope.current() || scope.signal.aborted) return;
+      const safe = error instanceof Failure ? error : new Failure('WEB_CONNECTION_NETWORK_ERROR', crypto.randomUUID(), 0);
+      setFailure(safe); if (ambiguous && (!safe.status || safe.status >= 500)) setUncertain(true);
+      if (safe.status === 412) setUncertain(true);
+    } finally { lock.current = false; if (scope.current() && !scope.signal.aborted) setBusy(false); }
+  }
+  function create(e: FormEvent) { e.preventDefault(); void run(async () => {
+    const result = await request('', 'POST', { name, baseUrl: url });
+    const value = parseConnection(result.data); setConnection(value); setOpenId(value.id); setName(''); setUrl(''); await refresh(value.id);
+  }, true); }
+  function open(e: FormEvent) { e.preventDefault(); if (!uuid.test(openId)) return; void run(async () => {
+    const result = await request('/' + openId); const value = parseConnection(result.data); setConnection(value); setItems([]); setEtag(null); setOperation(null); await refresh(value.id);
+  }); }
+  function mutate(slot: Slot, remove: boolean) {
+    if (!connection || !etag || !scope.secure || uncertain) return;
+    const input = inputs.current[slot]; const value = input?.value ?? ''; if (input) input.value = '';
+    if (!remove && !value) return;
+    void run(async () => {
+      const result = await request('/' + connection.id + '/credentials/' + slot, remove ? 'DELETE' : 'PUT', remove ? undefined : { slot, value }, { 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() });
+      if (!object(result.data) || typeof result.data.id !== 'string' || !uuid.test(result.data.id) || typeof result.data.status !== 'string') throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+      setOperation(result.data as Operation); await refresh(connection.id);
+    }, true);
+  }
+  function poll() { if (!connection || !operation) return; void run(async () => {
+    const result = await request('/' + connection.id + '/credential-operations/' + operation.id);
+    if (!object(result.data) || result.data.id !== operation.id || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(String(result.data.status))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    setOperation(result.data as Operation); await refresh(connection.id);
+  }); }
+  function test(slot: Slot) { if (!connection || !etag || uncertain) return; void run(async () => {
+    const result = await request('/' + connection.id + '/credentials/' + slot + '/test', 'POST', undefined, { 'If-Match': etag });
+    if (!object(result.data) || !['ready', 'unavailable', 'failed'].includes(String(result.data.status))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    setNotice('Kiểm tra: ' + result.data.status + ' · ' + reason(result.data.reasonToken) + ' · ' + correlation(result.data.correlationId));
+  }); }
+  return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p>Tạo kết nối trực tiếp tới API của ứng dụng. Kết nối mới luôn là bản nháp; lưu credential không kích hoạt luồng dữ liệu.</p>
+    <div className="contact-card"><form className="contact-form" onSubmit={create}><h3>Tạo kết nối</h3><label>Tên kết nối<input required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label><label>Base URL HTTPS<input required type="url" pattern="https://.*" maxLength={2048} value={url} onChange={e => setUrl(e.target.value)} /></label><button type="submit" disabled={busy || uncertain}>Tạo bản nháp</button></form></div>
+    <div className="contact-card"><form className="contact-form" onSubmit={open}><h3>Mở kết nối đã tạo</h3><p>Hiện chưa có danh sách kết nối. Dùng ID đã lưu để mở lại.</p><label>ID kết nối<input value={openId} onChange={e => setOpenId(e.target.value)} /></label><button disabled={busy || !uuid.test(openId)}>Mở kết nối</button></form></div>
+    {connection && <div className="contact-card"><h3>{connection.name}</h3><p>{connection.baseUrl}</p><p>ID: {connection.id} · Trạng thái: bản nháp</p><p>Credential được lưu riêng cho từng chiều; không hiển thị lại giá trị đã lưu.</p>
+      {!scope.secure && <p role="alert">Cần truy cập CRM qua HTTPS để nhập hoặc thu hồi credential.</p>}
+      {slots.map(slot => { const metadata = items.find(item => item.slot === slot.id); return <div className="contact-card" key={slot.id}><h4>{slot.name}</h4><p>{slot.help}</p><p>Trạng thái: {metadata?.status ?? 'chưa cấu hình'}{metadata && ` · phiên bản ${metadata.version}`}{metadata?.keyId && ` · key ID ${metadata.keyId}`}</p><label>{slot.name}<input type="password" autoComplete="new-password" ref={el => { inputs.current[slot.id] = el; }} /></label><div className="contact-actions"><button disabled={busy || !etag || !scope.secure || uncertain} onClick={() => mutate(slot.id, false)}>{metadata?.status === 'active' ? 'Đổi' : 'Lưu'} {slot.name}</button><button disabled={busy || !etag || !scope.secure || uncertain || !metadata || metadata.status === 'revoked'} onClick={() => mutate(slot.id, true)}>Thu hồi {slot.name}</button><button disabled={busy || !etag || uncertain || !metadata || metadata.status !== 'active'} onClick={() => test(slot.id)}>Kiểm tra {slot.name}</button></div></div>; })}
+      {operation && <p>Thao tác: {operation.status} {operation.reasonToken && `· ${reason(operation.reasonToken)} · ${correlation(operation.correlationId)}`} <button disabled={busy} onClick={poll}>Kiểm tra tiến độ</button></p>}
+      <button disabled={busy} onClick={() => void run(() => refresh(connection.id))}>Tải lại credential</button>
+    </div>}
+    {notice && <p role="status">{notice}</p>}{failure && <p role="alert">{failure.reason === 'DIRECT_RESTORE_FENCE_REQUIRED' ? 'Credential đang tạm khóa sau khôi phục; quản trị viên vận hành cần hoàn tất đối soát.' : 'Không thể hoàn tất thao tác.'} {failure.reason} · Mã đối soát: {failure.correlation}</p>}{uncertain && <p role="alert">Kết quả chưa chắc chắn hoặc dữ liệu đã thay đổi. Kiểm tra lại kết nối trước khi tiếp tục; không gửi lại tự động.</p>}
+  </section>;
+}
+function Session({ identity, tenantId }: { identity: string; tenantId: string }) {
+  const auth = useAuthClient(); const { state: owner } = useAuth(); const { denyMembership } = useTenant();
+  const [scope, setScope] = useState<Scope | null>(null);
+  useLayoutEffect(() => {
+    const token = auth?.getAccessToken(); if (!auth || !token) return;
+    const controller = new AbortController();
+    const current = () => { const state = auth.getSnapshot(); return !controller.signal.aborted && state === owner && state.status === 'authenticated' && JSON.stringify([state.issuer, state.subject]) === identity && auth.getAccessToken() === token; };
+    queueMicrotask(() => { if (current()) setScope({ tenantId, token, signal: controller.signal, current, secure: location.protocol === 'https:', invalidate: id => auth.invalidate(id), denyMembership }); });
+    return () => controller.abort();
+  }, [auth, owner, identity, tenantId, denyMembership]);
+  return scope ? <ConnectionEditor {...scope} /> : <p role="status">Đang tải…</p>;
+}
+export function ConnectionsPage() {
+  const { identity, selectedTenantId } = useTenant(); const { state } = useAuth();
+  const [session, setSession] = useState({ state, generation: 0 });
+  if (session.state !== state) setSession({ state, generation: session.generation + 1 });
+  if (!identity || !selectedTenantId) return null;
+  return <Session key={JSON.stringify([identity, selectedTenantId, session.generation])} identity={identity} tenantId={selectedTenantId} />;
+}
