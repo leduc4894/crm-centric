@@ -33,3 +33,16 @@ platform.commit_install_approval(uuid,uuid,bigint,text,text,bytea,text[],text,te
 Provision and confirm exactly one initial inbound credential using the [proof-key operator procedure](09-OPENBAO.md). The service rereads the persisted manifest, detached signature, exact receipt URL, canonical origin and operator key. It verifies the signature without retaining the evidence-read transaction. Finalization locks publisher trust before the installation, rechecks live eligibility and exact provenance, locks the confirmed credential, and atomically commits the grants, audit, revision and new challenge. A successful response is the materialized installation with a strong ETag and state pending_approval. Read back the installation after an uncertain commit. A retry with the former ETag returns 412 if the approval committed. Failure of the audit write rolls back all approval effects.
 
 The persisted challenge has a fresh nonce, operation ID, challenge ID, five-minute deadline and zero reserved sends. Initial approval permits no credential use or delivery by itself. The sender, receiver, revocation reconciliation and activation transaction are separate rollout gates. Every future claim, send and consume must recheck anchor revision/status, credential eligibility, approval binding, lifecycle and deadline. The stock local Compose bootstrap rejects extra database ACL grantees on warm startup. This topology and its ingress are operator-managed and have not been deployed.
+
+### Reconcile revoked publishers
+
+After migration 310, give a dedicated reconciliation login CONNECT on the database, USAGE on schema platform and EXECUTE on platform.reconcile_publisher_revocation(uuid). The application login must have no grant on this function. Mount the login configuration as a protected file and supply its path in `Revocation__DatabaseFile`. Run `Platform.DiscoveryWorker reconcile-revocation <tenant-uuid>` per tenant in the operator's complete inventory. Each invocation handles at most one installation and emits a safe status or reason and correlation ID. Reconciliation can run while discovery and installation creation are fenced. For a direct database poll, supply tenant_id as a psql variable containing the selected tenant UUID.
+
+~~~sql
+BEGIN;
+SELECT set_config('crm.tenant_id', :'tenant_id', true);
+SELECT platform.reconcile_publisher_revocation(:'tenant_id'::uuid);
+COMMIT;
+~~~
+
+Repeat after REVOCATION_APPLIED or REVOCATION_RETRY. REVOCATION_IDLE completes that tenant's current pass. A lost commit acknowledgement can be retried. Installation disablement advances the detail ETag, invalidates outstanding challenges and revokes binding leases and keys in the same transaction. Audit retains the initiating publisher revocation's correlation ID. The worker retains the publisher queue entry for other tenants and subsequent passes. No outbound request is sent.

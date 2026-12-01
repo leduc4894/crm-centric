@@ -259,6 +259,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             await Problem(replay, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
             using var repeat = await Approve(body, "\"v3\"");
             await Problem(repeat, HttpStatusCode.Conflict, "INSTALLATION_STATE_INVALID");
+            await ExerciseReconciliationAsync(admin, installation);
         }
         await using var count = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.approved'),
@@ -270,6 +271,78 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         await using var row = await count.ExecuteReaderAsync();
         Assert.True(await row.ReadAsync()); Assert.Equal(scenario == "approval" ? 1 : 0, row.GetInt64(0));
         Assert.Equal(scenario == "approval" ? 1 : 0, row.GetInt64(1)); Assert.Equal(0, row.GetInt64(2));
+    }
+
+    private async Task ExerciseReconciliationAsync(NpgsqlConnection admin, Guid installation)
+    {
+        var reconcilePassword = Guid.NewGuid().ToString("N");
+        await PostgresFixture.ExecuteAsync(admin, $"""
+            CREATE ROLE revocation_reconciler LOGIN PASSWORD '{reconcilePassword}';
+            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO revocation_reconciler;
+            GRANT USAGE ON SCHEMA platform TO revocation_reconciler;
+            GRANT EXECUTE ON FUNCTION platform.reconcile_publisher_revocation(uuid) TO revocation_reconciler;
+            """);
+        var reconcileLogin = new NpgsqlConnectionStringBuilder(db.AdminConnectionString)
+            { Username="revocation_reconciler", Password=reconcilePassword, Pooling=false };
+        async Task<string> Reconcile(Guid selected)
+        {
+            await using var session = new NpgsqlConnection(reconcileLogin.ConnectionString);
+            await session.OpenAsync();
+            await using var scope = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)",session);
+            scope.Parameters.AddWithValue(tenant.ToString()); await scope.ExecuteScalarAsync();
+            await using var run = new NpgsqlCommand("SELECT platform.reconcile_publisher_revocation($1)",session);
+            run.Parameters.AddWithValue(selected);
+            return (string)(await run.ExecuteScalarAsync())!;
+        }
+        Assert.Equal("REVOCATION_TENANT_INVALID", await Reconcile(other));
+        await using (var hold = await admin.BeginTransactionAsync())
+        {
+            await using var lockRow = new NpgsqlCommand("SELECT FROM integration.installations WHERE tenant_id=$1 AND id=$2 FOR UPDATE",admin,hold);
+            lockRow.Parameters.AddWithValue(tenant); lockRow.Parameters.AddWithValue(installation);
+            await lockRow.ExecuteNonQueryAsync();
+            var both = Task.WhenAll(Reconcile(tenant),Reconcile(tenant));
+            await using var observer = new NpgsqlConnection(db.AdminConnectionString);
+            await observer.OpenAsync();
+            await using var waiting = new NpgsqlCommand("""
+                SELECT count(*) FROM pg_stat_activity WHERE usename='revocation_reconciler' AND cardinality(pg_blocking_pids(pid))>0
+                """,observer);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while ((long)(await waiting.ExecuteScalarAsync(wait.Token))! != 2) await Task.Delay(25,wait.Token);
+            await hold.CommitAsync();
+            var outcomes = await both;
+            Assert.Contains("REVOCATION_APPLIED",outcomes);
+            Assert.Contains("REVOCATION_RETRY",outcomes);
+        }
+        Assert.Equal("REVOCATION_IDLE",await Reconcile(tenant));
+        var config = System.IO.Path.GetTempFileName();
+        try
+        {
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(config, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            await File.WriteAllTextAsync(config,reconcileLogin.ConnectionString);
+            var poll = await Fixtures.MigratorProcess.RunAsync(null,null,discoveryWorker:true,
+                arguments:["reconcile-revocation",tenant.ToString()],environment:new Dictionary<string,string?>
+                {
+                    ["Revocation__DatabaseFile"]=config,
+                    ["ConnectionStrings__DiscoveryVerifier"]=null,
+                    ["Integrations__InstallationProtocol"]=null
+                });
+            Assert.Equal(0,poll.ExitCode);
+            using var diagnostic = JsonDocument.Parse(poll.StandardOutput);
+            Assert.Equal("REVOCATION_IDLE",diagnostic.RootElement.GetProperty("status").GetString());
+            Assert.True(Guid.TryParse(diagnostic.RootElement.GetProperty("correlationId").GetString(),out _));
+        }
+        finally { File.Delete(config); }
+        await using var closed = new NpgsqlCommand("""
+            SELECT count(*) FROM integration.installations x JOIN integration.installation_challenges c
+                ON (c.tenant_id,c.installation_id)=(x.tenant_id,x.id)
+            JOIN integration.credential_bindings b ON (b.tenant_id,b.reference_id)=(c.tenant_id,c.credential_reference)
+            JOIN audit.entries a ON (a.tenant_id,a.target_id)=(x.tenant_id,x.id)
+            WHERE x.tenant_id=$1 AND x.id=$2 AND x.state='disabled' AND x.revision=4
+              AND c.status='invalidated' AND b.status='revoked' AND a.action='installation.publisher_revoked' AND a.actor_subject='revocation_reconciler'
+            """, admin);
+        closed.Parameters.AddWithValue(tenant);
+        closed.Parameters.AddWithValue(installation);
+        Assert.Equal(1L, await closed.ExecuteScalarAsync());
     }
 
     [Theory]
