@@ -23,6 +23,7 @@ internal static class DirectConnectionEndpoints
             return Results.Empty;
         });
         routes.MapPost("", CreateAsync);
+        routes.MapGet("", ListAsync);
         routes.MapGet("/{id}", ReadAsync);
     }
 
@@ -77,5 +78,24 @@ internal static class DirectConnectionEndpoints
             await commit();
             context.Response.Headers.ETag = MembershipPreconditions.Format(row.Version);
             await context.Response.WriteAsJsonAsync(row, context.RequestAborted);
+        }, TenantPermission.ActiveMembership, StoreError);
+
+    private static Task ListAsync(HttpContext context, IConfiguration configuration) =>
+        TenantEndpointTransaction.RunAsync(context, configuration, false, async (db, tx, tenant, commit) =>
+        {
+            var query = context.Request.Query;
+            if (query.Any(p => p.Key is not ("limit" or "cursor") || p.Value.Count != 1) ||
+                (query.ContainsKey("limit") && (!int.TryParse(query["limit"], out var parsedLimit) || parsedLimit < 1 || parsedLimit > 100)) ||
+                (query.ContainsKey("cursor") && !Guid.TryParseExact(query["cursor"], "D", out _)))
+            { await Error(context, 400, "REQUEST_INVALID"); return; }
+            var limit = query.ContainsKey("limit") ? int.Parse(query["limit"]!) : 25;
+            Guid? cursor = query.ContainsKey("cursor") ? Guid.ParseExact(query["cursor"]!, "D") : null;
+            var rows = await DirectConnectionStore.ListAsync(db, tx, tenant, cursor, limit + 1,
+                context.User.FindFirst("iss")!.Value, context.User.FindFirst("sub")!.Value, context.RequestAborted);
+            var more = rows.Count > limit;
+            if (more) rows.RemoveAt(limit);
+            await commit();
+            context.Response.Headers.CacheControl = "no-store";
+            await context.Response.WriteAsJsonAsync(new { items = rows, nextCursor = more ? rows[^1].Id.ToString("D") : null }, context.RequestAborted);
         }, TenantPermission.ActiveMembership, StoreError);
 }

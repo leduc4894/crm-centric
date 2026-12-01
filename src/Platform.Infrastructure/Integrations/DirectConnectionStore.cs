@@ -6,6 +6,20 @@ public sealed record DirectConnection(Guid Id, string Name, string BaseUrl, stri
 
 public static class DirectConnectionStore
 {
+    public static async Task<List<DirectConnection>> ListAsync(NpgsqlConnection db, NpgsqlTransaction tx, Guid tenant,
+        Guid? cursor, int limit, string issuer, string subject, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT * FROM platform.list_direct_connections($1,$2,$3,$4,$5)", db, tx);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)cursor ?? DBNull.Value });
+        cmd.Parameters.AddWithValue(limit);
+        cmd.Parameters.AddWithValue(issuer);
+        cmd.Parameters.AddWithValue(subject);
+        var items = new List<DirectConnection>();
+        await using var row = await cmd.ExecuteReaderAsync(ct);
+        while (await row.ReadAsync(ct)) items.Add(new(row.GetGuid(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetInt64(4)));
+        return items;
+    }
     public static async Task<Guid> CreateAsync(NpgsqlConnection db, NpgsqlTransaction tx, Guid tenant,
         string name, string url, string issuer, string subject, string correlation, CancellationToken ct)
     {

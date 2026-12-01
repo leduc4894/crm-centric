@@ -24,6 +24,7 @@ export function ConnectionEditor(scope: Scope) {
   const [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null), [notice, setNotice] = useState('');
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [connections, setConnections] = useState<Connection[]>([]), [nextCursor, setNextCursor] = useState<string | null>(null);
   const inputs = useRef<Record<Slot, HTMLInputElement | null>>({ 'outbound-api-key': null, 'inbound-hmac': null });
   const lock = useRef(false);
   async function request(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}) {
@@ -46,7 +47,7 @@ export function ConnectionEditor(scope: Scope) {
     return { data, etag: response.headers.get('etag') };
   }
   function parseConnection(data: unknown): Connection {
-    if (!object(data) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || data.state !== 'draft' || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    if (!object(data) || Object.keys(data).some(key => !['id', 'name', 'baseUrl', 'state', 'version'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || data.state !== 'draft' || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return data as Connection;
   }
   function parseOperation(data: unknown): Operation {
@@ -76,6 +77,15 @@ export function ConnectionEditor(scope: Scope) {
   function open(e: FormEvent) { e.preventDefault(); if (!uuid.test(openId)) return; void run(async () => {
     const result = await request('/' + openId); const value = parseConnection(result.data); clearSelection(); setConnection(value); await refresh(value.id);
   }); }
+  function list(cursor: string | null = null) { void run(async () => {
+    const result = await request(cursor ? '?cursor=' + encodeURIComponent(cursor) : '');
+    if (!object(result.data) || Object.keys(result.data).some(k => !['items', 'nextCursor'].includes(k)) || !Array.isArray(result.data.items) || result.data.items.length > 100 || !(result.data.nextCursor === null || (typeof result.data.nextCursor === 'string' && uuid.test(result.data.nextCursor)))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    const page = result.data.items.map(parseConnection);
+    setConnections(previous => cursor ? [...previous, ...page] : page); setNextCursor(result.data.nextCursor as string | null);
+  }); }
+  function select(value: Connection) { void run(async () => {
+    clearSelection(); setConnection(value); setOpenId(value.id); await refresh(value.id);
+  }); }
   function mutate(slot: Slot, remove: boolean) {
     if (!connection || !etag || !scope.secure || uncertain) return;
     const input = inputs.current[slot]; const value = input?.value ?? ''; if (input) input.value = '';
@@ -98,7 +108,7 @@ export function ConnectionEditor(scope: Scope) {
   if (!scope.secure) return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p role="alert">Cần truy cập CRM qua HTTPS để quản lý kết nối.</p></section>;
   return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p>Tạo kết nối trực tiếp tới API của ứng dụng. Kết nối mới luôn là bản nháp; lưu credential không kích hoạt luồng dữ liệu.</p>
     <div className="contact-card"><form className="contact-form" onSubmit={create}><h3>Tạo kết nối</h3><label>Tên kết nối<input required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label><label>Base URL HTTPS<input required type="url" pattern="https://.*" maxLength={2048} value={url} onChange={e => setUrl(e.target.value)} /></label><button type="submit" disabled={busy || uncertain}>Tạo bản nháp</button></form></div>
-    <div className="contact-card"><form className="contact-form" onSubmit={open}><h3>Mở kết nối đã tạo</h3><p>Hiện chưa có danh sách kết nối. Dùng ID đã lưu để mở lại.</p><label>ID kết nối<input value={openId} onChange={e => setOpenId(e.target.value)} /></label><button disabled={busy || !uuid.test(openId)}>Mở kết nối</button></form></div>
+    <div className="contact-card"><h3>Kết nối đã tạo</h3><button disabled={busy} onClick={() => list()}>Tải danh sách kết nối</button>{connections.map(value => <p key={value.id}>{value.name} · {value.baseUrl} <button disabled={busy} onClick={() => select(value)}>Mở {value.name}</button></p>)}{nextCursor && <button disabled={busy} onClick={() => list(nextCursor)}>Xem thêm</button>}<form className="contact-form" onSubmit={open}><label>ID kết nối<input value={openId} onChange={e => setOpenId(e.target.value)} /></label><button disabled={busy || !uuid.test(openId)}>Mở kết nối</button></form></div>
     {connection && <div className="contact-card"><h3>{connection.name}</h3><p>{connection.baseUrl}</p><p>ID: {connection.id} · Trạng thái: bản nháp</p><p>Credential được lưu riêng cho từng chiều; không hiển thị lại giá trị đã lưu.</p>
       {!scope.secure && <p role="alert">Cần truy cập CRM qua HTTPS để nhập hoặc thu hồi credential.</p>}
       {slots.map(slot => { const metadata = items.find(item => item.slot === slot.id); return <div className="contact-card" key={slot.id}><h4>{slot.name}</h4><p>{slot.help}</p><p>Trạng thái: {metadata?.status ?? 'chưa cấu hình'}{metadata && ` · phiên bản ${metadata.version}`}{metadata?.keyId && ` · key ID ${metadata.keyId}`}</p><label>{slot.name}<input type="password" autoComplete="new-password" ref={el => { inputs.current[slot.id] = el; }} /></label><div className="contact-actions"><button disabled={busy || !etag || !scope.secure || uncertain} onClick={() => mutate(slot.id, false)}>{metadata?.status === 'active' ? 'Đổi' : 'Lưu'} {slot.name}</button><button disabled={busy || !etag || !scope.secure || uncertain || !metadata || metadata.status === 'revoked'} onClick={() => mutate(slot.id, true)}>Thu hồi {slot.name}</button><button disabled={busy || !etag || uncertain || !metadata || metadata.status !== 'active'} onClick={() => test(slot.id)}>Kiểm tra {slot.name}</button></div></div>; })}

@@ -17,6 +17,65 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
     private const string Body = """{"name":"Trading","baseUrl":"https://api.example.test"}""";
 
     [Fact]
+    public async Task ListIsTenantScopedPaginatedAndContainsOnlyMetadata()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        }
+        using var foreignCreated = await Send(HttpMethod.Post, Path, Body, subject: "other", selected: other.ToString(), scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, foreignCreated.StatusCode);
+        var ids = new HashSet<Guid>(); string? cursor = null;
+        do
+        {
+            using var page = await Send(HttpMethod.Get, Path + "?limit=1" + (cursor is null ? "" : "&cursor=" + cursor), subject: "agent", scope: Scope);
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            using var json = JsonDocument.Parse(await page.Content.ReadAsStringAsync());
+            var items = json.RootElement.GetProperty("items");
+            Assert.Equal(1, items.GetArrayLength());
+            var item = items[0];
+            Assert.Equal(new[] { "baseUrl", "id", "name", "state", "version" }, item.EnumerateObject().Select(p => p.Name).Order().ToArray());
+            Assert.True(ids.Add(item.GetProperty("id").GetGuid()));
+            cursor = json.RootElement.GetProperty("nextCursor").GetString();
+        } while (cursor is not null);
+        Assert.Equal(3, ids.Count);
+        using var foreign = await Send(HttpMethod.Get, Path, subject: "other", selected: other.ToString(), scope: Scope);
+        using var foreignJson = JsonDocument.Parse(await foreign.Content.ReadAsStringAsync());
+        Assert.DoesNotContain(foreignJson.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid(), ids);
+        using var inactive = await Send(HttpMethod.Get, Path, subject: "revoked", scope: Scope);
+        await Problem(inactive, HttpStatusCode.Forbidden, "TENANT_ACCESS_DENIED");
+        using var noScope = await Send(HttpMethod.Get, Path);
+        await Problem(noScope, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+        foreach (var query in new[] { "?limit=0", "?limit=101", "?cursor=invalid" })
+        {
+            using var bad = await Send(HttpMethod.Get, Path + query, scope: Scope);
+            await Problem(bad, HttpStatusCode.BadRequest, "REQUEST_INVALID");
+        }
+    }
+
+    [Fact]
+    public async Task ListMigrationRollbackAndUpgradePreserveConnections()
+    {
+        using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
+        await using var context = new PlatformDbContext(options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201061000_DirectProbeRevocationFence");
+        Assert.Equal(1, await Count("integration.direct_connections", tenant));
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(owner, new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString).Username!, CancellationToken.None);
+        using var list = await Send(HttpMethod.Get, Path, scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
     public async Task CreateAndReadAuditedDraftWithoutDialingDestination()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

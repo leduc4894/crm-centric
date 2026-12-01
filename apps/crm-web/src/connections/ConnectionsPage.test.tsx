@@ -5,6 +5,17 @@ import { ConnectionEditor } from './ConnectionsPage';
 
 const id = '10000000-0000-4000-8000-000000000001';
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+it('lists direct connections and opens the selected connection', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/v1/integrations/connections') return Response.json({ items: [{ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }], nextCursor: null });
+    if (url.endsWith('/credentials')) return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+    return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tải danh sách kết nối' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Mở LMS' }));
+  expect(await screen.findByLabelText('API key')).toBeTruthy();
+});
 it('creates a draft and clears a masked credential immediately after submission', async () => {
   let finish: ((value: Response) => void) | undefined;
   let write: RequestInit | undefined;
