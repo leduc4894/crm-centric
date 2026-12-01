@@ -231,6 +231,7 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
         await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
         await using(var drop=new NpgsqlCommand("ALTER TABLE integration.direct_credential_operations DROP COLUMN expected_version",c)) await drop.ExecuteNonQueryAsync();
         await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
         var result=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]);
         Assert.Equal("reserved",result.Status);Assert.NotNull(result.Operation);
     }
@@ -265,6 +266,47 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
         await using(var grant=new NpgsqlCommand($"GRANT {Integration.Fixtures.PostgresFixture.Quote(db.ApplicationRole)} TO \"{role}\"",admin)) await grant.ExecuteNonQueryAsync();
         var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync());
         Assert.Equal("DIRECT_CREDENTIAL_ACL_INVALID",error.MessageText);
+    }
+
+    [Fact]
+    public async Task UpgradeRevokesUnexpectedFunctionGranteeEvenWhenItCanCreateConnections()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201051000_DirectCredentialLedger");
+        var role="ledger_named_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
+        await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text),platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text) TO \"{role}\"",c)) await grant.ExecuteNonQueryAsync();
+        await migrator.MigrateAsync();
+        await using var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text)','EXECUTE')",c);
+        check.Parameters.AddWithValue(role);
+        Assert.Equal(false,await check.ExecuteScalarAsync());
+        // The migrator subsequently grants only the configured application login.
+        await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
+        var id=await CreateDraft();
+        Assert.Equal("reserved",(await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32])).Status);
+    }
+
+    [Fact]
+    public async Task Applied520GetsForwardFixWithoutTrustingOtherFunctionGrants()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201052000_DirectCredentialLedgerHardening");
+        var role="ledger_forward_"+Guid.NewGuid().ToString("N");
+        await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
+        await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text),platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text) TO \"{role}\"",c)) await grant.ExecuteNonQueryAsync();
+        await migrator.MigrateAsync();
+        await using var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text)','EXECUTE')",c);
+        check.Parameters.AddWithValue(role);Assert.Equal(false,await check.ExecuteScalarAsync());
+        await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
+        var id=await CreateDraft();Assert.Equal("reserved",(await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32])).Status);
     }
 
     [Fact]

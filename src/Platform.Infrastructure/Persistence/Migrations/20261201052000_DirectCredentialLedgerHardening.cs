@@ -22,7 +22,12 @@ public sealed class DirectCredentialLedgerHardening : Migration
         END $m$;
         ALTER TABLE integration.direct_credential_operations FORCE ROW LEVEL SECURITY;
         {{DirectCredentialLedger.ReserveRoutine}}
+        {{HardenAcl}}
+        """);
+
+    internal const string HardenAcl = """
         DO $acl$
+        DECLARE entry record;
         BEGIN
           IF EXISTS (
             SELECT FROM pg_catalog.pg_class r
@@ -34,22 +39,28 @@ public sealed class DirectCredentialLedgerHardening : Migration
             CROSS JOIN LATERAL pg_catalog.aclexplode(c.attacl) a
             WHERE r.oid IN ('integration.direct_credential_operations'::regclass,'integration.direct_credential_bindings'::regclass)
               AND a.grantee<>r.relowner
-          ) OR EXISTS (
-            SELECT FROM pg_catalog.pg_proc p
+          ) THEN RAISE EXCEPTION 'DIRECT_CREDENTIAL_ACL_INVALID' USING ERRCODE='42501'; END IF;
+
+          -- No database function or role name is an authority for guessing the app login.
+          -- Remove all non-owner grants. The migrator later grants only its configured,
+          -- validated application role via DatabaseRoleGrants.ApplyAsync.
+          FOR entry IN
+            SELECT DISTINCT p.oid::regprocedure AS signature,a.grantee
+            FROM pg_catalog.pg_proc p
             CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
             WHERE p.oid IN ('platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text)'::regprocedure,
               'platform.poll_direct_credential(uuid,uuid,uuid,text,text)'::regprocedure,
               'platform.list_direct_credentials(uuid,uuid,text,text)'::regprocedure)
               AND a.grantee<>p.proowner
-              AND (a.grantee=0 OR a.is_grantable OR EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=a.grantee OR m.roleid=a.grantee) OR NOT EXISTS (
-                SELECT FROM pg_catalog.pg_proc d
-                CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(d.proacl,pg_catalog.acldefault('f',d.proowner))) da
-                WHERE d.oid='platform.create_direct_connection(uuid,text,text,text,text,text)'::regprocedure
-                  AND da.grantee=a.grantee AND da.privilege_type='EXECUTE' AND NOT da.is_grantable
-              ))
-          ) THEN RAISE EXCEPTION 'DIRECT_CREDENTIAL_ACL_INVALID' USING ERRCODE='42501'; END IF;
+          LOOP
+            IF entry.grantee<>0 AND EXISTS (
+                SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=entry.grantee OR m.roleid=entry.grantee
+            ) THEN RAISE EXCEPTION 'DIRECT_CREDENTIAL_ACL_INVALID' USING ERRCODE='42501'; END IF;
+            EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %s CASCADE',entry.signature,
+              CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident((SELECT rolname FROM pg_catalog.pg_roles WHERE oid=entry.grantee)) END);
+          END LOOP;
         END $acl$;
-        """);
+        """;
 
     protected override void Down(MigrationBuilder migrations) => migrations.Sql("""
         LOCK TABLE integration.direct_credential_operations IN ACCESS EXCLUSIVE MODE;
