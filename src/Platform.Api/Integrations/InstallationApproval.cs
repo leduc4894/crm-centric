@@ -2,7 +2,6 @@ using System.Text.Json;
 using Npgsql;
 using Platform.Api.Crm;
 using Platform.Api.Identity;
-using Platform.Infrastructure.Configuration;
 using Platform.Infrastructure.Integrations;
 
 namespace Platform.Api.Integrations;
@@ -24,23 +23,30 @@ internal static partial class InstallationEndpoints
         Guid tenant = default;
         async Task<bool> CheckAsync()
         {
-            var eligible = false;
+            var read = false;
+            (long Revision, bool Eligible)? status = null;
             await TenantEndpointTransaction.RunAsync(ctx, config, false, async (connection, tx, selected, commit) =>
             {
-                var rows = await ReadAsync(ctx, connection, tx, selected, id, null, 1);
-                if (rows.Count == 0) { await Error(ctx, 404, "NOT_FOUND"); return; }
-                var precondition = MembershipPreconditions.Parse(ctx.Request.Headers.IfMatch, out var expected);
-                if (precondition == MembershipPreconditionResult.Missing) { await Error(ctx, 428, "PRECONDITION_REQUIRED"); return; }
-                if (precondition == MembershipPreconditionResult.Invalid) { await Error(ctx, 400, "PRECONDITION_INVALID"); return; }
-                if (rows[0].Revision != expected) { await Error(ctx, 412, "VERSION_CONFLICT"); return; }
-                if (rows[0].Detail.GetProperty("state").GetString() != "pending_approval")
-                { await Error(ctx, 409, "INSTALLATION_STATE_INVALID"); return; }
+                await using var command = new NpgsqlCommand("SELECT * FROM platform.installation_approval_status(@t,@i,@iss,@sub)", connection, tx);
+                command.Parameters.AddWithValue("t", selected);
+                command.Parameters.AddWithValue("i", id);
+                Actor(command, ctx);
+                await using (var row = await command.ExecuteReaderAsync(ct))
+                {
+                    if (await row.ReadAsync(ct)) status = (row.GetInt64(0), row.GetBoolean(1));
+                }
                 await commit();
                 tenant = selected;
-                revision = expected;
-                eligible = true;
+                read = true;
             }, TenantPermission.IntegrationsInstall, "INSTALL_REQUEST_UNAVAILABLE");
-            return eligible;
+            if (!read) return false;
+            if (status is not {} current) { await Error(ctx, 404, "NOT_FOUND"); return false; }
+            var precondition = MembershipPreconditions.Parse(ctx.Request.Headers.IfMatch, out revision);
+            if (precondition == MembershipPreconditionResult.Missing) { await Error(ctx, 428, "PRECONDITION_REQUIRED"); return false; }
+            if (precondition == MembershipPreconditionResult.Invalid) { await Error(ctx, 400, "PRECONDITION_INVALID"); return false; }
+            if (current.Revision != revision) { await Error(ctx, 412, "VERSION_CONFLICT"); return false; }
+            if (!current.Eligible) { await Error(ctx, 409, "INSTALLATION_STATE_INVALID"); return false; }
+            return true;
         }
         if (!await CheckAsync()) return;
         var body = await ContactEndpoints.ReadAuthorizedBodyAsync(ctx, config, TenantPermission.IntegrationsInstall);
