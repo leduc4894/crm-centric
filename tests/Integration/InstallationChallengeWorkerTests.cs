@@ -338,10 +338,19 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
     [InlineData("activation", "INSTALLATION_ACTIVATED")]
     [InlineData("retry", "CHALLENGE_RETRY_PENDING")]
     [InlineData("expiry", "CHALLENGE_EXPIRED")]
+    [InlineData("crashedExpiry", "CHALLENGE_EXPIRED")]
+    [InlineData("crashedExhaustion", "CHALLENGE_RETRIES_EXHAUSTED")]
     public async Task Lost_acknowledgement_recovers_recorded_outcome_without_another_send(string scenario, string expected)
     {
         var op = await ApproveAsync();
-        if (scenario == "expiry")
+        var crashedReservations = scenario switch { "crashedExpiry" => 1, "crashedExhaustion" => 3, _ => 0 };
+        Guid? abandonedFence = null;
+        for (var i = 0; i < crashedReservations; i++)
+        {
+            abandonedFence = Assert.IsType<Guid>(await DispatchSql("SELECT lease FROM platform.reserve_initial_challenge($1,gen_random_uuid())", tenant));
+            await Sql("UPDATE integration.installation_challenges SET lease_until=clock_timestamp() WHERE tenant_id=$1 AND operation_id=$2", tenant, op);
+        }
+        if (scenario is "expiry" or "crashedExpiry")
             await Sql("UPDATE integration.installation_challenges SET issued_at=0,expires_at=300 WHERE tenant_id=$1 AND operation_id=$2", tenant, op);
         await Sql("""
             CREATE FUNCTION integration.hold_activation_commit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -385,9 +394,14 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             Assert.NotEqual(fence, Assert.IsType<Guid>(nextFence));
             Assert.Equal(result.CorrelationId, await DispatchSql("SELECT correlation FROM platform.initial_challenge_result($1,$2,$3) WHERE reason='CHALLENGE_RETRY_PENDING'", tenant, op, fence));
         }
-        var sends = scenario == "expiry" ? 0 : 1;
+        if (abandonedFence is Guid stale)
+        {
+            Assert.Equal(result.CorrelationId, await Sql("SELECT closed_correlation FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op));
+            Assert.Null(await DispatchSql("SELECT reason FROM platform.initial_challenge_result($1,$2,$3)", tenant, op, stale));
+        }
+        var sends = scenario is "activation" or "retry" ? 1 : 0;
         Assert.Equal(sends, remote.Requests);
-        Assert.Equal(scenario == "retry" ? 2 : sends, await Sql("SELECT attempts FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op));
+        Assert.Equal(scenario == "retry" ? 2 : sends + crashedReservations, await Sql("SELECT attempts FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op));
         Assert.Equal(scenario == "activation" ? 1L : 0L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.activated'", tenant));
 
     }

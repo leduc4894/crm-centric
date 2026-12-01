@@ -67,3 +67,11 @@ Lost-commit tests withheld real PostgreSQL commit replies after a retry, a termi
 Changed migration 340 (local, unreleased), InstallationChallengeWorker, InstallationChallengeWorkerTests and the operator runbook. No public contract change. The strengthened two-job and lost-ack tests passed 5/5. Branch acceptance, remote testing and the patched production OpenBao gate remain as recorded above.
 
 Release builds of the migrator and CLI passed. The integration filter `FullyQualifiedName~Healthy_approval_prepares|FullyQualifiedName~Lost_acknowledgement|FullyQualifiedName~MigrationTests` passed 12/12 in 2m01s. The final scheduling order was separately checked with `FullyQualifiedName~Healthy_approval_prepares` (2/2). Staged whitespace checks passed.
+
+## Crashed reservation closure verification
+
+The round-two review raised a possible loss of a terminal outcome when a crashed worker left an older fence. The reserve function in c4ba732 already clears the abandoned fence within the transaction that records the terminal reason and closure correlation. Two new real PostgreSQL/OpenBao tests drop the commit reply after one abandoned reservation reaches the deadline or three abandoned reservations exhaust the budget. Both check the recovered correlation, the exact number of charged attempts, zero peer requests, zero activation audits, and rejection of the abandoned fence.
+
+On c4ba732 both cases passed. A temporary isolated database mutation that preserved the old fence made both return CHALLENGE_OUTCOME_UNKNOWN. The mutation was removed. Only the integration tests and handoff require repository changes.
+
+Final verification with `.local/ci-dotnet/dotnet test tests/Integration -c Release --no-restore --filter FullyQualifiedName~Lost_acknowledgement` passed 5/5. The runtime and release gates are unchanged.
