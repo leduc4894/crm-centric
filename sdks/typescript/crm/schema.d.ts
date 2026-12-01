@@ -729,7 +729,7 @@ export interface paths {
         };
         /**
          * List direct connections for the selected tenant
-         * @description Ordered by ID; use nextCursor to continue. Concurrent changes may appear on later requests.
+         * @description Ordered by ID; use nextCursor to continue. This is not a snapshot: concurrent inserts with lower IDs may be omitted from the current traversal. The cursor is only a seek position, not an authorization token; tenant access is checked independently on every request.
          */
         get: operations["listDirectConnections"];
         put?: never;

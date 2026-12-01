@@ -31,31 +31,6 @@ public sealed class ApiDirectConnectionsClient : IApiDirectConnectionsClient
     }
 
     /// <summary>
-    /// List direct connections for the selected tenant
-    /// </summary>
-    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
-    /// <param name="limit">The limit parameter. Default: 25.</param>
-    /// <param name="cursor">The cursor parameter.</param>
-    /// <param name="cancellationToken">A cancellation token.</param>
-    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
-    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
-    public ValueTask<ListDirectConnectionsResponse> ListDirectConnectionsAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.GetApiV1IntegrationsConnectionsLimit.Source limit = default, Crm.Client.Models.JsonUuid.Source cursor = default, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
-    {
-        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
-        Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
-        ListDirectConnectionsRequest request = new(XTenantIdValue)
-        {
-            Limit = limit.IsUndefined ? ParsedJsonDocument<Crm.Client.Models.GetApiV1IntegrationsConnectionsLimit>.NumberConstant([.."25"u8]) : (Crm.Client.Models.GetApiV1IntegrationsConnectionsLimit)Crm.Client.Models.GetApiV1IntegrationsConnectionsLimit.CreateBuilder(workspace, limit, 30).RootElement,
-            Cursor = cursor.IsUndefined ? default : (Crm.Client.Models.JsonUuid)Crm.Client.Models.JsonUuid.CreateBuilder(workspace, cursor, 30).RootElement,
-        }
-        ;
-
-        request.Validate(validationMode);
-
-        return SendAsyncCore<ListDirectConnectionsRequest, ListDirectConnectionsResponse>(workspace, request, responseValidationMode, cancellationToken);
-    }
-
-    /// <summary>
     /// Create a draft direct connection
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>

@@ -2523,9 +2523,13 @@ paths:
   /api/v1/integrations/connections:
     get:
       operationId: listDirectConnections
-      tags: [DirectConnections]
+      tags: [DirectConnectionListing]
       summary: List direct connections for the selected tenant
-      description: Ordered by ID; use nextCursor to continue. Concurrent changes may appear on later requests.
+      description: >-
+        Ordered by ID; use nextCursor to continue. This is not a snapshot: concurrent
+        inserts with lower IDs may be omitted from the current traversal. The cursor
+        is only a seek position, not an authorization token; tenant access is checked
+        independently on every request.
       x-required-scopes: [integrations.install]
       parameters:
       - $ref: '#/components/parameters/TenantContext'

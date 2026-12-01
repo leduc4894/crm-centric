@@ -62,6 +62,9 @@ class DirectConnectionConsumerTests(unittest.TestCase):
         import yaml
         api = yaml.safe_load((SCHEMA.parent / "crm-api.openapi.yaml").read_text())
         op = api["paths"]["/api/v1/integrations/connections"]["get"]
+        self.assertEqual(["DirectConnectionListing"], op["tags"])
+        self.assertIn("omitted", op["description"])
+        self.assertIn("not an authorization", op["description"])
         self.assertEqual(["integrations.install"], op["x-required-scopes"])
         params = {p.get("name"): p for p in op["parameters"] if "name" in p}
         self.assertEqual(100, params["limit"]["schema"]["maximum"])
