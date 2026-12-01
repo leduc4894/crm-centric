@@ -104,6 +104,10 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
     [InlineData("supersede")]
     public async Task Receipt_rotation_stages_only_the_replacement_for_operator_confirmation(string scenario)
     {
+        var historicalOperation = Guid.NewGuid();
+        var historical = await Service().ProvisionAsync("issuer", "subject", tenant, installation, SecretDirection.Inbound,
+            historicalOperation, RandomNumberGenerator.GetBytes(32), default);
+        var unrelated = Assert.IsType<SecretReference>(historical.Reference);
         var approved = await ApproveAsync();
         await using var db = await WorkerLogin();
         await using var receiver = SignedReceiver(() => Task.CompletedTask);
@@ -119,7 +123,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             SecretDirection.Inbound, replacement, fresh, default);
         Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED", staged.Reason);
         var reference = Assert.IsType<SecretReference>(staged.Reference);
-        await using var authority = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        await using var authority = await ProofConfirmationLogin();
         var verifier = new PendingProofKeyVerifier(authority, Store, key);
         Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, reference.Id, replacement, fresh, default)).State);
         Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
@@ -159,6 +163,12 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             return;
         }
         Assert.Equal("INSTALLATION_ACTIVATED", outcome.Reason);
+        var bindings = new SecretBindingStore(database);
+        Assert.Equal("ineligible", (await bindings.LookupInboundAsync(installation, historicalOperation.ToString(), default)).Binding?.Status);
+        Assert.Equal("ineligible", (await bindings.ReadAsync("issuer", "subject", tenant, installation, unrelated, default)).Binding?.Status);
+        Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, unrelated, default)).Status);
+        Assert.Equal("active", (await bindings.LookupInboundAsync(installation, replacement.ToString(), default)).Binding?.Status);
+        Assert.Equal("active", (await bindings.LookupInboundAsync(installation, operation.ToString(), default)).Binding?.Status);
         Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
         Assert.Equal(true, await Sql("""
             SELECT expires_at BETWEEN clock_timestamp()+interval '23 hours 59 minutes' AND clock_timestamp()+interval '24 hours'
@@ -540,6 +550,21 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
             proof = Convert.ToHexStringLower(HMACSHA256.HashData(signingKey ?? value, Encoding.ASCII.GetBytes(frame)))
         });
     });
+
+    private async Task<NpgsqlDataSource> ProofConfirmationLogin()
+    {
+        await using var admin = new NpgsqlConnection(postgres.AdminConnectionString);
+        await admin.OpenAsync();
+        var password = Guid.NewGuid().ToString("N");
+        await PostgresFixture.ExecuteAsync(admin, $"""
+            CREATE ROLE rotation_verifier LOGIN PASSWORD '{password}';
+            GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO rotation_verifier;
+            GRANT USAGE ON SCHEMA platform TO rotation_verifier;
+            GRANT EXECUTE ON FUNCTION platform.confirm_pending_proof_key(uuid,uuid,uuid,uuid,bytea,uuid) TO rotation_verifier;
+            """);
+        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
+            { Username = "rotation_verifier", Password = password, Pooling = false }.ConnectionString);
+    }
 
     private string? dispatchPassword;
     private async Task<NpgsqlDataSource> WorkerLogin(int? port = null)
