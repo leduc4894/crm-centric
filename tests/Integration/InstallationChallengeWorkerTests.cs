@@ -98,6 +98,31 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
     }
 
     [Fact]
+    public async Task Receipt_rotation_stages_only_the_replacement_for_operator_confirmation()
+    {
+        var approved = await ApproveAsync();
+        await using var db = await WorkerLogin();
+        await using var receiver = SignedReceiver(() => Task.CompletedTask);
+        await receiver.StartAsync();
+        var worker = new InstallationChallengeWorker(db, receiver.Policy(privateOrigin: true));
+        Assert.Equal("INSTALLATION_ACTIVATED", (await worker.ProcessAsync(tenant, default)).Reason);
+        var previous = SecretReference.Restore((Guid)(await Sql(
+            "SELECT credential_reference FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, approved))!);
+        var lifecycle = new SecretLifecycle(database, Store, Service());
+        var replacement = Guid.NewGuid();
+        var fresh = RandomNumberGenerator.GetBytes(32);
+        var staged = await lifecycle.RotateAsync("issuer", "subject", tenant, installation, previous,
+            SecretDirection.Inbound, replacement, fresh, default);
+        Assert.Equal("PROOF_KEY_CONFIRMATION_REQUIRED", staged.Reason);
+        var reference = Assert.IsType<SecretReference>(staged.Reference);
+        await using var authority = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        var verifier = new PendingProofKeyVerifier(authority, Store, key);
+        Assert.Equal("proof_ready", (await verifier.ConfirmAsync(tenant, installation, reference.Id, replacement, fresh, default)).State);
+        Assert.Equal(SecretStatus.Denied, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default)).Status);
+        Assert.Equal(SecretStatus.Success, (await lifecycle.ReadAsync("issuer", "subject", tenant, installation, previous, default)).Status);
+    }
+
+    [Fact]
     public async Task Dispatch_login_cannot_declare_verified_without_receiver_evidence()
     {
         var op = await ApproveAsync();
