@@ -27,7 +27,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         return (connection,new OpenBaoIdentity(bao.Address,bao.Authority,"direct-writer",roleId.GetProperty("data").GetProperty("role_id").GetString()!,wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!));
     }
 
-    private async Task<NpgsqlDataSource> CreateWorkerAsync()
+    private async Task<NpgsqlDataSource> CreateWorkerAsync(int maxPoolSize=100, int timeout=15)
     {
         var login = "direct_worker_"+Guid.NewGuid().ToString("N");
         var password = Guid.NewGuid().ToString("N");
@@ -35,7 +35,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         await using (var cmd=new NpgsqlCommand($"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {PostgresFixture.Quote(login)}", adminDb)) await cmd.ExecuteNonQueryAsync();
         await using (var owner=new NpgsqlConnection(postgres.MigrationConnectionString))
         { await owner.OpenAsync(); await Platform.Infrastructure.Persistence.DirectWorkerRoleGrants.ApplyAsync(owner,login,postgres.ApplicationRole,default); }
-        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password}.ConnectionString);
+        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString){Username=login,Password=password,MaxPoolSize=maxPoolSize,Timeout=timeout}.ConnectionString);
     }
 
     [Fact]
@@ -657,6 +657,57 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             var recovery=new DirectCredentialProvisioner(worker,worker,(_,_,_)=>fail,key);
             var result=await recovery.ReconcileAsync(tenant,connection,pending.OperationId!.Value,default);
             Assert.Equal("revoked",result.State);
+        }
+    }
+
+    [Fact]
+    public async Task WorkerTenantSourcePaginatesAllTenantsWithoutDirectTableAccess()
+    {
+        var second=Guid.NewGuid(); var third=Guid.NewGuid();
+        await Sql("SELECT platform.create_tenant_with_owner($1,'Second','issuer','subject','test')",second);
+        await Sql("SELECT platform.create_tenant_with_owner($1,'Third','issuer','subject','test')",third);
+        await Sql("UPDATE platform.tenants SET status='suspended' WHERE id=$1",third);
+        await using var worker=await CreateWorkerAsync();
+        var source=new DirectCredentialTenantSource(worker,2);
+        var seen=new List<Guid>();
+        await foreach(var item in source.EnumerateAsync(default)) seen.Add(item);
+        Assert.Equal(new[]{tenant,second,third}.Order(),seen.Order());
+        await using var db=await worker.OpenConnectionAsync();
+        await using var denied=new NpgsqlCommand("SELECT id FROM platform.tenants",db);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync()); Assert.Equal("42501",error.SqlState);
+        await using var app=await database.OpenConnectionAsync();
+        await using var forbidden=new NpgsqlCommand("SELECT * FROM platform.list_direct_worker_tenants(NULL,2)",app);
+        error=await Assert.ThrowsAsync<PostgresException>(()=>forbidden.ExecuteNonQueryAsync()); Assert.Equal("42501",error.SqlState);
+    }
+
+    [Fact]
+    public async Task StreamedTenantWorkerRecoversWithoutHoldingTenantEnumerationConnection()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync(1,2);
+            var initial=new DirectCredentialProvisioner(database,worker,(_,_,_)=>new LoseFirstWriteReply(store),key);
+            var pending=await initial.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            Assert.Equal("retry_required",pending.State);
+            var recovery=new DirectCredentialProvisioner(worker,worker,(_,_,_)=>store,key);
+            var runner=new DirectCredentialRecoveryWorker(recovery,new DirectCredentialCleanup(worker,(_,_,_)=>throw new InvalidOperationException()),NullLogger<DirectCredentialRecoveryWorker>.Instance);
+            var source=new DirectCredentialTenantSource(worker,1);
+            using var stop=new CancellationTokenSource();
+            var running=runner.RunStreamAsync(source.EnumerateAsync,TimeSpan.FromSeconds(30),stop.Token);
+            try
+            {
+                var until=DateTime.UtcNow.AddSeconds(15); object? state=null;
+                while (DateTime.UtcNow<until)
+                {
+                    state=await Sql("SELECT state FROM integration.direct_credential_operations WHERE tenant_id=$1 AND connection_id=$2 AND id=$3",tenant,connection,pending.OperationId!.Value);
+                    if ((string?)state=="published") break;
+                    if (running.IsCompleted) await running;
+                    await Task.Delay(100);
+                }
+                Assert.Equal("published",state);
+            }
+            finally { stop.Cancel(); try { await running; } catch(OperationCanceledException) { } }
         }
     }
 

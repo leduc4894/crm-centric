@@ -115,7 +115,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
-                      AND p.proname IN ('claim_direct_credential','publish_direct_credential','retry_direct_credential','direct_credential_cleanup_slot','expire_direct_credential','direct_cleanup_candidates','direct_recovery_metadata','direct_recovery_candidates','direct_recovery_terminal')
+                      AND p.proname IN ('claim_direct_credential','publish_direct_credential','retry_direct_credential','direct_credential_cleanup_slot','expire_direct_credential','direct_cleanup_candidates','direct_recovery_metadata','direct_recovery_candidates','direct_recovery_terminal','list_direct_worker_tenants')
                       AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (

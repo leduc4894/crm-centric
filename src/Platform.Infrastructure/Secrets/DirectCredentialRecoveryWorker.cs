@@ -55,4 +55,25 @@ public sealed class DirectCredentialRecoveryWorker(DirectCredentialProvisioner p
             }
         } while (await timer.WaitForNextTickAsync(ct));
     }
+    public async Task RunStreamAsync(Func<CancellationToken, IAsyncEnumerable<Guid>> tenants, TimeSpan interval, CancellationToken ct)
+    {
+        if (interval < TimeSpan.FromSeconds(30)) throw new ArgumentOutOfRangeException(nameof(interval));
+        using var timer = new PeriodicTimer(interval);
+        do
+        {
+            try
+            {
+                await foreach (var tenant in tenants(ct).WithCancellation(ct))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try { await RunTenantAsync(tenant,ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                    { logger.LogWarning("Direct credential recovery tenant failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_TENANT_RECOVERY_UNAVAILABLE", Guid.NewGuid()); }
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            { logger.LogWarning("Direct credential recovery tenant list failed {Reason} {CorrelationId}", "DIRECT_CREDENTIAL_TENANT_LIST_UNAVAILABLE", Guid.NewGuid()); }
+        } while (await timer.WaitForNextTickAsync(ct));
+    }
+
 }
