@@ -125,6 +125,28 @@ public sealed class DirectCredentialTests() : DefinitionEndpointFixture(durableC
     }
 
     [Fact]
+    public async Task PollDetailsUpgradePreservesExistingGrantAndRollbackPreservesOldFunction()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        var options=new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
+        await using var context=new PlatformDbContext(options);
+        var migrator=context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201057000_DirectWorkerTenantSource");
+        await migrator.MigrateAsync();
+        await using (var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE'),has_function_privilege('public','platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)','EXECUTE')",c))
+        {
+            check.Parameters.AddWithValue(db.ApplicationRole); await using var row=await check.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.False(row.GetBoolean(1));
+        }
+        await migrator.MigrateAsync("20261201057000_DirectWorkerTenantSource");
+        await using (var check=new NpgsqlCommand("SELECT to_regprocedure('platform.poll_direct_credential_details(uuid,uuid,uuid,text,text)') IS NULL, to_regprocedure('platform.poll_direct_credential(uuid,uuid,uuid,text,text)') IS NOT NULL",c))
+        { await using var row=await check.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.True(row.GetBoolean(0)); Assert.True(row.GetBoolean(1)); }
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
+    }
+
+    [Fact]
     public async Task UpgradePreservesDraftAndDowngradeFencesCredentialHistory()
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();

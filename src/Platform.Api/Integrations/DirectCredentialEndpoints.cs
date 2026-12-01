@@ -74,10 +74,12 @@ internal static class DirectCredentialEndpoints
             {
                 if (context.Request.RouteValues.TryGetValue("operationId", out var operation))
                 {
-                    var result = await DirectCredentialStore.PollAsync(db, tx, tenant, connectionId, Guid.Parse(operation!.ToString()!), issuer, subject, context.RequestAborted);
+                    var result = await DirectCredentialStore.PollDetailsAsync(db, tx, tenant, connectionId, Guid.Parse(operation!.ToString()!), issuer, subject, context.RequestAborted);
                     await commit();
                     if (result.OperationId is null) { await Error(context, 404, "NOT_FOUND"); return; }
-                    await WriteOperation(context, result.OperationId.Value, result.Status, "DIRECT_CREDENTIAL_UNAVAILABLE", Guid.ParseExact(context.TraceIdentifier, "N"));
+                    if (result.Status is "retry_required" or "failed" && (result.Reason is null || result.Correlation is null))
+                    { await Error(context, 503, "DIRECT_CREDENTIAL_STATUS_UNAVAILABLE"); return; }
+                    await WriteOperation(context, result.OperationId.Value, result.Status, result.Reason ?? "OK", result.Correlation ?? Guid.Empty);
                 }
                 else
                 {

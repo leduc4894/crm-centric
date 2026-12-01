@@ -139,6 +139,46 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             var metadata=await list.Content.ReadAsStringAsync(); Assert.False(metadata.Contains(secret,StringComparison.Ordinal));
             using (var json=JsonDocument.Parse(metadata)) Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
             using var poll=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}"); Assert.Equal(HttpStatusCode.OK,poll.StatusCode);
+            var origin=Guid.NewGuid();
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var update=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET state='failed',reason_token='DIRECT_CREDENTIAL_STALE',status_correlation=$1 WHERE tenant_id=$2 AND id=$3",owner,tx);
+                update.Parameters.AddWithValue(origin); update.Parameters.AddWithValue(tenant); update.Parameters.AddWithValue(operationId); await update.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            using (var failedPoll=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}"))
+            {
+                Assert.Equal(HttpStatusCode.OK,failedPoll.StatusCode);
+                using var failedBody=JsonDocument.Parse(await failedPoll.Content.ReadAsStringAsync());
+                Assert.Equal("failed",failedBody.RootElement.GetProperty("status").GetString());
+                Assert.Equal("DIRECT_CREDENTIAL_STALE",failedBody.RootElement.GetProperty("reasonToken").GetString());
+                Assert.Equal(origin,failedBody.RootElement.GetProperty("correlationId").GetGuid());
+            }
+            using (var otherActor=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}",subject:"admin")) Assert.Equal(HttpStatusCode.NotFound,otherActor.StatusCode);
+            var retryCorrelation=Guid.NewGuid();
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var update=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET state='retry_required',reason_token='DIRECT_CREDENTIAL_STORE_UNAVAILABLE',status_correlation=$1 WHERE tenant_id=$2 AND id=$3",owner,tx);
+                update.Parameters.AddWithValue(retryCorrelation); update.Parameters.AddWithValue(tenant); update.Parameters.AddWithValue(operationId); await update.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
+            using (var retryPoll=await Call(HttpMethod.Get,$"/credential-operations/{operationId:D}"))
+            {
+                Assert.Equal(HttpStatusCode.OK,retryPoll.StatusCode);
+                using var retryBody=JsonDocument.Parse(await retryPoll.Content.ReadAsStringAsync());
+                Assert.Equal("retry_required",retryBody.RootElement.GetProperty("status").GetString());
+                Assert.Equal("DIRECT_CREDENTIAL_STORE_UNAVAILABLE",retryBody.RootElement.GetProperty("reasonToken").GetString());
+                Assert.Equal(retryCorrelation,retryBody.RootElement.GetProperty("correlationId").GetGuid());
+            }
+            await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync();
+                await using (var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)) { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var update=new NpgsqlCommand("UPDATE integration.direct_credential_operations SET state='published',reason_token=NULL,status_correlation=NULL WHERE tenant_id=$1 AND id=$2",owner,tx);
+                update.Parameters.AddWithValue(tenant); update.Parameters.AddWithValue(operationId); await update.ExecuteNonQueryAsync(); await tx.CommitAsync();
+            }
             using var missing=await Call(HttpMethod.Get,$"/credential-operations/{Guid.NewGuid():D}"); Assert.Equal(HttpStatusCode.NotFound,missing.StatusCode);
             var traffic=relay.DirectRequests;
             using var unauthorized=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v2\"",Guid.NewGuid().ToString(),body,subject:"agent"); Assert.Equal(HttpStatusCode.Forbidden,unauthorized.StatusCode);
