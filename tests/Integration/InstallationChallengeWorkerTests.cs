@@ -211,6 +211,7 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
     [Theory]
     [InlineData("revoke")]
     [InlineData("uninstall")]
+    [InlineData("disable")]
     [InlineData("revision")]
     [InlineData("grants")]
     [InlineData("key")]
@@ -222,6 +223,9 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         {
             switch (change)
             {
+                case "disable":
+                    Assert.Equal("DISABLED", await Sql("SELECT platform.disable_installation($1,$2,3,'issuer','subject',$3)",tenant,installation,Guid.NewGuid().ToString()));
+                    break;
                 case "uninstall":
                     Assert.Equal(true, await Sql("SELECT platform.uninstall_with_revision($1,$2,3,'issuer','subject',$3)", tenant, installation, Guid.NewGuid().ToString()));
                     break;
@@ -242,15 +246,16 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         await remote.StartAsync();
         var worker = new InstallationChallengeWorker(workerDb, remote.Policy());
         var result = await worker.ProcessAsync(tenant, default);
-        Assert.Equal(change=="uninstall" ? "CHALLENGE_STALE" : "CHALLENGE_BINDING_INVALID", result.Reason);
-        Assert.Equal(change=="uninstall" ? "uninstalled" : "pending_approval", await Sql("SELECT state FROM integration.installations WHERE tenant_id=$1 AND id=$2", tenant, installation));
+        Assert.Equal(change is "uninstall" or "disable" ? "CHALLENGE_STALE" : "CHALLENGE_BINDING_INVALID", result.Reason);
+        Assert.Equal(change switch { "uninstall" => "uninstalled", "disable" => "disabled", _ => "pending_approval" }, await Sql("SELECT state FROM integration.installations WHERE tenant_id=$1 AND id=$2", tenant, installation));
         Assert.Equal(0L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.activated'", tenant));
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Activation_commit_serializes_later_lifecycle_mutation(bool uninstall)
+    [InlineData("uninstall")]
+    [InlineData("disable")]
+    [InlineData("revoke")]
+    public async Task Activation_commit_serializes_later_lifecycle_mutation(string change)
     {
         await ApproveAsync();
         await using var db = await WorkerLogin();
@@ -274,19 +279,22 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         await competing.OpenAsync();
         await using var setting = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,false)", competing);
         setting.Parameters.AddWithValue(tenant.ToString()); await setting.ExecuteScalarAsync();
-        await using var mutate = new NpgsqlCommand(uninstall
-            ? "SELECT platform.uninstall_with_revision($1,$2,3,'issuer','subject','lifecycle-race')"
-            : "SELECT platform.revoke_publisher('com.example.demo','fixture',gen_random_uuid())", competing);
-        if (uninstall) { mutate.Parameters.AddWithValue(tenant); mutate.Parameters.AddWithValue(installation); }
+        await using var mutate = new NpgsqlCommand(change switch
+        {
+            "disable" => "SELECT platform.disable_installation($1,$2,3,'issuer','subject','lifecycle-race')",
+            "uninstall" => "SELECT platform.uninstall_with_revision($1,$2,3,'issuer','subject','lifecycle-race')",
+            _ => "SELECT platform.revoke_publisher('com.example.demo','fixture',gen_random_uuid())"
+        }, competing);
+        if (change != "revoke") { mutate.Parameters.AddWithValue(tenant); mutate.Parameters.AddWithValue(installation); }
         var mutation = mutate.ExecuteScalarAsync(timeout.Token);
         waiting.CommandText = "SELECT EXISTS(SELECT FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.pid=$1 AND b.usename='isolated_challenge')";
         waiting.Parameters.AddWithValue(competing.ProcessID);
         while (await waiting.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
         await PostgresFixture.ExecuteAsync(observer, "SELECT pg_advisory_unlock(49873)");
         Assert.Equal("INSTALLATION_ACTIVATED", (await processing).Reason);
-        Assert.Equal(uninstall ? false : "PUBLISHER_REVOKED", await mutation);
+        Assert.Equal(change switch { "uninstall" => (object)false, "disable" => "VERSION_CONFLICT", _ => "PUBLISHER_REVOKED" }, await mutation);
         Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='installation.activated'", tenant));
-        if (!uninstall)
+        if (change == "revoke")
             Assert.Equal("REVOCATION_APPLIED", await Sql("SELECT platform.reconcile_publisher_revocation($1)", tenant));
     }
 

@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Persistence.Migrations;
 [Migration("20261201034000_InitialChallengeDelivery")]
 public sealed class InitialChallengeDelivery : Migration
 {
-    private const string PriorActions = "'tenant.created','membership.updated','invite.created','invite.revoked','invite.accepted','contact.created','contact.updated','contact.deleted','tag.created','custom_field.created','secret.binding.created','secret.binding.activated','secret.binding.pending','secret.binding.reconcile','secret.binding.revoked','secret.binding.recovered','secret.binding.quarantined','installation.approved','installation.staged','installation.publisher_revoked'";
+    internal const string PriorActions = "'tenant.created','membership.updated','invite.created','invite.revoked','invite.accepted','contact.created','contact.updated','contact.deleted','tag.created','custom_field.created','secret.binding.created','secret.binding.activated','secret.binding.pending','secret.binding.reconcile','secret.binding.revoked','secret.binding.recovered','secret.binding.quarantined','installation.approved','installation.staged','installation.publisher_revoked'";
 
     protected override void Up(MigrationBuilder migrations) => migrations.Sql($$"""
         ALTER TABLE audit.entries DROP CONSTRAINT entries_action_check;

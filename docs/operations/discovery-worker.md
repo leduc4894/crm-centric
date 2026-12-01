@@ -34,6 +34,12 @@ Provision and confirm exactly one initial inbound credential using the [proof-ke
 
 The persisted challenge has a fresh nonce, operation ID, challenge ID, five-minute deadline and zero reserved sends. Initial approval permits no credential use or delivery by itself. The sender, receiver, revocation reconciliation and activation transaction are separate rollout gates. Every future claim, send and consume must recheck anchor revision/status, credential eligibility, approval binding, lifecycle and deadline. The stock local Compose bootstrap rejects extra database ACL grantees on warm startup. This topology and its ingress are operator-managed and have not been deployed.
 
+### Disable an installation
+
+Read the installation detail and send its strong ETag in `If-Match` on `PATCH /api/v1/integrations/installations/{id}` with JSON body `{"state":"disabled"}`. A successful response includes the committed detail and ETag. Disable records the actor and correlation ID, revokes both credential directions and invalidates pending challenge work in one transaction. A peer that already received a request may finish it. Its proof cannot activate the disabled installation. Repeating disable with the current ETag preserves that ETag. A stale ETag returns 412.
+
+The active transition requires a newly approved binding and completed proof. The current PATCH handler returns 409 for an active request. On initial approval, an expired proof key is ineligible even when the key expires while approval waits for its lock. An installation with only expired keys stays at its current revision with no approved challenge.
+
 ### Reconcile revoked publishers
 
 After migration 310, give a dedicated reconciliation login CONNECT on the database, USAGE on schema platform and EXECUTE on platform.reconcile_publisher_revocation(uuid). The application login must have no grant on this function. Mount the login configuration as a protected file and supply its path in `Revocation__DatabaseFile`. Run `Platform.DiscoveryWorker reconcile-revocation <tenant-uuid>` per tenant in the operator's complete inventory. Each invocation handles at most one installation and emits a safe status or reason and correlation ID. Reconciliation can run while discovery and installation creation are fenced. For a direct database poll, supply tenant_id as a psql variable containing the selected tenant UUID.

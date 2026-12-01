@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Persistence.Migrations;
 [Migration("20261201029000_TrustBoundApproval")]
 public sealed class TrustBoundApproval : Migration
 {
-    protected override void Up(MigrationBuilder migrations) => migrations.Sql("""
+    protected override void Up(MigrationBuilder migrations) => migrations.Sql($$"""
         CREATE TABLE integration.installation_challenges (
             tenant_id uuid NOT NULL, installation_id uuid NOT NULL, approval_revision bigint NOT NULL,
             operation_id uuid NOT NULL DEFAULT gen_random_uuid(), challenge_id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -44,7 +44,22 @@ public sealed class TrustBoundApproval : Migration
                 AND p.actor_issuer=r.actor_issuer AND p.actor_subject=r.actor_subject
         $f$;
 
-        CREATE FUNCTION platform.commit_install_approval(t uuid,i uuid,v bigint,iss text,sub text,h bytea,grants text[],
+        {{ApprovalFinalizer(checkExpiry: false)}}
+        CREATE FUNCTION integration.invalidate_installation_challenge() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+        BEGIN
+            UPDATE integration.installation_challenges SET status='invalidated'
+                WHERE tenant_id=NEW.tenant_id AND installation_id=NEW.id AND status='pending';
+            RETURN NEW;
+        END $f$;
+        CREATE TRIGGER invalidate_installation_challenge AFTER UPDATE OF state ON integration.installations
+            FOR EACH ROW WHEN (NEW.state IN ('disabled','uninstalled')) EXECUTE FUNCTION integration.invalidate_installation_challenge();
+        REVOKE ALL ON FUNCTION integration.invalidate_installation_challenge(),platform.approval_evidence(uuid,uuid,bigint,text,text),
+            platform.commit_install_approval(uuid,uuid,bigint,text,text,bytea,text[],text,text,bytea,bytea,text,text,bigint,bytea,bytea,uuid) FROM PUBLIC;
+        """);
+
+    internal static string ApprovalFinalizer(bool checkExpiry) => $$"""
+        CREATE {{(checkExpiry ? "OR REPLACE " : "")}}FUNCTION platform.commit_install_approval(t uuid,i uuid,v bigint,iss text,sub text,h bytea,grants text[],
             url text,canonical text,m bytea,envelope bytea,publisher text,k text,av bigint,fp bytea,n bytea,c uuid)
         RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
         DECLARE installation integration.installations; key_binding integration.credential_bindings;
@@ -73,9 +88,10 @@ public sealed class TrustBoundApproval : Migration
             BEGIN
                 SELECT * INTO STRICT key_binding FROM integration.credential_bindings b
                     WHERE b.tenant_id=t AND b.installation_id=i AND b.direction='inbound' AND b.predecessor IS NULL
-                    AND b.status='proof_ready' AND b.proof_storage_version=1 AND b.revoked_at IS NULL FOR UPDATE;
+                    AND b.status='proof_ready' AND b.proof_storage_version=1 AND b.revoked_at IS NULL{{(checkExpiry ? " AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())" : "")}} FOR UPDATE;
             EXCEPTION WHEN no_data_found OR too_many_rows THEN RETURN 'INSTALLATION_PROOF_KEY_UNAVAILABLE';
             END;
+            {{(checkExpiry ? "IF key_binding.expires_at<=clock_timestamp() THEN RETURN 'INSTALLATION_PROOF_KEY_UNAVAILABLE'; END IF;" : "")}}
             issued := floor(extract(epoch FROM clock_timestamp()))::bigint;
             UPDATE integration.installations SET revision=v+1,approved_hash=h,granted_scopes=grants WHERE tenant_id=t AND id=i;
             INSERT INTO integration.installation_challenges(tenant_id,installation_id,approval_revision,module_id,signing_key,
@@ -90,18 +106,7 @@ public sealed class TrustBoundApproval : Migration
             IF response IS NULL THEN RAISE EXCEPTION 'INSTALLATION_CLASSIFICATION_REQUIRED'; END IF;
             RETURN response;
         END $f$;
-        CREATE FUNCTION integration.invalidate_installation_challenge() RETURNS trigger
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
-        BEGIN
-            UPDATE integration.installation_challenges SET status='invalidated'
-                WHERE tenant_id=NEW.tenant_id AND installation_id=NEW.id AND status='pending';
-            RETURN NEW;
-        END $f$;
-        CREATE TRIGGER invalidate_installation_challenge AFTER UPDATE OF state ON integration.installations
-            FOR EACH ROW WHEN (NEW.state IN ('disabled','uninstalled')) EXECUTE FUNCTION integration.invalidate_installation_challenge();
-        REVOKE ALL ON FUNCTION integration.invalidate_installation_challenge(),platform.approval_evidence(uuid,uuid,bigint,text,text),
-            platform.commit_install_approval(uuid,uuid,bigint,text,text,bytea,text[],text,text,bytea,bytea,text,text,bigint,bytea,bytea,uuid) FROM PUBLIC;
-        """);
+        """;
 
     protected override void Down(MigrationBuilder migrations) => migrations.Sql("""
         LOCK TABLE integration.installation_challenges IN ACCESS EXCLUSIVE MODE;

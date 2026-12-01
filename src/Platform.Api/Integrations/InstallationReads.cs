@@ -79,8 +79,10 @@ internal static partial class InstallationEndpoints
             await ctx.Response.WriteAsJsonAsync(new { items = rows.Select(r => r.Detail), nextCursor }, ctx.RequestAborted);
         }, TenantPermission.IntegrationsInstall, "INSTALL_REQUEST_UNAVAILABLE");
 
-    private static Task ConditionalAsync(HttpContext ctx, IConfiguration config, Guid id) =>
-        TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
+    private static async Task ConditionalAsync(HttpContext ctx, IConfiguration config, Guid id)
+    {
+        long? patchRevision = null;
+        await TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
         {
             await using var command = new NpgsqlCommand("SELECT platform.installation_precondition(@t,@i,@iss,@sub)", db, tx);
             command.Parameters.AddWithValue("t", tenant);
@@ -97,6 +99,11 @@ internal static partial class InstallationEndpoints
                 var row = (await ReadAsync(ctx, db, tx, tenant, id, null, 1)).Single();
                 if (row.Detail.GetProperty("state").GetString() is "discovered" or "discovery_failed" or "uninstalled")
                     await Error(ctx, 409, "INSTALLATION_STATE_INVALID");
+                else if (HttpMethods.IsPatch(ctx.Request.Method))
+                {
+                    await commit();
+                    patchRevision = expected;
+                }
                 else
                     await Error(ctx, 503, "PUBLISHER_TRUST_UNAVAILABLE");
                 return;
@@ -109,4 +116,48 @@ internal static partial class InstallationEndpoints
             await commit();
             ctx.Response.StatusCode = 204;
         }, TenantPermission.IntegrationsInstall, "INSTALL_REQUEST_UNAVAILABLE");
+
+        if (patchRevision is not long revision) return;
+        var body = await ContactEndpoints.ReadAuthorizedBodyAsync(ctx, config, TenantPermission.IntegrationsInstall);
+        if (body is null) return;
+        var state = RequestedState(body);
+        if (state is null) { await Error(ctx, 400, "REQUEST_INVALID"); return; }
+        if (state == "active") { await Error(ctx, 409, "INSTALLATION_STATE_INVALID"); return; }
+
+        await TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
+        {
+            await using var change = new NpgsqlCommand("SELECT platform.disable_installation(@t,@i,@v,@iss,@sub,@c)", db, tx);
+            change.Parameters.AddWithValue("t", tenant);
+            change.Parameters.AddWithValue("i", id);
+            change.Parameters.AddWithValue("v", revision);
+            change.Parameters.AddWithValue("c", ctx.TraceIdentifier);
+            Actor(change, ctx);
+            var reason = (string?)await change.ExecuteScalarAsync(ctx.RequestAborted);
+            if (reason != "DISABLED")
+            {
+                var status = reason switch { "NOT_FOUND" => 404, "VERSION_CONFLICT" => 412, "INSTALLATION_STATE_INVALID" => 409, _ => 503 };
+                await Error(ctx, status, status == 503 ? "INSTALL_REQUEST_UNAVAILABLE" : reason!);
+                return;
+            }
+            var row = (await ReadAsync(ctx, db, tx, tenant, id, null, 1)).Single();
+            await commit();
+            ctx.Response.Headers.ETag = MembershipPreconditions.Format(row.Revision);
+            await ctx.Response.WriteAsJsonAsync(row.Detail, ctx.RequestAborted);
+        }, TenantPermission.IntegrationsInstall, "INSTALL_REQUEST_UNAVAILABLE");
+    }
+
+    private static string? RequestedState(byte[] body)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return null;
+            var properties = json.RootElement.EnumerateObject();
+            if (!properties.MoveNext() || !properties.Current.NameEquals("state"u8)) return null;
+            var value = properties.Current.Value;
+            if (properties.MoveNext() || value.ValueKind != JsonValueKind.String) return null;
+            return value.ValueEquals("disabled"u8) ? "disabled" : value.ValueEquals("active"u8) ? "active" : null;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+    }
 }
