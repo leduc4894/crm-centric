@@ -11,6 +11,24 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
 
     [Fact]
+    public async Task Discovery_claim_reserves_one_attempt_and_preserves_exact_source()
+    {
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        await using var conn = new NpgsqlConnection(db.MigrationConnectionString);
+        await conn.OpenAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await using var context = new NpgsqlCommand("select set_config('crm.tenant_id', @tenant, true)", conn, tx);
+        context.Parameters.AddWithValue("tenant", tenant.ToString());
+        await context.ExecuteNonQueryAsync();
+        await using var claim = new NpgsqlCommand("select manifest_url from platform.claim_install_discovery(@tenant)", conn, tx);
+        claim.Parameters.AddWithValue("tenant", tenant);
+        Assert.Equal("https://demo.example.net:443/manifest", await claim.ExecuteScalarAsync());
+        Assert.Null(await claim.ExecuteScalarAsync());
+        await tx.CommitAsync();
+    }
+
+    [Fact]
     public async Task Admission_requires_authorized_tenant_and_exact_idempotent_request()
     {
         string[] key = [Guid.NewGuid().ToString()];
