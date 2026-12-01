@@ -39,6 +39,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     [InlineData("droppedHandshake", "DISCOVERY_RETRY_PENDING", "discovered")]
     [InlineData("untrustedTls", "INSTALLATION_TLS_CERTIFICATE_INVALID", "discovery_failed")]
     [InlineData("approval", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalExpired", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalDisable", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalCorruption", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalRevoke", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
@@ -190,7 +192,35 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         using (var denied = await Approve(body.Replace("demo.panel.read", "other.read")))
             await Problem(denied, HttpStatusCode.Conflict, "INSTALLATION_SCOPE_DENIED");
         await using var revoke = new NpgsqlCommand("SELECT platform.revoke_publisher('com.example.demo','demo',gen_random_uuid())", admin);
-        if (scenario == "approvalRevoke")
+        if (scenario == "approvalExpired")
+        {
+            await using var expire = new NpgsqlCommand("UPDATE integration.credential_bindings SET expires_at=now()-interval '1 second' WHERE operation_id=$1", admin);
+            expire.Parameters.AddWithValue(operation);
+            Assert.Equal(1, await expire.ExecuteNonQueryAsync());
+            using var rejected = await Approve(body);
+            await Problem(rejected, HttpStatusCode.ServiceUnavailable, "INSTALLATION_PROOF_KEY_UNAVAILABLE");
+        }
+        else if (scenario == "approvalDisable")
+        {
+            using var approved = await Approve(body);
+            Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+            await RestartApiAsync("enabled");
+            using var disabled = await Send(HttpMethod.Patch, path, """{"state":"disabled"}""", match: ["\"v3\""]);
+            Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+            Assert.Equal("\"v4\"", disabled.Headers.ETag!.Tag);
+            using var result = JsonDocument.Parse(await disabled.Content.ReadAsStringAsync());
+            Assert.Equal("disabled", result.RootElement.GetProperty("state").GetString());
+            await using var state = new NpgsqlCommand("""
+                SELECT c.status='invalidated' AND b.status='revoked' AND EXISTS(
+                    SELECT FROM audit.entries WHERE target_id=c.installation_id AND action='installation.disabled')
+                FROM integration.installation_challenges c JOIN integration.credential_bindings b
+                    ON (b.tenant_id,b.reference_id)=(c.tenant_id,c.credential_reference) WHERE c.installation_id=$1
+                """, admin);
+            state.Parameters.AddWithValue(installation);
+            Assert.Equal(true, await state.ExecuteScalarAsync());
+            return;
+        }
+        else if (scenario == "approvalRevoke")
         {
             await using var tx = await admin.BeginTransactionAsync();
             revoke.Transaction = tx;
