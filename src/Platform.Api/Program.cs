@@ -1,3 +1,5 @@
+using Npgsql;
+using Platform.Infrastructure.Integrations;
 using Platform.Api.Integrations;
 using Platform.Api.Operations;
 using Platform.Api.Identity;
@@ -20,9 +22,11 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
 builder.Services.AddScoped<DatabaseReadiness>();
 builder.Services.AddHealthChecks().AddCheck<OpenBaoIntegrationReadiness>("openbao-integration", tags: ["integration"]);
 builder.Services.AddPlatformAuthentication(builder.Configuration);
-builder.Services.AddSingleton(services => Npgsql.NpgsqlDataSource.Create(DatabaseOptions.Parse(
-    services.GetRequiredService<IConfiguration>().GetConnectionString("ApprovalVerifier")).ConnectionString));
-builder.Services.AddSingleton<Platform.Infrastructure.Integrations.ApprovalVerifier>();
+builder.Services.AddKeyedSingleton<NpgsqlDataSource>(nameof(ApprovalVerifier), (services, _) =>
+    NpgsqlDataSource.Create(DatabaseOptions.Parse(
+        services.GetRequiredService<IConfiguration>().GetConnectionString("ApprovalVerifier")).ConnectionString));
+builder.Services.AddSingleton(services =>
+    new ApprovalVerifier(services.GetRequiredKeyedService<NpgsqlDataSource>(nameof(ApprovalVerifier))));
 var app = builder.Build();
 var approvalHost = app.Configuration["Integrations:ServiceRole"] == "approval-verifier";
 
