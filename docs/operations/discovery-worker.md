@@ -46,3 +46,5 @@ COMMIT;
 ~~~
 
 Repeat after REVOCATION_APPLIED or REVOCATION_RETRY. REVOCATION_IDLE completes that tenant's current pass. A lost commit acknowledgement can be retried. Installation disablement advances the detail ETag, invalidates outstanding challenges and revokes binding leases and keys in the same transaction. Audit retains the initiating publisher revocation's correlation ID. The worker retains the publisher queue entry for other tenants and subsequent passes. No outbound request is sent.
+
+Migration 320 makes active catalog and credential eligibility depend on the installation's explicit current proof operation. The challenge must be consumed, the manifest hash and approved grants must still match, and the enrolled publisher key, fingerprint, origin and revision must still be live. Disabling or uninstalling clears the current pointer. The migration leaves historical pointers empty. Storage reads check authorization again after OpenBao returns, allowing publisher revocation to commit during I/O. The current release has no writer that consumes a challenge and sets the pointer. Restoring eligibility requires the future signed activation transaction.

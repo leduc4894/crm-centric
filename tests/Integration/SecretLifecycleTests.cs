@@ -30,6 +30,8 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
             SecretDirection.Inbound, nextOperation, nextValue, default);
         Assert.Equal("PROVISION_NOT_FOUND", ordinary.Reason);
         Assert.NotEqual(old, rotated.Reference);
+        Assert.Equal("CREDENTIAL_INELIGIBLE", (await Read(old)).Reason);
+        await AttachTrustAsync();
         Assert.Equal(SecretStatus.Success, (await Read(old)).Status);
         Assert.Equal(SecretStatus.Success, (await Read(rotated.Reference!.Value)).Status);
         Assert.Equal(true, await Sql("SELECT expires_at BETWEEN now()+interval '23 hours 59 minutes' AND now()+interval '24 hours' FROM integration.credential_bindings WHERE reference_id=$1", old.Id));
@@ -59,8 +61,41 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
             Guid.NewGuid(), RandomNumberGenerator.GetBytes(32), default);
         Assert.Null(denied.Reference);
         Assert.Equal("BINDING_NOT_FOUND", (await Lifecycle().RevokeAsync("issuer", "subject", other, installation, old, default)).Reason);
+        await AttachTrustAsync();
         Assert.Equal(SecretStatus.Denied, (await Lifecycle().ReadAsync("issuer", "subject", other, installation, old, default)).Status);
         Assert.Equal(SecretStatus.Success, (await Read(old)).Status);
+    }
+
+    [Fact]
+    public async Task Publisher_revocation_commits_during_storage_read_and_fences_returned_bytes()
+    {
+        var reference = await Active();
+        await AttachTrustAsync();
+        var remoteRead = false;
+        var lifecycle = new SecretLifecycle(database, (t,i,d) => new DuringRead(Store(t,i,d), async () =>
+        {
+            remoteRead = true;
+            await Sql("SET lock_timeout='2s'");
+            Assert.Equal("PUBLISHER_REVOKED", await Sql("SELECT platform.revoke_publisher('com.example.demo','fixture',gen_random_uuid())"));
+        }), Service());
+        var result = await lifecycle.ReadAsync("issuer", "subject", tenant, installation, reference, default);
+        Assert.True(remoteRead);
+        Assert.Equal("CREDENTIAL_INELIGIBLE", result.Reason);
+        Assert.True(result.Value.IsEmpty);
+        var lookup = await new SecretBindingStore(database).LookupInboundAsync(installation,operation.ToString(),default);
+        Assert.Equal("ineligible", lookup.Binding?.Status);
+    }
+
+    private sealed class DuringRead(IOperationSecretStore inner, Func<Task> action) : IOperationSecretStore
+    {
+        public async Task<SecretResult> ReadAsync(SecretReference reference, CancellationToken ct)
+        {
+            var result = await inner.ReadAsync(reference,ct);
+            await action();
+            return result;
+        }
+        public Task<SecretResult> CreateOwnedAsync(SecretReference reference, Guid operation, ReadOnlyMemory<byte> bytes, CancellationToken ct)
+            => inner.CreateOwnedAsync(reference,operation,bytes,ct);
     }
 
     [Fact]
@@ -120,6 +155,7 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
             .CreateOwnedAsync(legacy, operation, weak, default)).Status);
         Assert.Equal("active", (await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, legacy,
             SecretDirection.Inbound, Guid.NewGuid(), value, default)).State);
+        await AttachTrustAsync();
         Assert.Equal("CREDENTIAL_KEY_TOO_SHORT", (await Read(legacy)).Reason);
     }
 

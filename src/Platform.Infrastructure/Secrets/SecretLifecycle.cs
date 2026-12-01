@@ -55,19 +55,19 @@ public sealed class SecretLifecycle(NpgsqlDataSource database,
             return new(SecretStatus.Denied, "BINDING_INVALID", correlation);
         try
         {
-            await using var connection = await database.OpenConnectionAsync(ct);
-            await using var tx = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenant, ct);
-            await using var command = Command(connection, "SELECT * FROM platform.eligible_secret($1,$2,$3,$4,$5)",
-                tenant, installation, reference.Id, issuer, subject);
             async Task<(SecretDirection Direction, Guid Operation, byte[] Mac)?> Eligible()
             {
+                await using var connection = await database.OpenConnectionAsync(ct);
+                await using var tx = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenant, ct);
+                await using var command = Command(connection, "SELECT * FROM platform.eligible_secret($1,$2,$3,$4,$5)",
+                    tenant, installation, reference.Id, issuer, subject);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 if (!await reader.ReadAsync(ct)) return null;
                 return (reader.GetString(0) == "inbound" ? SecretDirection.Inbound : SecretDirection.Outbound,
                     reader.GetGuid(1), reader.GetFieldValue<byte[]>(2));
             }
 
-            // The shared row lock serializes a read with committed revocation. Recheck wall-clock expiry after I/O.
+            // Release database locks before storage I/O. Reauthorize the bytes against the current binding before return.
             if (await Eligible() is not { } binding) return new(SecretStatus.Denied, "CREDENTIAL_INELIGIBLE", correlation);
             var stored = await resolve(tenant, installation, binding.Direction).ReadAsync(reference, ct);
             if (stored.Status != SecretStatus.Success) return stored;
@@ -76,7 +76,10 @@ public sealed class SecretLifecycle(NpgsqlDataSource database,
                 return new(SecretStatus.OperatorRequired, "CREDENTIAL_RECONCILE", correlation);
             if (SecretProvisioner.IsShortInbound(binding.Direction, stored.Value.Length))
                 return new(SecretStatus.Denied, "CREDENTIAL_KEY_TOO_SHORT", correlation);
-            return await Eligible() is null ? new(SecretStatus.Denied, "CREDENTIAL_INELIGIBLE", correlation) : stored;
+            var current = await Eligible();
+            return current is { } live && live.Direction == binding.Direction && live.Operation == binding.Operation
+                && CryptographicOperations.FixedTimeEquals(live.Mac, binding.Mac)
+                ? stored : new(SecretStatus.Denied, "CREDENTIAL_INELIGIBLE", correlation);
         }
         catch (UnauthorizedAccessException) { return new(SecretStatus.Denied, "BINDING_NOT_FOUND", correlation); }
         catch (NpgsqlException) { return new(SecretStatus.Unavailable, "BINDING_UNAVAILABLE", correlation); }

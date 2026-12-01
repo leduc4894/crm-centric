@@ -102,6 +102,10 @@ public static class DatabaseRoleGrants
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
+                    SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
+                      AND p.proname='live_installation_authority' AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                  )
+                  AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
                       AND p.proname IN ('reconcile_publisher_revocation','approval_evidence','commit_install_approval','confirm_pending_proof_key','enroll_publisher','revoke_publisher','discovery_anchors','publish_install_discovery','reject_install_discovery','claim_install_discovery','fail_install_discovery','finish_install_discovery','record_verified_release')
                       AND has_function_privilege(rolname,p.oid,'EXECUTE')

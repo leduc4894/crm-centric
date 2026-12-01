@@ -52,10 +52,22 @@ public sealed class InstallationCatalogTests
             Task<object?> Catalog() => Query(app, "SELECT descriptor->>'type' FROM platform.catalog_descriptors($1,$2,'issuer','subject')",
                 tenant, installation);
             await Query(owner, "UPDATE integration.installations SET state='active' WHERE tenant_id=$1 AND id=$2", tenant, installation);
+            Assert.Null(await Catalog());
+            await TrustedInstallationFixture.AttachAsync(owner, tenant, installation);
             Assert.Equal("demo.view.v1", await Catalog());
             Assert.Equal(1L, await Query(app, "SELECT count(*) FROM platform.catalog_descriptors($1,$2,'issuer','subject')", tenant, installation));
+            await Query(owner,"UPDATE integration.installation_challenges SET status='pending' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+            Assert.Null(await Catalog());
+            await Query(owner,"UPDATE integration.installation_challenges SET status='consumed' WHERE tenant_id=$1 AND installation_id=$2",tenant,installation);
+            await Query(owner,"UPDATE integration.publisher_anchors SET revision=revision+1 WHERE module_id='demo.module'");
+            Assert.Null(await Catalog());
+            await Query(owner,"UPDATE integration.publisher_anchors SET revision=revision-1 WHERE module_id='demo.module'");
+            Assert.Equal("demo.view.v1",await Catalog());
+            Assert.Equal("PUBLISHER_REVOKED", await Query(owner, "SELECT platform.revoke_publisher('demo.module','fixture',gen_random_uuid())"));
+            Assert.Null(await Catalog());
             await Query(owner, "UPDATE integration.installations SET state='disabled' WHERE tenant_id=$1 AND id=$2", tenant, installation);
             Assert.Null(await Catalog());
+            Assert.Equal(DBNull.Value,await Query(owner, "SELECT active_proof_operation FROM integration.installations WHERE tenant_id=$1 AND id=$2",tenant,installation));
             await Query(owner, "SELECT set_config('crm.tenant_id',$1,false)", Guid.NewGuid().ToString());
             Assert.Equal(0L, await Query(owner, "SELECT count(*) FROM integration.manifest_snapshots"));
             await Query(owner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());

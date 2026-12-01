@@ -53,6 +53,8 @@ public abstract class SecretStoreIntegrationFixture : IAsyncLifetime
             json.GetProperty("wrap_info").GetProperty("token").GetString()!);
     }
 
+    protected Task AttachTrustAsync() => TrustedInstallationFixture.AttachAsync(owner, tenant, installation);
+
     protected Task AllowOutboundStorageAsync(Guid tenantId, Guid installationId) =>
         Configure("sys/policies/acl/inbound", new { policy =
             $"path \"secret/data/outbound/{tenantId:D}/{installationId:D}/*\" {{ capabilities = [\"read\",\"create\",\"update\"] }}" });
