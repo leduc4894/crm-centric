@@ -42,7 +42,11 @@ internal static class ChallengeCommand
                 }
                 finally { CryptographicOperations.ZeroMemory(mac); }
             }
-            else outcome = await new InstallationChallengeWorker(source, new EndpointPolicy()).ProcessAsync(ids[0], CancellationToken.None);
+            else
+            {
+                var policy = EndpointPolicy.ForInstallationWorker(Environment.GetEnvironmentVariable("Integrations__PrivateHttpsNetworks"));
+                outcome = await new InstallationChallengeWorker(source, policy).ProcessAsync(ids[0], CancellationToken.None);
+            }
             var success = outcome.Reason is "CHALLENGE_PREPARED" or "CHALLENGE_IDLE" or "CHALLENGE_RETRY_PENDING" or "CHALLENGE_STALE" or "INSTALLATION_ACTIVATED" or "CHALLENGE_RESTARTED";
             ProcessDiagnostic.Write(success ? Console.Out : Console.Error, "crm-challenge", restart ? "challenge_restart" : prepare ? "challenge_prepare" : "challenge_poll",
                 outcome.CorrelationId.ToString(), success ? null : outcome.Reason, outcome.Reason, outcome.OperationId);

@@ -11,8 +11,10 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     private const string Path = "/api/v1/integrations/installations";
     private const string Body = """{"manifestUrl":"https://demo.example.net:443/manifest"}""";
 
-    [Fact]
-    public async Task Invalid_operator_namespace_configuration_preserves_the_discovery_budget()
+    [Theory]
+    [InlineData("Discovery__EventNamespaces", "{\"com.example.demo\":\"demo\",\"com.example.other\":null}")]
+    [InlineData("Integrations__PrivateHttpsNetworks", "https://demo.example.net 0.0.0.0/0")]
+    public async Task Invalid_operator_configuration_preserves_the_discovery_budget(string setting, string invalidValue)
     {
         using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
         Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
@@ -20,7 +22,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             environment: new Dictionary<string,string?>
             {
                 ["ConnectionStrings__DiscoveryVerifier"] = db.MigrationConnectionString,
-                ["Discovery__EventNamespaces"] = """{"com.example.demo":"demo","com.example.other":null}""",
+                [setting] = invalidValue,
                 ["Integrations__InstallationProtocol"] = "enabled"
             });
         Assert.Equal(1, result.ExitCode);
@@ -96,6 +98,11 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
         afterManifest = async () =>
         {
+            if (action == "success")
+            {
+                await using var active = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE application_name='private-discovery-test' AND xact_start IS NOT NULL", admin);
+                Assert.Equal(0L, await active.ExecuteScalarAsync());
+            }
             if (action == "revoke")
             {
                 await using var revoke = new NpgsqlCommand("select platform.revoke_publisher('com.example.demo','demo',gen_random_uuid())",admin);
@@ -107,7 +114,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
                 Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
             }
         };
-        var builder = new NpgsqlDataSourceBuilder(db.AdminConnectionString);
+        var settings = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { ApplicationName = "private-discovery-test" };
+        var builder = new NpgsqlDataSourceBuilder(settings.ConnectionString);
         builder.UsePhysicalConnectionInitializer(
             c => { using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); cmd.ExecuteNonQuery(); },
             async c => { await using var cmd = new NpgsqlCommand("SET SESSION AUTHORIZATION verifier_test",c); await cmd.ExecuteNonQueryAsync(); });
@@ -116,7 +124,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         var policy = action == "droppedHandshake"
             ? new Platform.Infrastructure.Integrations.EndpointPolicy((_, _) => Task.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
                 (_, _) => ValueTask.FromResult<Stream>(new MemoryStream()))
-            : remote.Policy(useSystemTrust: action == "untrustedTls", privateOrigin: action == "success");
+            : remote.Policy(useSystemTrust: action == "untrustedTls", privateOrigin: action is "success" or "redirect");
         var worker = new Platform.Infrastructure.Integrations.DiscoveryWorker(data, policy,
             new Dictionary<string,string> { ["com.example.demo"] = "demo" });
         var correlation = Guid.NewGuid();

@@ -14,6 +14,32 @@ namespace Integration;
 
 public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFixture
 {
+    [Fact]
+    public async Task Invalid_private_route_preserves_the_prepared_challenge_budget()
+    {
+        var op = await ApproveAsync();
+        var file = Path.GetTempFileName();
+        try
+        {
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var database = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString)
+                { Username = "isolated_challenge", Password = dispatchPassword, Pooling = false };
+            await File.WriteAllTextAsync(file, database.ConnectionString);
+            var poll = await MigratorProcess.RunAsync(null, null, discoveryWorker: true, arguments: ["challenge-poll", tenant.ToString()],
+                environment: new Dictionary<string,string?>
+                {
+                    ["Integrations__InstallationProtocol"] = "enabled", ["ChallengeDispatch__DatabaseFile"] = file,
+                    ["Integrations__PrivateHttpsNetworks"] = "https://demo.example.net 0.0.0.0/0"
+                });
+            Assert.Equal(1, poll.ExitCode);
+            using var result = JsonDocument.Parse(poll.StandardError);
+            Assert.Equal("CHALLENGE_CONFIGURATION_INVALID", result.RootElement.GetProperty("reasonToken").GetString());
+            Assert.NotEqual(Guid.Empty, result.RootElement.GetProperty("correlationId").GetGuid());
+            Assert.Equal(0, await Sql("SELECT attempts FROM integration.installation_challenges WHERE tenant_id=$1 AND operation_id=$2", tenant, op));
+        }
+        finally { File.Delete(file); }
+    }
+
     [Theory]
     [InlineData("valid", "INSTALLATION_ACTIVATED")]
     [InlineData("wrong", "CHALLENGE_PROOF_INVALID")]
@@ -26,7 +52,10 @@ public sealed class InstallationChallengeWorkerTests : SecretStoreIntegrationFix
         var op = await ApproveAsync(separateProcess: scenario == "valid");
         await using var workerDb = await WorkerLogin();
         var fields = new[] { "tenantId", "installationId", "challengeId", "source", "keyId", "origin", "manifestHash", "nonce", "issuedAt", "expiresAt" };
-        await using var remote = scenario=="valid" ? SignedReceiver(()=>Task.CompletedTask) : new ManifestHttpsFixture(async ctx =>
+        await using var remote = scenario=="valid" ? SignedReceiver(async () =>
+        {
+            Assert.Equal(0L, await Sql("SELECT count(*) FROM pg_stat_activity WHERE usename='isolated_challenge' AND xact_start IS NOT NULL"));
+        }) : new ManifestHttpsFixture(async ctx =>
         {
             if (scenario == "reject") { ctx.Response.StatusCode = 403; return; }
             if (scenario == "exhaust") { ctx.Response.StatusCode = 503; ctx.Response.Headers.RetryAfter = "0"; return; }

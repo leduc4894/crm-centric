@@ -27,7 +27,8 @@ try
     if (namespaces.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || string.IsNullOrWhiteSpace(pair.Value)))
         throw new ArgumentException();
     await using var source = NpgsqlDataSource.Create(database.ConnectionString);
-    var worker = new DiscoveryWorker(source, new EndpointPolicy(), namespaces);
+    var policy = EndpointPolicy.ForInstallationWorker(Environment.GetEnvironmentVariable("Integrations__PrivateHttpsNetworks"));
+    var worker = new DiscoveryWorker(source, policy, namespaces);
     var outcome = await worker.ProcessAsync(tenant, CancellationToken.None, correlation);
     if (outcome is "INSTALLATION_STAGED" or "DISCOVERY_IDLE" or "DISCOVERY_RETRY_PENDING" or "INSTALLATION_STALE")
         ProcessDiagnostic.Write(Console.Out, "crm-discovery", "discovery_poll", correlation.ToString(), status: outcome);

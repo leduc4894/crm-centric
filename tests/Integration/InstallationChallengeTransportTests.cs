@@ -47,7 +47,8 @@ public sealed class InstallationChallengeTransportTests
             await ctx.Response.WriteAsync(scenario == "oversized" ? new string('x', 4097) : "{}");
         });
         await remote.StartAsync();
-        var policy = remote.Policy(scenario == "badAddress" ? _ => [IPAddress.Loopback] : null, useSystemTrust: scenario == "badCertificate");
+        var policy = remote.Policy(scenario == "badAddress" ? _ => [IPAddress.Loopback] : null, useSystemTrust: scenario == "badCertificate",
+            privateOrigin: scenario is "redirect" or "badCertificate");
         var result = await policy.PostChallengeAsync(challenge, default);
         Assert.Equal(expected, result.Reason);
         Assert.Equal(scenario == "badAddress" ? 0 : 1, remote.Dials);

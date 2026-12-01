@@ -10,6 +10,38 @@ namespace Integration;
 
 public sealed class InstallationSecurityTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://module.example 10.0.0.0/7")]
+    [InlineData("https://module.example/path 10.42.0.0/16")]
+    [InlineData("https://module.example 10.42.5.7/16")]
+    [InlineData("https://module.example 127.0.0.0/8")]
+    [InlineData("https://module.example 169.254.0.0/16")]
+    [InlineData("https://module.example fd00::/8")]
+    [InlineData("https://module.example 10.42.0.0/16;")]
+    public void Invalid_private_route_rejects_the_worker_configuration(string setting) =>
+        Assert.Throws<ArgumentException>(() => EndpointPolicy.ForInstallationWorker(setting));
+
+    [Theory]
+    [InlineData("other.example", 443, "10.42.0.1")]
+    [InlineData("module.example", 444, "10.42.0.1")]
+    [InlineData("module.example", 443, "10.43.0.1")]
+    [InlineData("module.example", 443, "127.0.0.1")]
+    [InlineData("module.example", 443, "169.254.169.254")]
+    [InlineData("module.example", 443, "168.63.129.16")]
+    [InlineData("module.example", 443, "fd00:ec2::254")]
+    [InlineData("module.example", 443, "::ffff:10.42.0.1")]
+    public async Task Private_route_rechecks_every_answer_before_dial(string host, int port, string secondAnswer)
+    {
+        var dials = 0;
+        var policy = new EndpointPolicy((_, _) => Task.FromResult(new[] { IPAddress.Parse("10.42.0.1"), IPAddress.Parse(secondAnswer) }),
+            (_, _) => { dials++; return ValueTask.FromResult<Stream>(new MemoryStream()); },
+            privateNetworks: "https://module.example 10.42.0.0/16");
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => policy.ConnectAsync(new(host, port), default).AsTask());
+        Assert.Equal("ENDPOINT_ADDRESS_DENIED", error.Message);
+        Assert.Equal(0, dials);
+    }
+
     [Fact]
     public void Unicode_and_ascii_idna_spellings_share_the_enrolled_https_origin()
     {

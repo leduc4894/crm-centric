@@ -57,7 +57,7 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try { await socket.ConnectAsync(listener, token); return new NetworkStream(socket, ownsSocket: true); }
             catch { socket.Dispose(); throw; }
-        }, useSystemTrust ? null : authority);
+        }, useSystemTrust ? null : authority, privateOrigin ? "https://demo.example.net 10.40.8.0/24" : null);
 
     public async ValueTask DisposeAsync()
     {
