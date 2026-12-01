@@ -364,4 +364,49 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         }
     }
 
+    [Fact]
+    public async Task RotationFencesOldReferenceAndMakesOldMaterialEligibleForCleanup()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            var first=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default);
+            var nextValue=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var second=await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,nextValue,default);
+            Assert.Equal("published",first.State); Assert.Equal("published",second.State);
+            await using var c=new NpgsqlConnection(postgres.MigrationConnectionString);await c.OpenAsync();
+            await using var tx=await c.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var q=new NpgsqlCommand("SELECT o.state,b.status,b.reference_id,b.retired_reference_id FROM integration.direct_credential_operations o JOIN integration.direct_credential_bindings b ON (b.tenant_id,b.connection_id,b.retired_reference_id)=(o.tenant_id,o.connection_id,o.id) WHERE o.tenant_id=$1 AND o.connection_id=$2 AND o.id=$3",c,tx);
+            q.Parameters.AddWithValue(tenant);q.Parameters.AddWithValue(connection);q.Parameters.AddWithValue(first.OperationId!.Value);
+            await using var row=await q.ExecuteReaderAsync(); Assert.True(await row.ReadAsync()); Assert.Equal("revoked",row.GetString(0)); Assert.Equal("revoked",row.GetString(1)); Assert.True(row.IsDBNull(2)); Assert.Equal(first.OperationId.Value,row.GetGuid(3));
+            await using var wc=await worker.OpenConnectionAsync(); await using var wt=await wc.BeginTransactionAsync();
+            await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",wc,wt)){set.Parameters.AddWithValue(tenant.ToString());await set.ExecuteNonQueryAsync();}
+            await using var eligible=new NpgsqlCommand("SELECT platform.direct_credential_cleanup_slot($1,$2,$3),platform.direct_credential_cleanup_slot($1,$2,$4)",wc,wt);
+            eligible.Parameters.AddWithValue(tenant);eligible.Parameters.AddWithValue(connection);eligible.Parameters.AddWithValue(first.OperationId.Value);eligible.Parameters.AddWithValue(second.OperationId!.Value);
+            await using var slots=await eligible.ExecuteReaderAsync(); Assert.True(await slots.ReadAsync()); Assert.Equal("inbound-hmac",slots.GetString(0)); Assert.True(slots.IsDBNull(1));
+        }
+    }
+
+    [Fact]
+    public async Task RollbackCannotDiscardRetiredCredentialHistory()
+    {
+        var (connection,identity)=await DirectSetupAsync(); using(identity)
+        {
+            var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
+            await using var worker=await CreateWorkerAsync();
+            var service=new DirectCredentialProvisioner(database,worker,(_,_,_)=>store,key);
+            Assert.Equal("published",(await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),1,value,default)).State);
+            Assert.Equal("published",(await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,System.Security.Cryptography.RandomNumberGenerator.GetBytes(32),default)).State);
+            await using var owner=new NpgsqlConnection(postgres.MigrationConnectionString); await owner.OpenAsync();
+            var options=new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Platform.Infrastructure.Persistence.PlatformDbContext>()
+                .UseNpgsql(owner,p=>p.MigrationsHistoryTable(Platform.Infrastructure.Persistence.PlatformDbContext.HistoryTable,Platform.Infrastructure.Persistence.PlatformDbContext.HistorySchema)).Options;
+            await using var context=new Platform.Infrastructure.Persistence.PlatformDbContext(options);
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync("20261201054000_DirectCredentialPublication"));
+            Assert.Equal("DIRECT_CREDENTIAL_RETIREMENT_ROLLBACK_UNSAFE",error.MessageText);
+        }
+    }
+
 }
