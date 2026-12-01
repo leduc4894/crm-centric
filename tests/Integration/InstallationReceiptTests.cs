@@ -39,6 +39,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     [InlineData("droppedHandshake", "DISCOVERY_RETRY_PENDING", "discovered")]
     [InlineData("untrustedTls", "INSTALLATION_TLS_CERTIFICATE_INVALID", "discovery_failed")]
     [InlineData("approval", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalCorruption", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalRevoke", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("revoke", "PUBLISHER_TRUST_UNAVAILABLE", "discovery_failed")]
@@ -125,7 +126,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             var path = admitted.Headers.Location!.OriginalString;
             var installation = Guid.Parse(path.Split('/')[^1]);
             await ExerciseApprovalAsync(admin, path, installation, representation.RootElement.GetProperty("manifestHash").GetString()!,
-                action == "approvalRevoke");
+                action);
         }
         if (action == "untrustedTls")
         {
@@ -145,7 +146,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         else Assert.True(remote.Dials > 2);
     }
 
-    private async Task ExerciseApprovalAsync(NpgsqlConnection admin, string path, Guid installation, string hash, bool revokeFirst)
+    private async Task ExerciseApprovalAsync(NpgsqlConnection admin, string path, Guid installation, string hash, string scenario)
     {
         var password = Guid.NewGuid().ToString("N");
         const string read = "platform.approval_evidence(uuid,uuid,bigint,text,text)";
@@ -189,7 +190,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         using (var denied = await Approve(body.Replace("demo.panel.read", "other.read")))
             await Problem(denied, HttpStatusCode.Conflict, "INSTALLATION_SCOPE_DENIED");
         await using var revoke = new NpgsqlCommand("SELECT platform.revoke_publisher('com.example.demo','demo',gen_random_uuid())", admin);
-        if (revokeFirst)
+        if (scenario == "approvalRevoke")
         {
             await using var tx = await admin.BeginTransactionAsync();
             revoke.Transaction = tx;
@@ -202,9 +203,41 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             using var rejected = await approving;
             await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
         }
+        else if (scenario == "approvalCorruption")
+        {
+            await PostgresFixture.ExecuteAsync(admin, "UPDATE integration.manifest_proofs SET sidecar=convert_to('{}','UTF8')");
+            using var rejected = await Approve(body);
+            await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+        }
         else
         {
-            using var result = await Approve(body);
+            await PostgresFixture.ExecuteAsync(admin, "ALTER TABLE audit.entries ADD CONSTRAINT approval_audit_outage CHECK(action<>'installation.approved')");
+            using (var rejected = await Approve(body)) await Problem(rejected, HttpStatusCode.ServiceUnavailable, "INSTALL_REQUEST_UNAVAILABLE");
+            await PostgresFixture.ExecuteAsync(admin, """
+                ALTER TABLE audit.entries DROP CONSTRAINT approval_audit_outage;
+                CREATE FUNCTION integration.hold_approval_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(54321); RETURN NULL; END $$;
+                CREATE CONSTRAINT TRIGGER hold_approval_commit AFTER INSERT ON integration.installation_challenges
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION integration.hold_approval_commit();
+                SELECT pg_advisory_lock(54321);
+                """);
+            var approving = Approve(body);
+            await using var revoker = new NpgsqlConnection(db.AdminConnectionString);
+            await revoker.OpenAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var blocked = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='approval_verifier' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))", admin);
+            while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
+            await using var concurrentRevoke = new NpgsqlCommand(revoke.CommandText, revoker);
+            var revoking = concurrentRevoke.ExecuteScalarAsync(timeout.Token);
+            blocked.CommandText = """
+                SELECT EXISTS(SELECT FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid))
+                    WHERE b.usename='approval_verifier' AND a.pid=$1)
+                """;
+            blocked.Parameters.AddWithValue(revoker.ProcessID);
+            while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
+            await PostgresFixture.ExecuteAsync(admin, "SELECT pg_advisory_unlock(54321)");
+            using var result = await approving;
+            Assert.Equal("PUBLISHER_REVOKED", await revoking);
             Assert.Equal(HttpStatusCode.OK, result.StatusCode);
             Assert.Equal("\"v3\"", result.Headers.ETag!.Tag);
             using var responseBody = JsonDocument.Parse(await result.Content.ReadAsStringAsync());
@@ -214,7 +247,6 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             await Problem(replay, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
             using var repeat = await Approve(body, "\"v3\"");
             await Problem(repeat, HttpStatusCode.Conflict, "INSTALLATION_STATE_INVALID");
-            Assert.Equal("PUBLISHER_REVOKED", await revoke.ExecuteScalarAsync());
         }
         await using var count = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.approved'),
@@ -224,8 +256,8 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             """, admin);
         count.Parameters.AddWithValue(tenant); count.Parameters.AddWithValue(installation); count.Parameters.AddWithValue(operation);
         await using var row = await count.ExecuteReaderAsync();
-        Assert.True(await row.ReadAsync()); Assert.Equal(revokeFirst ? 0 : 1, row.GetInt64(0));
-        Assert.Equal(revokeFirst ? 0 : 1, row.GetInt64(1)); Assert.Equal(0, row.GetInt64(2));
+        Assert.True(await row.ReadAsync()); Assert.Equal(scenario == "approval" ? 1 : 0, row.GetInt64(0));
+        Assert.Equal(scenario == "approval" ? 1 : 0, row.GetInt64(1)); Assert.Equal(0, row.GetInt64(2));
     }
 
     [Theory]
