@@ -620,6 +620,7 @@
           "Microsoft.EntityFrameworkCore": "[10.0.14, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.14, )",
           "Microsoft.Extensions.Logging.Console": "[10.0.14, )",
+          "Microsoft.IdentityModel.JsonWebTokens": "[8.23.0, )",
           "NSec.Cryptography": "[26.4.0, )",
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[10.0.3, )"
         }

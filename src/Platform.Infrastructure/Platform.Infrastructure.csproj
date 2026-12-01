@@ -5,6 +5,7 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <EmbeddedResource Include="../../docs/contracts/module-manifest.schema.json" LogicalName="module-manifest.schema.json" />
     <PackageReference Include="Corvus.Text.Json.Validator" />
     <PackageReference Include="NSec.Cryptography" />
