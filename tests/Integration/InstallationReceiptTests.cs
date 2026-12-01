@@ -269,7 +269,11 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
             Assert.Equal("\"v4\"", repeated.Headers.ETag!.Tag);
             using var activate = await Send(HttpMethod.Patch, path, """{"state":"active"}""", match: ["\"v4\""]);
-            await Problem(activate, HttpStatusCode.Conflict, "INSTALLATION_STATE_INVALID");
+            Assert.Equal(HttpStatusCode.OK, activate.StatusCode);
+            Assert.Equal("\"v5\"", activate.Headers.ETag!.Tag);
+            using var reopened = JsonDocument.Parse(await activate.Content.ReadAsStringAsync());
+            Assert.Equal("pending_approval", reopened.RootElement.GetProperty("state").GetString());
+            Assert.Empty(reopened.RootElement.GetProperty("grantedScopes").EnumerateArray());
             return;
         }
         else if (scenario == "approvalRevoke")
