@@ -36,6 +36,13 @@ Local Plan 4 replaces the old contract-only workflow with `.github/workflows/wav
 **Exit:** 50k contacts/tenant, 50 concurrent users; p95 <400ms trong benchmark environment ghi rõ CPU/RAM/DB/network; permission/concurrency/audit tests pass. Chỉ seed fixture không đủ đóng wave.
 **Checkpoint 2026-11-28:** [Wave 2 evidence](../engineering/16-WAVE-2-EXIT-VERIFICATION.md) identifies hosted candidate `1e78b78`: five non-security jobs passed, default-list p95 112.82 ms with 50k contacts and 50 users. Security and aggregate failed; user deferred security. Search p95 1643.72 ms remains diagnostic follow-up. Exit/P0 are not declared closed: see the evidence limitations and AGENTS.md acceptance prerequisites.
 
+## Wave 2.5 — Tổ chức mặc định
+
+- Một tổ chức mặc định cho trải nghiệm MVP; đăng nhập và chọn tổ chức tự động sau khi xác minh membership active. Giữ tenant ID, RBAC, RLS, audit và các API Wave 1–2.
+- Operator xác định tenant hiện có hoặc khởi tạo an toàn bằng luồng được cấp quyền; không tự chọn tenant đầu tiên, không tự cấp membership hay chuyển dữ liệu. Giao diện báo rõ khi thiếu quyền hoặc tổ chức không khả dụng.
+- Kiểm thử đăng nhập, membership, tài khoản đổi/đăng xuất, contact và dữ liệu hiện có; không thay đổi contract nếu không cần. Thiết kế: [Wave 2.5](../superpowers/specs/2026-12-01-wave-2-5-default-organization-design.md).
+**Exit dự kiến:** người dùng được cấp quyền vào contact không phải chọn tenant; người không có quyền bị từ chối; bằng chứng tenant isolation, contact regression và bootstrap/migration có thể kiểm tra. Đây không thay các acceptance P0 còn OPEN.
+
 ## Wave 3 — Kết nối và sự kiện
 
 - Quản trị kết nối tới các ứng dụng độc lập; thiết kế credential, scope, thu hồi và kiểm tra endpoint an toàn cho tenant mặc định. Không yêu cầu hệ thống vệ tinh triển khai như module hoặc dùng chung database/project nội bộ CRM.
