@@ -10,7 +10,7 @@ public sealed class SecretLifecycle(NpgsqlDataSource database,
 {
     public Task<ProvisionResult> RotateAsync(string issuer, string subject, Guid tenant, Guid installation,
         SecretReference previous, SecretDirection direction, Guid operation, ReadOnlyMemory<byte> payload, CancellationToken ct) =>
-        previous.Id == Guid.Empty || (direction == SecretDirection.Inbound && payload.Length < 32)
+        previous.Id == Guid.Empty || SecretProvisioner.IsShortInbound(direction, payload.Length)
             ? Task.FromResult(new ProvisionResult("failed", "ROTATION_INVALID", Guid.NewGuid()))
             : provisioner.RunAsync(issuer, subject, tenant, installation, direction, operation, payload, ct, previous);
 
@@ -74,6 +74,8 @@ public sealed class SecretLifecycle(NpgsqlDataSource database,
             if (stored.Version != 1 || stored.OperationId != binding.Operation ||
                 !CryptographicOperations.FixedTimeEquals(binding.Mac, provisioner.PayloadMac(tenant, binding.Operation, stored.Value)))
                 return new(SecretStatus.OperatorRequired, "CREDENTIAL_RECONCILE", correlation);
+            if (SecretProvisioner.IsShortInbound(binding.Direction, stored.Value.Length))
+                return new(SecretStatus.Denied, "CREDENTIAL_KEY_TOO_SHORT", correlation);
             return await Eligible() is null ? new(SecretStatus.Denied, "CREDENTIAL_INELIGIBLE", correlation) : stored;
         }
         catch (UnauthorizedAccessException) { return new(SecretStatus.Denied, "BINDING_NOT_FOUND", correlation); }

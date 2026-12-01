@@ -10,6 +10,9 @@ public sealed record ProvisionResult(string State, string Reason, Guid Correlati
 
 public sealed class SecretProvisioner
 {
+    internal static bool IsShortInbound(SecretDirection direction, int length) =>
+        direction == SecretDirection.Inbound && length < 32;
+
     private readonly NpgsqlDataSource database;
     private readonly Func<Guid, Guid, SecretDirection, IOperationSecretStore> resolve;
     private readonly byte[] macKey;
@@ -42,7 +45,8 @@ public sealed class SecretProvisioner
     {
         var correlation = Guid.NewGuid();
         if (!ValidManagementScope(issuer, subject, tenant, installation) || !Enum.IsDefined(direction)
-            || operationId == Guid.Empty || payload is { IsEmpty: true })
+            || operationId == Guid.Empty || payload is { IsEmpty: true }
+            || (payload is {} bytes && IsShortInbound(direction, bytes.Length)))
             return new("failed", "PROVISION_INVALID", correlation);
 
         var fence = Guid.NewGuid();
@@ -73,7 +77,15 @@ public sealed class SecretProvisioner
                 }
                 if (mac != null && !CryptographicOperations.FixedTimeEquals(mac, expected))
                     return new("conflict", "PROVISION_PAYLOAD_CONFLICT", correlation);
-                if (state == "active") return new(state, "OK", correlation, reference);
+                if (state == "active")
+                {
+                    await using var current = Command(connection, "SELECT status FROM platform.read_secret_binding($1,$2,$3,$4,$5)",
+                        tenant, installation, reference.Id, issuer, subject);
+                    state = await current.ExecuteScalarAsync(ct) as string ?? "missing";
+                    if (state == "active") return new(state, "OK", correlation, reference);
+                    if (state == "expired") return new(state, "CREDENTIAL_EXPIRED", correlation);
+                    if (state == "missing") return new("failed", "PROVISION_NOT_FOUND", correlation);
+                }
                 if (state == "quarantined") return new(state, "CREDENTIAL_OPERATOR_REQUIRED", correlation);
                 if (state == "revoked") return new(state, "PROVISION_REVOKED", correlation);
                 await using var claim = Command(connection, "SELECT platform.claim_secret_intent($1,$2,$3,$4,$5,$6)",
@@ -83,13 +95,20 @@ public sealed class SecretProvisioner
             }
 
             var store = resolve(tenant, installation, direction);
-            var outcome = await VerifyStorageAsync(store, reference, tenant, operationId, expected, payload, ct);
+            var outcome = await VerifyStorageAsync(store, reference, tenant, direction, operationId, expected, payload, ct);
             return await Finish(outcome.State, outcome.Reason);
 
             async Task<ProvisionResult> Finish(string state, string reason)
             {
                 await using var connection = await database.OpenConnectionAsync(ct);
                 await using var tx = await VerifiedTenantTransaction.BeginAsync(connection, issuer, subject, tenant, ct);
+                await using var guard = Command(connection, "SELECT platform.quarantine_lost_predecessor($1,$2,$3,$4,$5,$6,$7)",
+                    tenant, installation, reference.Id, issuer, subject, fence, correlation);
+                if (await guard.ExecuteScalarAsync(ct) is true)
+                {
+                    await CommitAsync(tx, "quarantined");
+                    return new("quarantined", "ROTATION_PREDECESSOR_LOST", correlation);
+                }
                 await using var finish = Command(connection, "SELECT platform.finish_secret_intent($1,$2,$3,$4,$5,$6,$7,$8)",
                     tenant, installation, reference.Id, issuer, subject, fence, state, correlation);
                 if (await finish.ExecuteScalarAsync(ct) is not true) return new("pending", "PROVISION_LEASE_LOST", correlation);
@@ -122,7 +141,7 @@ public sealed class SecretProvisioner
     }
 
     private async Task<(string State, string Reason)> VerifyStorageAsync(IOperationSecretStore store,
-        SecretReference reference, Guid tenant, Guid operation, byte[] expected, ReadOnlyMemory<byte>? payload,
+        SecretReference reference, Guid tenant, SecretDirection direction, Guid operation, byte[] expected, ReadOnlyMemory<byte>? payload,
         CancellationToken ct)
     {
         try
@@ -139,6 +158,7 @@ public sealed class SecretProvisioner
             if (read.OperationId != operation || read.Version != 1 ||
                 !CryptographicOperations.FixedTimeEquals(PayloadMac(tenant, operation, read.Value), expected))
                 return ("reconcile", "PROVISION_OWNERSHIP_CONFLICT");
+            if (IsShortInbound(direction, read.Value.Length)) return ("reconcile", "CREDENTIAL_KEY_TOO_SHORT");
             return ("active", "OK");
         }
         catch (HttpRequestException) { return ("reconcile", "PROVISION_WRITE_UNKNOWN"); }

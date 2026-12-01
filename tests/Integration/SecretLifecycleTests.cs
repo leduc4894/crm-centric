@@ -90,4 +90,78 @@ public sealed class SecretLifecycleTests : SecretStoreIntegrationFixture
         Assert.Equal(SecretStatus.Denied, (await Read(old)).Status);
         Assert.NotEqual("active", (await new SecretBindingStore(database).LookupInboundAsync(installation, operation.ToString(), default)).Binding?.Status);
     }
+
+    [Fact]
+    public async Task ProvisionRejectsShortInboundCredential()
+    {
+        var rejected = await Provision(Service(), RandomNumberGenerator.GetBytes(31));
+        Assert.Equal("PROVISION_INVALID", rejected.Reason);
+        Assert.Null(rejected.Reference);
+        Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.credential_bindings WHERE operation_id=$1", operation));
+    }
+
+    [Fact]
+    public async Task LegacyShortInboundCredentialCannotBeReadDuringOverlap()
+    {
+        var weak = RandomNumberGenerator.GetBytes(1);
+        var legacy = SecretReference.Create();
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
+        hmac.AppendData(tenant.ToByteArray());
+        hmac.AppendData(operation.ToByteArray());
+        hmac.AppendData(weak);
+        await Sql("""
+            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,reference_id,status,operation_id,payload_mac)
+            VALUES($1,$2,'inbound',$3,$4,'active',$5,$6)
+            """, tenant, installation, operation.ToString(), legacy.Id, operation, hmac.GetHashAndReset());
+        Assert.Equal(SecretStatus.Success, (await Store(tenant, installation, SecretDirection.Inbound)
+            .CreateOwnedAsync(legacy, operation, weak, default)).Status);
+        Assert.Equal("active", (await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, legacy,
+            SecretDirection.Inbound, Guid.NewGuid(), value, default)).State);
+        Assert.Equal("CREDENTIAL_KEY_TOO_SHORT", (await Read(legacy)).Reason);
+    }
+
+    [Fact]
+    public async Task LostPredecessorClosesVerifiedSuccessor()
+    {
+        var old = await Active();
+        var next = Guid.NewGuid();
+        var interrupted = Service((t, i, d) => new AfterWrite(Store(t, i, d), async () =>
+            Assert.Equal("revoked", (await Lifecycle().RevokeAsync("issuer", "subject", tenant, installation, old, default)).State)));
+        var lifecycle = new SecretLifecycle(database, Store, interrupted);
+        var result = await lifecycle.RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound, next, value, default);
+        Assert.Equal("ROTATION_PREDECESSOR_LOST", result.Reason);
+        Assert.Equal("quarantined", result.State);
+        Assert.Equal("quarantined", await Sql("SELECT status FROM integration.credential_bindings WHERE operation_id=$1", next));
+        Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE correlation_id=$1 AND action='secret.binding.quarantined'", result.CorrelationId.ToString()));
+        var retry = await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, old, SecretDirection.Inbound, next, value, default);
+        Assert.Equal("quarantined", retry.State);
+    }
+
+    private sealed class AfterWrite(IOperationSecretStore store, Func<Task> after) : IOperationSecretStore
+    {
+        public Task<SecretResult> ReadAsync(SecretReference reference, CancellationToken ct) => store.ReadAsync(reference, ct);
+        public async Task<SecretResult> CreateOwnedAsync(SecretReference reference, Guid operation, ReadOnlyMemory<byte> bytes, CancellationToken ct)
+        {
+            var result = await store.CreateOwnedAsync(reference, operation, bytes, ct);
+            await after();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task RotationReplayReportsExpiredSuccessor()
+    {
+        var first = await Active();
+        var secondOp = Guid.NewGuid();
+        var second = (await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, first,
+            SecretDirection.Inbound, secondOp, value, default)).Reference!.Value;
+        Assert.Equal("active", (await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, second,
+            SecretDirection.Inbound, Guid.NewGuid(), value, default)).State);
+        await Sql("UPDATE integration.credential_bindings SET expires_at=now() WHERE reference_id=$1", second.Id);
+        var replay = await Lifecycle().RotateAsync("issuer", "subject", tenant, installation, first,
+            SecretDirection.Inbound, secondOp, value, default);
+        Assert.Equal("expired", replay.State);
+        Assert.Equal("CREDENTIAL_EXPIRED", replay.Reason);
+        Assert.Null(replay.Reference);
+    }
 }

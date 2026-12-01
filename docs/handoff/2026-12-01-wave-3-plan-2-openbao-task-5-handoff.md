@@ -23,3 +23,13 @@ The Release solution build passed with three existing CA1416 warnings in ImageEv
 After the recovery changes, `dotnet test tests/Integration -c Release --no-build --filter FullyQualifiedName~SecretLifecycleTests` passed 5/5 with zero skipped in 69 seconds. The final combined verification also includes the strengthened cross-tenant revoke assertion.
 
 Implementation commit is `06e59e9`. Final `dotnet test tests/Integration -c Release --no-build --filter 'FullyQualifiedName~SecretLifecycleTests|FullyQualifiedName~MigrationTests|FullyQualifiedName~SecretBindingTests|FullyQualifiedName~RolePrivilegeTests|FullyQualifiedName~SecretProvisioningTests'` passed 28/28, zero skipped, in 4 minutes 15 seconds. The preceding aggregate ran 27/28 before the forced-RLS test count was updated. Staged whitespace checks passed. No implementation edits remain outside the commit.
+
+## Review round 1
+
+Review found three defects. Short inbound keys passed initial provisioning and existing short keys were readable during overlap. A predecessor revoked during OpenBao I/O left its successor retrying activation. Replaying a rotation could report an expired successor as active.
+
+The four new SecretLifecycleTests failed 4/4 on their intended assertions in 56 seconds. The review RED command used the Release integration filter `FullyQualifiedName~ProvisionRejectsShort|FullyQualifiedName~LegacyShort|FullyQualifiedName~LostPredecessor|FullyQualifiedName~RotationReplayReports`. The short legacy case seeded a MAC-valid database binding and real isolated KV value. The revocation interleaving completed a real KV write, committed predecessor revocation, then let provisioning verify and finish.
+
+SecretProvisioner and SecretLifecycle now enforce the webhook v1 32-byte inbound minimum when accepting a payload, verifying stored bytes for recovery, and reading an existing secret. The new CredentialEligibility forward migration makes management reads report effective expiry and introduces a fenced predecessor check. The finalization transaction locks the predecessor through activation, or atomically quarantines the successor and records the specific reason and correlation ID in audit. An expired replay returns `CREDENTIAL_EXPIRED` without a reference. DatabaseRoleGrants and MigrationTests cover the new function and migration. Downgrade removes the function and restores the previous read definition. A rollback to old application code would lose these protections.
+
+The same four-case filter passed 4/4 with zero skips in 53 seconds after the fix. The Release solution build passed with the three existing ImageEvidenceSecretTests CA1416 warnings.
