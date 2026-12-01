@@ -9,6 +9,7 @@ import { DefinitionForm } from '../contacts/DefinitionForm';
 
 function SettingsSession({ identity, tenantId }: { identity: string; tenantId: string }) {
   const auth = useAuthClient();
+  const { denyMembership } = useTenant();
   const [client, setClient] = useState<CrmClient | null>(null);
   useLayoutEffect(() => {
     const token = auth?.getAccessToken();
@@ -20,10 +21,10 @@ function SettingsSession({ identity, tenantId }: { identity: string; tenantId: s
         JSON.stringify([state.issuer, state.subject]) === identity && auth.getAccessToken() === token;
     };
     queueMicrotask(() => {
-      if (current()) setClient(createCrmClient({ origin: location.origin, tenantId, token, signal: controller.signal, current, invalidate: () => auth.invalidate() }));
+      if (current()) setClient(createCrmClient({ origin: location.origin, tenantId, token, signal: controller.signal, current, denyMembership, invalidate: () => auth.invalidate() }));
     });
     return () => controller.abort();
-  }, [auth, identity, tenantId]);
+  }, [auth, identity, tenantId, denyMembership]);
   return client ? <Definitions client={client} /> : <p role="status">Đang tải…</p>;
 }
 
@@ -98,7 +99,7 @@ export function CustomFieldsPage() {
   const { state } = useAuth();
   const [session, setSession] = useState({ state, generation: 0 });
   if (session.state !== state) setSession({ state, generation: session.generation + 1 });
-  if (!identity || !selectedTenantId) return <p>Chọn tenant để xem định nghĩa trường.</p>;
+  if (!identity || !selectedTenantId) return null;
   return <ContactQueryScope identity={identity} tenantId={selectedTenantId} generation={session.generation}>
     <SettingsSession key={JSON.stringify([identity, selectedTenantId, session.generation])} identity={identity} tenantId={selectedTenantId} />
   </ContactQueryScope>;
