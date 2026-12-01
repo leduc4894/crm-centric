@@ -26,13 +26,16 @@ public sealed class MigrationTests : IAsyncLifetime
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201038000_ProvedInboundLineage");
-        var grantee = PostgresFixture.Quote(database.ApplicationRole);
+        const string grantee = "unrelated_workload";
+        await using var admin = new NpgsqlConnection(database.AdminConnectionString);
+        await admin.OpenAsync();
+        await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {grantee}");
         await PostgresFixture.ExecuteAsync(owner, $"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT {privileges} ON {objects} TO {grantee}");
         var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
         Assert.Equal("PROVISION_SCOPE_ACL_INVALID", error.MessageText);
-        await using var check = new NpgsqlCommand("SELECT to_regclass('integration.operator_provision_scopes') IS NULL",owner);
+        await using var check = new NpgsqlCommand("SELECT to_regclass('integration.operator_provision_scopes') IS NULL", owner);
         Assert.Equal(true, await check.ExecuteScalarAsync());
-        await PostgresFixture.ExecuteAsync(owner,$"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE {privileges} ON {objects} FROM {grantee}");
+        await PostgresFixture.ExecuteAsync(owner, $"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE {privileges} ON {objects} FROM {grantee}");
         await migrator.MigrateAsync();
     }
 
@@ -45,18 +48,43 @@ public sealed class MigrationTests : IAsyncLifetime
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var migrator = context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201039000_OperatorProvisionIntent");
-        var grantee = PostgresFixture.Quote(database.ApplicationRole);
-        await PostgresFixture.ExecuteAsync(owner,$"GRANT UPDATE(subject) ON integration.operator_provision_scopes TO {grantee}");
+        const string grantee = "unrelated_workload";
+        await using var admin = new NpgsqlConnection(database.AdminConnectionString);
+        await admin.OpenAsync();
+        await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {grantee}");
+        await PostgresFixture.ExecuteAsync(admin, """CREATE ROLE "Provision Review" LOGIN""");
+        await PostgresFixture.ExecuteAsync(owner, """
+            SELECT set_config('crm.tenant_id', gen_random_uuid()::text, false);
+            INSERT INTO integration.operator_provision_scopes(login_oid,login_name,tenant_id,installation_id,operation_id,issuer,subject)
+            SELECT oid,rolname,current_setting('crm.tenant_id')::uuid,gen_random_uuid(),gen_random_uuid(),'issuer','subject'
+                FROM pg_catalog.pg_roles WHERE rolname='Provision Review';
+            GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO "Provision Review";
+            """);
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT UPDATE(subject) ON integration.operator_provision_scopes TO {grantee}");
         var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
-        Assert.Equal("PROVISION_SCOPE_ACL_INVALID",error.MessageText);
-        await PostgresFixture.ExecuteAsync(owner,$"REVOKE UPDATE(subject) ON integration.operator_provision_scopes FROM {grantee}");
+        Assert.Equal("PROVISION_SCOPE_ACL_INVALID", error.MessageText);
+        await using (var rollback = new NpgsqlCommand("""
+            SELECT relforcerowsecurity AND NOT EXISTS(SELECT FROM platform."__EFMigrationsHistory"
+                WHERE "MigrationId"='20261201040000_OperatorProvisionAuthority')
+            FROM pg_catalog.pg_class WHERE oid='integration.operator_provision_scopes'::regclass
+            """, owner))
+            Assert.Equal(true, await rollback.ExecuteScalarAsync());
+        await PostgresFixture.ExecuteAsync(owner, $"REVOKE UPDATE(subject) ON integration.operator_provision_scopes FROM {grantee}");
         await migrator.MigrateAsync();
         await using var check = new NpgsqlCommand("""
             SELECT prosrc LIKE '%FROM pg_catalog.pg_roles%' AND prosrc NOT LIKE '%session_user::regrole%'
                 AND prosrc NOT SIMILAR TO '%FROM pg_(roles|auth_members|namespace|proc|class) %'
             FROM pg_catalog.pg_proc WHERE oid='platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)'::regprocedure
-            """,owner);
-        Assert.Equal(true,await check.ExecuteScalarAsync());
+            """, owner);
+        Assert.Equal(true, await check.ExecuteScalarAsync());
+        await using var preserved = new NpgsqlCommand("""
+            SELECT has_function_privilege('Provision Review','platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)','EXECUTE')
+                AND EXISTS(SELECT FROM integration.operator_provision_scopes WHERE login_name='Provision Review')
+            """, owner);
+        Assert.Equal(true, await preserved.ExecuteScalarAsync());
+        await migrator.MigrateAsync("20261201039000_OperatorProvisionIntent");
+        await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261201038000_ProvedInboundLineage"));
+        Assert.Equal(true, await preserved.ExecuteScalarAsync());
     }
 
     [Theory]
@@ -144,7 +172,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 47);
+        await AssertHistoryCountAsync(connection, 48);
         await AssertSentinelAsync(connection);
     }
 
@@ -263,7 +291,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201015000_StageManifestRelease", "20261201016000_ManifestProvenance", "20261201017000_ReviewGuards",
             "20261201018000_PublisherAnchors", "20261201019000_PublisherLiteralOrigin", "20261201020000_InstallationRequests", "20261201021000_InstallationReceiptLifecycle", "20261201022000_DiscoveryCompletion", "20261201023000_InstallationProofFence", "20261201024000_InstallationClassification", "20261201025000_DiscoveryLease", "20261201026000_DiscoveryPublication", "20261201027000_PendingProofKey", "20261201028000_ProofKeyEligibility", "20261201029000_TrustBoundApproval", "20261201030000_ApprovalPrecondition",
             "20261201031000_PublisherRevocationReconciliation", "20261201032000_LiveInstallationAuthority",
-            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent"
+            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority"
         }, migrations);
     }
 }
