@@ -172,7 +172,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 48);
+        await AssertHistoryCountAsync(connection, 49);
         await AssertSentinelAsync(connection);
     }
 
@@ -291,7 +291,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201015000_StageManifestRelease", "20261201016000_ManifestProvenance", "20261201017000_ReviewGuards",
             "20261201018000_PublisherAnchors", "20261201019000_PublisherLiteralOrigin", "20261201020000_InstallationRequests", "20261201021000_InstallationReceiptLifecycle", "20261201022000_DiscoveryCompletion", "20261201023000_InstallationProofFence", "20261201024000_InstallationClassification", "20261201025000_DiscoveryLease", "20261201026000_DiscoveryPublication", "20261201027000_PendingProofKey", "20261201028000_ProofKeyEligibility", "20261201029000_TrustBoundApproval", "20261201030000_ApprovalPrecondition",
             "20261201031000_PublisherRevocationReconciliation", "20261201032000_LiveInstallationAuthority",
-            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority"
+            "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority", "20261201041000_InstallationReapproval"
         }, migrations);
     }
 }

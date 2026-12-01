@@ -5,6 +5,7 @@ using NpgsqlTypes;
 using Platform.Api.Crm;
 using Platform.Api.Identity;
 using Platform.Api.Operations;
+using Platform.Infrastructure.Integrations;
 
 namespace Platform.Api.Integrations;
 
@@ -122,24 +123,33 @@ internal static partial class InstallationEndpoints
         if (body is null) return;
         var state = RequestedState(body);
         if (state is null) { await Error(ctx, 400, "REQUEST_INVALID"); return; }
-        if (state == "active") { await Error(ctx, 409, "INSTALLATION_STATE_INVALID"); return; }
 
         await TenantEndpointTransaction.RunAsync(ctx, config, true, async (db, tx, tenant, commit) =>
         {
-            await using var change = new NpgsqlCommand("SELECT platform.disable_installation(@t,@i,@v,@iss,@sub,@c)", db, tx);
+            await using var change = new NpgsqlCommand(state == "active"
+                ? "SELECT platform.request_installation_reapproval(@t,@i,@v,@iss,@sub,@c)"
+                : "SELECT platform.disable_installation(@t,@i,@v,@iss,@sub,@c)", db, tx);
             change.Parameters.AddWithValue("t", tenant);
             change.Parameters.AddWithValue("i", id);
             change.Parameters.AddWithValue("v", revision);
             change.Parameters.AddWithValue("c", ctx.TraceIdentifier);
             Actor(change, ctx);
             var reason = (string?)await change.ExecuteScalarAsync(ctx.RequestAborted);
-            if (reason != "DISABLED")
+            if (reason is not ("DISABLED" or "PENDING_APPROVAL"))
             {
+                await tx.RollbackAsync(ctx.RequestAborted);
                 var status = reason switch { "NOT_FOUND" => 404, "VERSION_CONFLICT" => 412, "INSTALLATION_STATE_INVALID" => 409, _ => 503 };
-                await Error(ctx, status, status == 503 ? "INSTALL_REQUEST_UNAVAILABLE" : reason!);
+                await Error(ctx, status, status == 503 && reason != "PUBLISHER_TRUST_UNAVAILABLE" ? "INSTALL_REQUEST_UNAVAILABLE" : reason!);
                 return;
             }
             var row = (await ReadAsync(ctx, db, tx, tenant, id, null, 1)).Single();
+            if (reason == "PENDING_APPROVAL" && !await ApprovalVerifier.VerifyReapprovalAsync(db, tx, tenant,
+                id, row.Revision, ctx.User.FindFirst("iss")!.Value, ctx.User.FindFirst("sub")!.Value, ctx.RequestAborted))
+            {
+                await tx.RollbackAsync(ctx.RequestAborted);
+                await Error(ctx, 503, "PUBLISHER_TRUST_UNAVAILABLE");
+                return;
+            }
             await commit();
             ctx.Response.Headers.ETag = MembershipPreconditions.Format(row.Revision);
             await ctx.Response.WriteAsJsonAsync(row.Detail, ctx.RequestAborted);

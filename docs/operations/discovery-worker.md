@@ -38,6 +38,11 @@ The persisted challenge has a fresh nonce, operation ID, challenge ID, five-minu
 
 Read the installation detail and send its strong ETag in `If-Match` on `PATCH /api/v1/integrations/installations/{id}` with JSON body `{"state":"disabled"}`. A successful response includes the committed detail and ETag. Disable records the actor and correlation ID, revokes both credential directions and invalidates pending challenge work in one transaction. A peer that already received a request may finish it. Its proof cannot activate the disabled installation. Repeating disable with the current ETag preserves that ETag. A stale ETag returns 412.
 
+To re-enable a disabled receipt, send `{"state":"active"}` to the same conditional PATCH endpoint. A successful response contains `pending_approval`, empty grants and the new strong ETag. The API verifies the stored signed manifest against the live publisher and records `installation.reapproval_requested`. A retry with the returned ETag preserves the revision and audit. A stale ETag returns 412. Missing, revoked or mismatched publisher evidence leaves the receipt fenced. Uninstalled receipts remain terminal.
+
+Use a new inbound key and a new provisioning operation under the [operator procedure](09-OPENBAO.md). Confirm the fresh key, submit the approved manifest hash and scopes to the installation’s approvals endpoint using the pending ETag, then complete the signed challenge. Historical keys remain revoked and skipped work requires explicit replay. After a recorded reapproval the database refuses downgrade through migration 410. Use read-only mode to fence mutations while retaining history.
+
+
 The active transition requires a newly approved binding and completed proof. The current PATCH handler returns 409 for an active request. On initial approval, an expired proof key is ineligible even when the key expires while approval waits for its lock. An installation with only expired keys stays at its current revision with no approved challenge.
 
 ### Reconcile revoked publishers

@@ -4,6 +4,10 @@ using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Platform.Infrastructure.Persistence;
 using Npgsql;
 using NSec.Cryptography;
 using Platform.Infrastructure.Integrations;
@@ -95,6 +99,52 @@ public sealed partial class InstallationChallengeWorkerTests : SecretStoreIntegr
             Assert.True(CryptographicOperations.FixedTimeEquals(value, active.Value.Span));
         }
         Assert.Equal(scenario == "valid" ? 0L : 1L, await Sql("SELECT count(*) FROM integration.challenge_remediations WHERE tenant_id=$1 AND operation_id=$2 AND reason=$3", tenant, op, expected));
+    }
+
+    [Fact]
+    public async Task Reapproval_requires_a_new_OpenBao_binding_and_signed_challenge()
+    {
+        var first = await ApproveAsync();
+        await using var db = await WorkerLogin();
+        await using var receiver = SignedReceiver(() => Task.CompletedTask);
+        await receiver.StartAsync();
+        Assert.Equal("INSTALLATION_ACTIVATED", (await new InstallationChallengeWorker(db, receiver.Policy(privateOrigin: true))
+            .ProcessAsync(tenant, default)).Reason);
+        Assert.Equal("DISABLED", await Sql("SELECT platform.disable_installation($1,$2,4,'issuer','subject','disable')", tenant, installation));
+        const string reopen = "SELECT platform.request_installation_reapproval($1,$2,$3,'issuer','subject','reopen')";
+        Assert.Equal("PENDING_APPROVAL", await Sql(reopen, tenant, installation, 5L));
+        Assert.Equal("VERSION_CONFLICT", await Sql(reopen, tenant, installation, 5L));
+        Assert.Equal("PENDING_APPROVAL", await Sql(reopen, tenant, installation, 6L));
+        Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.reapproval_requested'", tenant, installation));
+        const string approve = """
+            SELECT platform.commit_install_approval($1,$2,6,'issuer','subject',sha256(e.manifest),ARRAY['demo.panel.read'],
+                e.source,e.origin,e.manifest,e.sidecar,e.module,e.signing_key,e.anchor_revision,e.fingerprint,$3,gen_random_uuid())
+            FROM platform.approval_evidence($1,$2,6,'issuer','subject') e
+            """;
+        Assert.Equal("INSTALLATION_PROOF_KEY_UNAVAILABLE", await Sql(approve, tenant, installation, RandomNumberGenerator.GetBytes(32)));
+        var intent = Guid.NewGuid();
+        var fresh = RandomNumberGenerator.GetBytes(32);
+        var staged = await Service().ProvisionAsync("issuer", "subject", tenant, installation, SecretDirection.Inbound, intent, fresh, default);
+        var reference = Assert.IsType<SecretReference>(staged.Reference);
+        await using var authority = NpgsqlDataSource.Create(postgres.MigrationConnectionString);
+        var confirmed = await new PendingProofKeyVerifier(authority, Store, key).ConfirmAsync(tenant, installation, reference.Id, intent, fresh, default);
+        Assert.Equal("proof_ready", confirmed.State);
+        Assert.StartsWith("{", Assert.IsType<string>(await Sql(approve, tenant, installation, RandomNumberGenerator.GetBytes(32))));
+        var next = Assert.IsType<Guid>(await Sql("SELECT operation_id FROM integration.installation_challenges WHERE tenant_id=$1 AND credential_reference=$2", tenant, reference.Id));
+        Assert.NotEqual(first, next);
+        Assert.Equal("CHALLENGE_PREPARED", (await PrepareAsync(next)).Reason);
+        await using var freshReceiver = SignedReceiver(() => Task.CompletedTask, intent, fresh);
+        await freshReceiver.StartAsync();
+        Assert.Equal("INSTALLATION_ACTIVATED", (await new InstallationChallengeWorker(db, freshReceiver.Policy(privateOrigin: true))
+            .ProcessAsync(tenant, default)).Reason);
+        Assert.Equal("revoked", await Sql("SELECT status FROM integration.credential_bindings WHERE tenant_id=$1 AND operation_id=$2", tenant, operation));
+        Assert.Equal(next, await Sql("SELECT active_proof_operation FROM integration.installations WHERE tenant_id=$1 AND id=$2", tenant, installation));
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(postgres.MigrationConnectionString,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
+        await using var migration = new PlatformDbContext(options);
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => migration.GetService<IMigrator>().MigrateAsync("20261201040000_OperatorProvisionAuthority"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.reapproval_requested'", tenant, installation));
     }
 
     [Theory]

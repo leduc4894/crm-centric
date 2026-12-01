@@ -12,32 +12,50 @@ public sealed class ApprovalVerifier(NpgsqlDataSource database)
     private sealed record Evidence(byte[] Manifest, byte[] Sidecar, string Source, string Origin, string Module,
         string SigningKey, byte[] PublicKey, byte[] Fingerprint, long AnchorRevision);
 
+    private static bool Authenticate(Evidence evidence)
+    {
+        if (!Uri.TryCreate(evidence.Source, UriKind.Absolute, out var source) ||
+            EndpointPolicy.CanonicalOrigin(source) != evidence.Origin || evidence.PublicKey.Length != 32 ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(evidence.PublicKey), evidence.Fingerprint))
+            return false;
+        var key = PublicKey.Import(SignatureAlgorithm.Ed25519, evidence.PublicKey, KeyBlobFormat.RawPublicKey);
+        var verifier = new ManifestVerifier([new(evidence.Module, evidence.SigningKey, new Uri(evidence.Origin), key)]);
+        return verifier.Authenticate(evidence.Manifest, evidence.Sidecar, source) is not null;
+    }
+
+    private static async Task<Evidence?> ReadEvidenceAsync(NpgsqlCommand command, CancellationToken ct)
+    {
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        var evidence = new Evidence(reader.GetFieldValue<byte[]>(0), reader.GetFieldValue<byte[]>(1), reader.GetString(2),
+            reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetFieldValue<byte[]>(6),
+            reader.GetFieldValue<byte[]>(7), reader.GetInt64(8));
+        return await reader.ReadAsync(ct) ? null : evidence;
+    }
+
+    public static async Task<bool> VerifyReapprovalAsync(NpgsqlConnection db, NpgsqlTransaction tx, Guid tenant,
+        Guid installation, long revision, string issuer, string subject, CancellationToken ct)
+    {
+        await using var command = Command(db, tx, "SELECT * FROM platform.reapproval_evidence($1,$2,$3,$4,$5)",
+            tenant, installation, revision, issuer, subject);
+        var evidence = await ReadEvidenceAsync(command, ct);
+        return evidence is not null && Authenticate(evidence);
+    }
+
     public async Task<ApprovalResult> ApproveAsync(Guid tenant, Guid installation, long revision, string issuer,
         string subject, byte[] requestedHash, string[] grants, Guid correlation, CancellationToken ct)
     {
-        Evidence evidence;
+        Evidence? evidence;
         await using (var db = await database.OpenConnectionAsync(ct))
         await using (var tx = await db.BeginTransactionAsync(ct))
         {
             await SetTenant(db, tx, tenant, ct);
             await using var command = Command(db, tx, "SELECT * FROM platform.approval_evidence($1,$2,$3,$4,$5)",
                 tenant, installation, revision, issuer, subject);
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct)) return new("PUBLISHER_TRUST_UNAVAILABLE");
-            evidence = new(reader.GetFieldValue<byte[]>(0), reader.GetFieldValue<byte[]>(1), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetFieldValue<byte[]>(6),
-                reader.GetFieldValue<byte[]>(7), reader.GetInt64(8));
-            if (await reader.ReadAsync(ct)) return new("PUBLISHER_TRUST_UNAVAILABLE");
+            evidence = await ReadEvidenceAsync(command, ct);
         }
 
-        if (!Uri.TryCreate(evidence.Source, UriKind.Absolute, out var source) ||
-            EndpointPolicy.CanonicalOrigin(source) != evidence.Origin || evidence.PublicKey.Length != 32 ||
-            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(evidence.PublicKey), evidence.Fingerprint))
-            return new("PUBLISHER_TRUST_UNAVAILABLE");
-        var key = PublicKey.Import(SignatureAlgorithm.Ed25519, evidence.PublicKey, KeyBlobFormat.RawPublicKey);
-        var verifier = new ManifestVerifier([new(evidence.Module, evidence.SigningKey, new Uri(evidence.Origin), key)]);
-        if (verifier.Authenticate(evidence.Manifest, evidence.Sidecar, source) is null)
-            return new("PUBLISHER_TRUST_UNAVAILABLE");
+        if (evidence is null || !Authenticate(evidence)) return new("PUBLISHER_TRUST_UNAVAILABLE");
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await SetTenant(connection, transaction, tenant, ct);

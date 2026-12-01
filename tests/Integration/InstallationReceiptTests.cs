@@ -44,6 +44,9 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
     [InlineData("approvalExpiresWhileLocked", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalExpired", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalDisable", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalDisableCorruption", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalDisableRevoke", "INSTALLATION_STAGED", "pending_approval")]
+    [InlineData("approvalDisableUninstall", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalCorruption", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("approvalRevoke", "INSTALLATION_STAGED", "pending_approval")]
     [InlineData("success", "INSTALLATION_STAGED", "pending_approval")]
@@ -232,7 +235,7 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             using var rejected = await approving;
             await Problem(rejected, HttpStatusCode.ServiceUnavailable, "INSTALLATION_PROOF_KEY_UNAVAILABLE");
         }
-        else if (scenario == "approvalDisable")
+        else if (scenario.StartsWith("approvalDisable", StringComparison.Ordinal))
         {
             // Import a historical expired binding beside the live one, as after a restore.
             await using var import = new NpgsqlCommand("""
@@ -268,12 +271,82 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
             using var repeated = await Send(HttpMethod.Patch, path, """{"state":"disabled"}""", match: ["\"v4\""]);
             Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
             Assert.Equal("\"v4\"", repeated.Headers.ETag!.Tag);
+            const string reopenBody = """{"state":"active"}""";
+            if (scenario == "approvalDisableCorruption")
+            {
+                await using var damage = new NpgsqlCommand("UPDATE integration.manifest_proofs SET sidecar=$1 WHERE tenant_id=$2 AND installation_id=$3", admin);
+                damage.Parameters.AddWithValue("{}"u8.ToArray());
+                damage.Parameters.AddWithValue(tenant);
+                damage.Parameters.AddWithValue(installation);
+                Assert.Equal(1, await damage.ExecuteNonQueryAsync());
+                using var invalid = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]);
+                await Problem(invalid, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+                using var retained = await Send(HttpMethod.Get, path);
+                Assert.Equal("\"v4\"", retained.Headers.ETag!.Tag);
+                return;
+            }
+            if (scenario != "approvalDisable")
+            {
+                await using var tx = await admin.BeginTransactionAsync();
+                if (scenario == "approvalDisableRevoke")
+                {
+                    revoke.Transaction = tx;
+                    Assert.Equal("PUBLISHER_REVOKED", await revoke.ExecuteScalarAsync());
+                }
+                else
+                {
+                    await using var uninstall = new NpgsqlCommand("SELECT platform.uninstall_with_revision($1,$2,4,$3,'owner','uninstall')", admin, tx);
+                    uninstall.Parameters.AddWithValue(tenant);
+                    uninstall.Parameters.AddWithValue(installation);
+                    uninstall.Parameters.AddWithValue(Issuer);
+                    Assert.Equal(true, await uninstall.ExecuteScalarAsync());
+                }
+                var opening = Send(HttpMethod.Patch, path, reopenBody, match: ["\"v4\""]);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await using var blocked = new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))", admin, tx);
+                blocked.Parameters.AddWithValue(db.ApplicationRole);
+                while (await blocked.ExecuteScalarAsync(timeout.Token) is not true) await Task.Delay(25, timeout.Token);
+                await tx.CommitAsync();
+                using var rejected = await opening;
+                if (scenario == "approvalDisableRevoke")
+                    await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+                else
+                {
+                    await Problem(rejected, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+                    using var terminal = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v5\""]);
+                    await Problem(terminal, HttpStatusCode.Conflict, "INSTALLATION_STATE_INVALID");
+                }
+                return;
+            }
+            using (var missing = await Send(HttpMethod.Patch, path, reopenBody))
+                await Problem(missing, HttpStatusCode.PreconditionRequired, "PRECONDITION_REQUIRED");
+            using (var old = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v3\""]))
+                await Problem(old, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
+            using (var deniedPatch = await Send(HttpMethod.Patch, path, reopenBody, subject: "agent", match: ["\"v4\""]))
+                await Problem(deniedPatch, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+            using (var foreignPatch = await Send(HttpMethod.Patch, path, reopenBody, subject: "other", selected: other.ToString(), match: ["\"v4\""]))
+                await Problem(foreignPatch, HttpStatusCode.NotFound, "NOT_FOUND");
             using var activate = await Send(HttpMethod.Patch, path, """{"state":"active"}""", match: ["\"v4\""]);
             Assert.Equal(HttpStatusCode.OK, activate.StatusCode);
             Assert.Equal("\"v5\"", activate.Headers.ETag!.Tag);
             using var reopened = JsonDocument.Parse(await activate.Content.ReadAsStringAsync());
             Assert.Equal("pending_approval", reopened.RootElement.GetProperty("state").GetString());
             Assert.Empty(reopened.RootElement.GetProperty("grantedScopes").EnumerateArray());
+            using (var replay = await Send(HttpMethod.Patch, path, reopenBody, match: ["\"v5\""]))
+            {
+                Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+                Assert.Equal("\"v5\"", replay.Headers.ETag!.Tag);
+            }
+            await RestartApiAsync("enabled", login.ConnectionString);
+            using (var noFreshKey = await Approve(body, "\"v5\""))
+                await Problem(noFreshKey, HttpStatusCode.ServiceUnavailable, "INSTALLATION_PROOF_KEY_UNAVAILABLE");
+            seed.Parameters["op"].Value = Guid.NewGuid();
+            await seed.ExecuteNonQueryAsync();
+            using var freshApproval = await Approve(body, "\"v5\"");
+            Assert.Equal(HttpStatusCode.OK, freshApproval.StatusCode);
+            Assert.Equal("\"v6\"", freshApproval.Headers.ETag!.Tag);
+            using var approvedAgain = JsonDocument.Parse(await freshApproval.Content.ReadAsStringAsync());
+            Assert.Equal("pending_approval", approvedAgain.RootElement.GetProperty("state").GetString());
             return;
         }
         else if (scenario == "approvalRevoke")
