@@ -48,7 +48,7 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
         listener = new(IPAddress.Loopback, new Uri(server.Urls.Single()).Port);
     }
 
-    internal EndpointPolicy Policy(Func<string,IPAddress[]>? resolve = null) => new(
+    internal EndpointPolicy Policy(Func<string,IPAddress[]>? resolve = null, bool useSystemTrust = false) => new(
         (host, _) => Task.FromResult(resolve?.Invoke(host) ?? [IPAddress.Parse("8.8.8.8")]),
         async (endpoint, token) =>
         {
@@ -57,7 +57,7 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try { await socket.ConnectAsync(listener, token); return new NetworkStream(socket, ownsSocket: true); }
             catch { socket.Dispose(); throw; }
-        }, authority);
+        }, useSystemTrust ? null : authority);
 
     public async ValueTask DisposeAsync()
     {

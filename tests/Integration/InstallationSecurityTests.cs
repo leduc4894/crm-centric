@@ -22,6 +22,18 @@ public sealed class InstallationSecurityTests
     }
 
     [Fact]
+    public async Task SystemTrustRejectsFixtureAuthorityDuringTlsHandshake()
+    {
+        await using var fixture = new ManifestHttpsFixture(_ => Task.CompletedTask);
+        await fixture.StartAsync();
+        var source = ManifestHttpsFixture.Source;
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            fixture.Policy(useSystemTrust: true).FetchAsync(source, [source], 4096, default));
+        Assert.Equal(1, fixture.Dials);
+        Assert.Equal(0, fixture.Requests);
+    }
+
+    [Fact]
     public async Task TransportVerifiesHostnameAndResolvesEveryRedirect()
     {
         await using var fixture = new ManifestHttpsFixture(ctx =>
