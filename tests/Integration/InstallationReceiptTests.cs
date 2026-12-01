@@ -205,9 +205,21 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         }
         else if (scenario == "approvalCorruption")
         {
-            await PostgresFixture.ExecuteAsync(admin, "UPDATE integration.manifest_proofs SET sidecar=convert_to('{}','UTF8')");
-            using var rejected = await Approve(body);
-            await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+            byte[][] corruptSidecars =
+            [
+                "{}"u8.ToArray(),
+                """{"algorithm":"Ed25519","keyId":"\uD800","signature":"invalid"}"""u8.ToArray()
+            ];
+            foreach (var sidecar in corruptSidecars)
+            {
+                await using var corrupt = new NpgsqlCommand("UPDATE integration.manifest_proofs SET sidecar=$1 WHERE tenant_id=$2 AND installation_id=$3", admin);
+                corrupt.Parameters.AddWithValue(sidecar);
+                corrupt.Parameters.AddWithValue(tenant);
+                corrupt.Parameters.AddWithValue(installation);
+                Assert.Equal(1, await corrupt.ExecuteNonQueryAsync());
+                using var rejected = await Approve(body);
+                await Problem(rejected, HttpStatusCode.ServiceUnavailable, "PUBLISHER_TRUST_UNAVAILABLE");
+            }
         }
         else
         {
