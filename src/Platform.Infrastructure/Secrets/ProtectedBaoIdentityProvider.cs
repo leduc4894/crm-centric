@@ -57,22 +57,5 @@ public sealed class ProtectedBaoIdentityProvider(Uri address, X509Certificate2? 
 
 public static class DirectWorkerSecretFile
 {
-    public static byte[] Read(string path)
-    {
-        if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(path)) throw new InvalidOperationException("DIRECT_WORKER_SECRET_INVALID");
-        using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
-        var mode=File.GetUnixFileMode(file.SafeFileHandle);
-        if ((mode & ~(UnixFileMode.UserRead|UnixFileMode.UserWrite))!=0 || !mode.HasFlag(UnixFileMode.UserRead))
-            throw new UnauthorizedAccessException("DIRECT_WORKER_SECRET_INVALID");
-        var length=file.Length;
-        if (length is <= 0 or > 65536) throw new InvalidOperationException("DIRECT_WORKER_SECRET_INVALID");
-        var bytes=new byte[checked((int)length)];
-        try
-        {
-            file.ReadExactly(bytes);
-            if (file.ReadByte()!=-1) throw new IOException("DIRECT_WORKER_SECRET_INVALID");
-            return bytes;
-        }
-        catch { CryptographicOperations.ZeroMemory(bytes); throw; }
-    }
+    public static byte[] Read(string path) => LinuxDirectWorkerSecretFile.Read(path);
 }
