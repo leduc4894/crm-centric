@@ -267,4 +267,27 @@ public sealed class InstallationReceiptTests() : DefinitionEndpointFixture(durab
         using var replay = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: key);
         Assert.Equal(admitted.Headers.Location, replay.Headers.Location);
     }
+
+    [Fact]
+    public async Task Public_receipt_fences_legacy_staging_and_credential_activation()
+    {
+        using var admitted = await Send(HttpMethod.Post, Path, Body, idempotencyKeys: [Guid.NewGuid().ToString()]);
+        var id = Guid.Parse(admitted.Headers.Location!.OriginalString.Split('/')[^1]);
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var tx = await owner.BeginTransactionAsync();
+        await using var sql = new NpgsqlCommand("SELECT set_config('crm.tenant_id',@selector,true)", owner, tx);
+        sql.Parameters.AddWithValue("selector", tenant.ToString());
+        sql.Parameters.AddWithValue("t", tenant);
+        sql.Parameters.AddWithValue("i", id);
+        sql.Parameters.AddWithValue("iss", Issuer);
+        await sql.ExecuteNonQueryAsync();
+        sql.CommandText = "SELECT platform.can_stage_manifest(@t,@i,@iss,'owner')";
+        Assert.Equal(false, await sql.ExecuteScalarAsync());
+        sql.CommandText = "SELECT platform.create_secret_binding(@t,@i,'inbound','test-key',@iss,'owner',gen_random_uuid())";
+        Assert.IsType<Guid>(await sql.ExecuteScalarAsync());
+        sql.CommandText = "UPDATE integration.credential_bindings SET status='active' WHERE tenant_id=@t AND installation_id=@i";
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => sql.ExecuteNonQueryAsync());
+        Assert.Equal("INSTALLATION_PROOF_REQUIRED", rejected.MessageText);
+    }
 }
