@@ -10,7 +10,7 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers)
 {
     private readonly PublisherTrust[] trust = publishers.ToArray();
 
-    public async Task<(byte[] Bytes, string Hash)> FetchVerifiedAsync(Uri source, EndpointPolicy policy, CancellationToken cancellation)
+    internal async Task<(byte[] Bytes, string Hash, IReadOnlyList<PinnedSchema> Schemas)> FetchVerifiedAsync(Uri source, EndpointPolicy policy, CancellationToken cancellation)
     {
         if (!source.IsAbsoluteUri || source.Query.Length != 0 || source.Fragment.Length != 0)
             throw new HttpRequestException("MANIFEST_URL_INVALID");
@@ -19,7 +19,9 @@ public sealed class ManifestVerifier(IEnumerable<PublisherTrust> publishers)
         var manifest = await policy.FetchAsync(source, sourceOrigin, 256 * 1024, cancellation);
         var sidecar = await policy.FetchAsync(new Uri(source.AbsoluteUri + ".sig.json"), sourceOrigin, 4096, cancellation);
         var hash = Verify(manifest, sidecar, source) ?? throw new InvalidDataException("MANIFEST_SIGNATURE_INVALID");
-        return (manifest, hash);
+        var schemas = await ManifestSchemas.ReadAsync(manifest, source,
+            (uri, token) => policy.FetchAsync(uri, sourceOrigin, 65536, token), cancellation);
+        return (manifest, hash, schemas);
     }
 
     // Only authenticates the exact fetched bytes. Descriptor validation precedes persistence.
