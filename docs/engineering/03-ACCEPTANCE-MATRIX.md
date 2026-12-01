@@ -265,3 +265,7 @@ previous benchmark harness did not enforce full pages. See the
 passed all five non-security jobs with zero skipped tests on merge
 `fdfd10a92ff3255cff750599591f0b8c60f799ce` (tree equal to `1e78b78`).
 Security and aggregate failed; security remains deferred, not cleared.
+
+## Wave 2.5 default organization checkpoint
+
+Local candidate `1709a76` passed two Chromium scenarios against real Keycloak and isolated PostgreSQL. Owner and staff opened contacts without selecting a tenant, a user with only another membership was denied, and a revoked staff member lost a visible draft after revalidation. The configuration-error rollback rehearsal restored access and reconciled tenant, membership and contact inventory. Focused API/isolation tests passed 48/48, frontend tests 35/35 and contract tests 1/1. Generated SDK freshness and packaged consumers passed. The actual-base compatibility gate stopped at SECURITY_REVIEW_REQUIRED. Security remains FAIL/deferred. Hosted CI, remote DemoModule E2E, concurrent duplicate, deployment isolation, outage/recovery and restore drills remain unverified for this candidate. Wave 2 and P0 remain OPEN. See the [commands and remaining work](../handoff/2026-12-01-wave-2-5-browser-handoff.md).
