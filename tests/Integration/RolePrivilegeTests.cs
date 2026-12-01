@@ -23,6 +23,9 @@ public sealed class RolePrivilegeTests : IAsyncLifetime
             """, connection);
         check.Parameters.AddWithValue("app", database.ApplicationRole);
         Assert.Equal(true, await check.ExecuteScalarAsync());
+        await PostgresFixture.ExecuteAsync(connection,$"GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO {PostgresFixture.Quote(database.ApplicationRole)}");
+        var validation = await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole);
+        Assert.NotEqual(0, validation.ExitCode);
     }
 
     [Fact]
