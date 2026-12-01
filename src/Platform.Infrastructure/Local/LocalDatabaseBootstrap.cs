@@ -20,18 +20,19 @@ public static partial class LocalDatabaseBootstrap
             ["crm_migrator"] = ReadSecret(options.MigratorSecretFile),
             ["crm_app"] = ReadSecret(options.ApplicationSecretFile)
         };
+        var adminSettings = new NpgsqlConnectionStringBuilder(options.AdminConnectionString)
+            { Database = "postgres", Pooling = false, IncludeErrorDetail = false, LogParameters = false };
         var workloads = new Dictionary<string, string>();
         if (options.WorkloadSecretDirectory is { } directory)
         {
             foreach (var role in WorkloadFunctions.Keys)
                 workloads.Add(role, ReadSecret(Path.Combine(directory, role + "_password")));
-            var credentials = passwords.Values.Concat(workloads.Values).ToArray();
+            if (string.IsNullOrEmpty(adminSettings.Password)) throw new LocalSecretStateMismatchException();
+            var credentials = passwords.Values.Concat(workloads.Values).Append(adminSettings.Password).ToArray();
             if (credentials.Distinct(StringComparer.Ordinal).Count() != credentials.Length)
                 throw new LocalSecretStateMismatchException();
         }
         else if (options.ProvisionWorkloads) throw new ArgumentException("Missing workload credential directory.");
-        var adminSettings = new NpgsqlConnectionStringBuilder(options.AdminConnectionString)
-            { Database = "postgres", Pooling = false, IncludeErrorDetail = false, LogParameters = false };
         await using var admin = new NpgsqlConnection(adminSettings.ConnectionString);
         await admin.OpenAsync(cancellationToken);
         // Suppress credential-bearing SQL even when the operator enabled statement/error logging.
@@ -62,7 +63,7 @@ public static partial class LocalDatabaseBootstrap
             marker.Parameters.AddWithValue("project", options.ProjectId);
             var completeValue = await marker.ExecuteScalarAsync(cancellationToken);
             if (completeValue is not bool complete || options.ProvisionWorkloads && !complete) throw new LocalSecretStateMismatchException();
-            if (!await RolesValid(admin, cancellationToken)) throw new LocalSecretStateMismatchException();
+            if (!await RolesValid(admin, workloads.Count > 0, cancellationToken)) throw new LocalSecretStateMismatchException();
             // A matching manifest alone is insufficient: authenticate both actual role secrets.
             foreach (var (role, password) in passwords)
                 await Authenticate(adminSettings, "postgres", role, password, cancellationToken);
@@ -104,9 +105,9 @@ public static partial class LocalDatabaseBootstrap
         }
     }
 
-    private static async Task<bool> RolesValid(NpgsqlConnection connection, CancellationToken token) => await Scalar<bool>(connection, """
+    private static async Task<bool> RolesValid(NpgsqlConnection connection, bool isolated, CancellationToken token) => await Scalar<bool>(connection, $$"""
         SELECT count(*)=2 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
-          AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid))
+          AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid {{(isolated ? "OR roleid=r.oid" : "")}}))
         FROM pg_roles r WHERE rolname IN ('crm_migrator','crm_app')
         """, token);
 
