@@ -20,12 +20,19 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
 builder.Services.AddScoped<DatabaseReadiness>();
 builder.Services.AddHealthChecks().AddCheck<OpenBaoIntegrationReadiness>("openbao-integration", tags: ["integration"]);
 builder.Services.AddPlatformAuthentication(builder.Configuration);
+builder.Services.AddSingleton(services => Npgsql.NpgsqlDataSource.Create(DatabaseOptions.Parse(
+    services.GetRequiredService<IConfiguration>().GetConnectionString("ApprovalVerifier")).ConnectionString));
+builder.Services.AddSingleton<Platform.Infrastructure.Integrations.ApprovalVerifier>();
 var app = builder.Build();
+var approvalHost = app.Configuration["Integrations:ServiceRole"] == "approval-verifier";
 
 try
 {
     // Validate after host configuration is complete, before any listener starts.
     DatabaseOptions.Parse(app.Configuration.GetConnectionString("Platform"));
+    if (approvalHost) DatabaseOptions.Parse(app.Configuration.GetConnectionString("ApprovalVerifier"));
+    else if (app.Configuration.GetConnectionString("ApprovalVerifier") is not null ||
+        !string.IsNullOrEmpty(app.Configuration["Integrations:ServiceRole"])) throw new ArgumentException();
 
 }
 catch (ArgumentException)
@@ -81,6 +88,13 @@ app.Use(async (context, next) =>
 });
 app.UseAuthentication();
 app.UseAuthorization();
+
+if (approvalHost)
+{
+    app.MapApprovalVerifier(app.Configuration["Integrations:InstallationProtocol"]);
+    app.Run();
+    return 0;
+}
 
 app.MapOperationalEndpoints();
 app.MapTenantEndpoints();
