@@ -74,6 +74,13 @@ class DirectConnectionConsumerTests(unittest.TestCase):
         self.assertFalse(page["additionalProperties"])
         self.assertEqual({"items", "nextCursor"}, set(page["properties"]))
 
+    def test_packaged_list_consumer_uses_locked_normalized_dependencies(self):
+        consumer = SCHEMA.parents[2] / "tests/ClientConsumers/dotnet-direct-list"
+        script = (consumer / "run.sh").read_text()
+        self.assertIn("packages.lock.json", script)
+        self.assertIn("--locked-mode", script)
+        self.assertIn("normalize_packages.py", script)
+
 
 class DirectCredentialConsumerTests(unittest.TestCase):
     @classmethod
