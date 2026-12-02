@@ -96,3 +96,33 @@ class DirectEventEnvelopeTests(unittest.TestCase):
                 value = examples[parameter['name']]
                 self.assertTrue(validator.is_valid(value))
                 self.assertFalse(validator.is_valid(value + '\n'))
+
+    def test_candidate_request_and_receipt_references_validate_consumer_examples(self):
+        import yaml
+        candidate = ROOT / 'docs/superpowers/specs/2026-12-02-direct-event-ingress-contract-candidate.yaml'
+        api = yaml.safe_load(candidate.read_text())
+        operation = api['paths']['/api/v1/integrations/direct-events']['post']
+        request_ref = operation['requestBody']['content']['application/cloudevents+json']['schema']['$ref']
+        self.assertFalse(request_ref.startswith(('http:', 'https:', '#')))
+        request_schema = json.loads((candidate.parent / request_ref).resolve(strict=True).read_text())
+        request = Draft202012Validator(request_schema, format_checker=FormatChecker())
+        event = {'specversion': '1.0', 'id': 'evt-1', 'source': 'https://sender.example.test',
+                 'type': 'course.registered', 'time': '2026-12-01T12:00:00Z',
+                 'data': {'email': 'person@example.test'}}
+        self.assertTrue(request.is_valid(event))
+        for invalid in ({**event, 'id': 'evt-1\n'}, {**event, 'extra': True},
+                        {k: v for k, v in event.items() if k != 'data'}):
+            self.assertFalse(request.is_valid(invalid))
+
+        response_ref = operation['responses']['202']['content']['application/json']['schema']['$ref']
+        self.assertTrue(response_ref.startswith('#/'))
+        response_schema = api
+        for segment in response_ref[2:].split('/'):
+            response_schema = response_schema[segment.replace('~1', '/').replace('~0', '~')]
+        receipt = Draft202012Validator(response_schema, format_checker=FormatChecker())
+        example = {'inboxId': '00000000-0000-4000-8000-000000000001', 'status': 'accepted'}
+        self.assertTrue(receipt.is_valid(example))
+        self.assertTrue(receipt.is_valid({**example, 'status': 'duplicate'}))
+        for invalid in ({**example, 'status': 'pending'}, {'status': 'accepted'},
+                        {**example, 'inboxId': 'not-a-uuid'}, {**example, 'extra': True}):
+            self.assertFalse(receipt.is_valid(invalid))
