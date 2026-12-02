@@ -5,7 +5,7 @@ import { useTenant } from '../tenant/TenantProvider';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const tag = /^"v[1-9]\d*"$/;
 type Slot = 'outbound-api-key' | 'inbound-hmac';
-type Connection = { id: string; name: string; baseUrl: string; state: 'draft'; version: number };
+type Connection = { id: string; name: string; baseUrl: string; state: 'draft' | 'active' | 'disabled'; version: number };
 type Metadata = { slot: Slot; status: string; version: number; keyId: string | null };
 type Operation = { id: string; status: string; reasonToken?: string; correlationId?: string };
 type Scope = { tenantId: string; token: string; signal: AbortSignal; current(): boolean; secure: boolean; invalidate(id: string): void; denyMembership(id: string): void };
@@ -21,6 +21,8 @@ export function ConnectionEditor(scope: Scope) {
   const [connection, setConnection] = useState<Connection | null>(null);
   const [items, setItems] = useState<Metadata[]>([]), [etag, setEtag] = useState<string | null>(null);
   const [name, setName] = useState(''), [url, setUrl] = useState(''), [openId, setOpenId] = useState('');
+  const [eventSource, setEventSource] = useState(''), [eventType, setEventType] = useState(''), [eventEmail, setEventEmail] = useState('/email'), [eventVersion, setEventVersion] = useState('1');
+  const [actionMethod, setActionMethod] = useState('POST'), [actionPath, setActionPath] = useState(''), [actionEmail, setActionEmail] = useState('/email'), [actionVersion, setActionVersion] = useState('1');
   const [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null), [notice, setNotice] = useState('');
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -42,19 +44,19 @@ export function ConnectionEditor(scope: Scope) {
       if (response.status === 403 && error.reason === 'TENANT_ACCESS_DENIED') scope.denyMembership(error.correlation);
       throw error;
     }
-    const expected = method === 'PUT' || method === 'DELETE' ? 202 : method === 'POST' && path === '' ? 201 : 200;
+    const expected = method === 'PUT' && /\/(?:event|action)-catalog\/[1-9][0-9]*$/.test(path) ? 201 : method === 'PUT' || method === 'DELETE' ? 202 : method === 'POST' && path === '' ? 201 : 200;
     if (response.status !== expected) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return { data, etag: response.headers.get('etag') };
   }
   function parseConnection(data: unknown): Connection {
-    if (!object(data) || Object.keys(data).some(key => !['id', 'name', 'baseUrl', 'state', 'version'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || data.state !== 'draft' || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    if (!object(data) || Object.keys(data).some(key => !['id', 'name', 'baseUrl', 'state', 'version'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.name !== 'string' || typeof data.baseUrl !== 'string' || (data.state !== 'draft' && data.state !== 'active' && data.state !== 'disabled') || !Number.isSafeInteger(data.version) || (data.version as number) < 1) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return data as Connection;
   }
   function parseOperation(data: unknown): Operation {
     if (!object(data) || Object.keys(data).some(key => !['id', 'status', 'reasonToken', 'correlationId'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.status !== 'string' || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(data.status) || (data.reasonToken !== undefined && (typeof data.reasonToken !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(data.reasonToken))) || (data.correlationId !== undefined && (typeof data.correlationId !== 'string' || !uuid.test(data.correlationId))) || (['retry_required', 'failed'].includes(data.status) && (data.reasonToken === undefined || data.correlationId === undefined))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return data as Operation;
   }
-  function clearSelection() { setItems([]); setEtag(null); setOperation(null); for (const input of Object.values(inputs.current)) if (input) input.value = ''; }
+  function clearSelection() { setActionMethod('POST'); setActionPath(''); setActionEmail('/email'); setActionVersion('1'); setEventSource(''); setEventType(''); setEventEmail('/email'); setEventVersion('1'); setItems([]); setEtag(null); setOperation(null); for (const input of Object.values(inputs.current)) if (input) input.value = ''; }
   async function refresh(id: string) {
     const result = await request('/' + id + '/credentials');
     if (!object(result.data) || !Array.isArray(result.data.items) || result.data.items.length > 2 || !result.data.items.every((v: unknown) => object(v) && slots.some(s => s.id === v.slot) && typeof v.status === 'string' && ['pending', 'active', 'revoked', 'retry_required'].includes(v.status) && Number.isSafeInteger(v.version) && (v.version as number) > 0 && (v.keyId === null || (typeof v.keyId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.keyId)))) || !result.etag || !tag.test(result.etag)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
@@ -86,6 +88,41 @@ export function ConnectionEditor(scope: Scope) {
   function select(value: Connection) { void run(async () => {
     clearSelection(); setConnection(value); setOpenId(value.id); await refresh(value.id);
   }); }
+  function nextCatalogEtag(previous: string, next: string | null): string {
+    if (!next || !tag.test(next) || !tag.test(previous) || BigInt(next.slice(2, -1)) !== BigInt(previous.slice(2, -1)) + 1n) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    return next;
+  }
+  function addEvent(e: FormEvent) {
+    e.preventDefault();
+    if (!connection || !etag || uncertain || !/^[1-9][0-9]{0,8}$/.test(eventVersion)) return;
+    const body = { source: eventSource, type: eventType, schemaVersion: Number(eventVersion), emailPointer: eventEmail, dataSchema: { type: 'object' } };
+    void run(async () => {
+      const result = await request('/' + connection.id + '/event-catalog/' + eventVersion, 'PUT', body, { 'If-Match': etag });
+      if (!object(result.data) || result.data.source !== body.source || result.data.type !== body.type || result.data.schemaVersion !== body.schemaVersion || result.data.emailPointer !== body.emailPointer || !object(result.data.dataSchema) || result.data.dataSchema.type !== 'object') throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+      setEtag(nextCatalogEtag(etag, result.etag)); setNotice('Đã lưu sự kiện.');
+    }, true);
+  }
+  function addAction(e: FormEvent) {
+    e.preventDefault();
+    if (!connection || !etag || uncertain || !/^[1-9][0-9]{0,8}$/.test(actionVersion)) return;
+    const body = { method: actionMethod, path: actionPath, schemaVersion: Number(actionVersion), emailPointer: actionEmail, inputSchema: { type: 'object' }, outputSchema: {} };
+    void run(async () => {
+      const result = await request('/' + connection.id + '/action-catalog/' + actionVersion, 'PUT', body, { 'If-Match': etag });
+      if (!object(result.data) || result.data.method !== body.method || result.data.path !== body.path || result.data.schemaVersion !== body.schemaVersion || result.data.emailPointer !== body.emailPointer || !object(result.data.inputSchema) || result.data.inputSchema.type !== 'object' || !object(result.data.outputSchema) || Object.keys(result.data.outputSchema).length !== 0) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+      setEtag(nextCatalogEtag(etag, result.etag)); setNotice('Đã lưu hành động.');
+    }, true);
+  }
+  function transition(action: 'activate' | 'disable') {
+    if (!connection || !etag || uncertain) return;
+    void run(async () => {
+      const result = await request('/' + connection.id + '/' + action, 'POST', undefined, { 'If-Match': etag });
+      const value = parseConnection(result.data);
+      const expectedState = action === 'activate' ? 'active' : 'disabled';
+      if (value.id !== connection.id || value.state !== expectedState || result.etag !== `"v${value.version}"`) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+      setConnection(value); setEtag(result.etag);
+      setConnections(previous => previous.map(item => item.id === value.id ? value : item));
+    }, true);
+  }
   function mutate(slot: Slot, remove: boolean) {
     if (!connection || !etag || !scope.secure || uncertain) return;
     const input = inputs.current[slot]; const value = input?.value ?? ''; if (input) input.value = '';
@@ -109,13 +146,13 @@ export function ConnectionEditor(scope: Scope) {
   return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p>Tạo kết nối trực tiếp tới API của ứng dụng. Kết nối mới luôn là bản nháp; lưu credential không kích hoạt luồng dữ liệu.</p>
     <div className="contact-card"><form className="contact-form" onSubmit={create}><h3>Tạo kết nối</h3><label>Tên kết nối<input required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label><label>Base URL HTTPS<input required type="url" pattern="https://.*" maxLength={2048} value={url} onChange={e => setUrl(e.target.value)} /></label><button type="submit" disabled={busy || uncertain}>Tạo bản nháp</button></form></div>
     <div className="contact-card"><h3>Kết nối đã tạo</h3><button disabled={busy} onClick={() => list()}>Tải danh sách kết nối</button>{connections.map(value => <p key={value.id}>{value.name} · {value.baseUrl} <button disabled={busy} onClick={() => select(value)}>Mở {value.name}</button></p>)}{nextCursor && <button disabled={busy} onClick={() => list(nextCursor)}>Xem thêm</button>}<form className="contact-form" onSubmit={open}><label>ID kết nối<input value={openId} onChange={e => setOpenId(e.target.value)} /></label><button disabled={busy || !uuid.test(openId)}>Mở kết nối</button></form></div>
-    {connection && <div className="contact-card"><h3>{connection.name}</h3><p>{connection.baseUrl}</p><p>ID: {connection.id} · Trạng thái: bản nháp</p><p>Credential được lưu riêng cho từng chiều; không hiển thị lại giá trị đã lưu.</p>
+    {connection && <div className="contact-card"><h3>{connection.name}</h3><p>{connection.baseUrl}</p><p>ID: {connection.id} · Trạng thái: {{ draft: 'bản nháp', active: 'đang hoạt động', disabled: 'đã tắt' }[connection.state]}</p><p>Credential được lưu riêng cho từng chiều; không hiển thị lại giá trị đã lưu.</p><form className="contact-form" onSubmit={addEvent}><h4>Sự kiện nhận từ ứng dụng</h4><label>Nguồn sự kiện<input required maxLength={2048} value={eventSource} onChange={e => setEventSource(e.target.value)} /></label><label>Loại sự kiện<input required maxLength={512} value={eventType} onChange={e => setEventType(e.target.value)} /></label><label>Đường dẫn email trong dữ liệu<input required maxLength={1024} value={eventEmail} onChange={e => setEventEmail(e.target.value)} /></label><label>Phiên bản sự kiện<input required pattern="[1-9][0-9]{0,8}" value={eventVersion} onChange={e => setEventVersion(e.target.value)} /></label><button disabled={busy || !etag || uncertain}>Lưu sự kiện</button></form><form className="contact-form" onSubmit={addAction}><h4>Hành động gửi đến ứng dụng</h4><label>Phương thức hành động<select value={actionMethod} onChange={e => setActionMethod(e.target.value)}>{['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => <option key={method} value={method}>{method}</option>)}</select></label><label>Đường dẫn hành động<input required maxLength={2048} placeholder="/api/example" value={actionPath} onChange={e => setActionPath(e.target.value)} /></label><label>Trường email của hành động<input required maxLength={1024} value={actionEmail} onChange={e => setActionEmail(e.target.value)} /></label><label>Phiên bản hành động<input required pattern="[1-9][0-9]{0,8}" value={actionVersion} onChange={e => setActionVersion(e.target.value)} /></label><button disabled={busy || !etag || uncertain}>Lưu hành động</button></form><button disabled={busy || !etag || uncertain} onClick={() => transition(connection.state === 'active' ? 'disable' : 'activate')}>{connection.state === 'active' ? 'Tắt kết nối' : 'Kích hoạt kết nối'}</button>
       {!scope.secure && <p role="alert">Cần truy cập CRM qua HTTPS để nhập hoặc thu hồi credential.</p>}
       {slots.map(slot => { const metadata = items.find(item => item.slot === slot.id); return <div className="contact-card" key={slot.id}><h4>{slot.name}</h4><p>{slot.help}</p><p>Trạng thái: {metadata?.status ?? 'chưa cấu hình'}{metadata && ` · phiên bản ${metadata.version}`}{metadata?.keyId && ` · key ID ${metadata.keyId}`}</p><label>{slot.name}<input type="password" autoComplete="new-password" ref={el => { inputs.current[slot.id] = el; }} /></label><div className="contact-actions"><button disabled={busy || !etag || !scope.secure || uncertain} onClick={() => mutate(slot.id, false)}>{metadata?.status === 'active' ? 'Đổi' : 'Lưu'} {slot.name}</button><button disabled={busy || !etag || !scope.secure || uncertain || !metadata || metadata.status === 'revoked'} onClick={() => mutate(slot.id, true)}>Thu hồi {slot.name}</button><button disabled={busy || !etag || uncertain || !metadata || metadata.status !== 'active'} onClick={() => test(slot.id)}>Kiểm tra {slot.name}</button></div></div>; })}
       {operation && <p>Thao tác: {operation.status} {operation.reasonToken && `· ${reason(operation.reasonToken)} · ${correlation(operation.correlationId)}`} <button disabled={busy} onClick={poll}>Kiểm tra tiến độ</button></p>}
       <button disabled={busy} onClick={() => void run(() => refresh(connection.id))}>Tải lại credential</button>
     </div>}
-    {notice && <p role="status">{notice}</p>}{failure && <p role="alert">{failure.reason === 'DIRECT_RESTORE_FENCE_REQUIRED' ? 'Credential đang tạm khóa sau khôi phục; quản trị viên vận hành cần hoàn tất đối soát.' : 'Không thể hoàn tất thao tác.'} {failure.reason} · Mã đối soát: {failure.correlation}</p>}{uncertain && <p role="alert">Kết quả chưa chắc chắn hoặc dữ liệu đã thay đổi. Kiểm tra lại kết nối trước khi tiếp tục; không gửi lại tự động.</p>}
+    {notice && <p role="status">{notice}</p>}{failure && <p role="alert">{failure.reason === 'DIRECT_RESTORE_FENCE_REQUIRED' ? 'Credential đang tạm khóa sau khôi phục; quản trị viên vận hành cần hoàn tất đối soát.' : failure.reason === 'DIRECT_CONNECTION_INCOMPLETE' ? 'Cần lưu credential và ít nhất một sự kiện hoặc hành động phù hợp trước khi kích hoạt. HMAC đi cùng sự kiện; API key đi cùng hành động.' : failure.reason === 'DIRECT_LIFECYCLE_DISABLED' ? 'Kích hoạt đang tạm khóa để nâng cấp các ứng dụng sử dụng CRM.' : 'Không thể hoàn tất thao tác.'} {failure.reason} · Mã đối soát: {failure.correlation}</p>}{uncertain && <p role="alert">Kết quả chưa chắc chắn hoặc dữ liệu đã thay đổi. Kiểm tra lại kết nối trước khi tiếp tục; không gửi lại tự động.</p>}
   </section>;
 }
 function Session({ identity, tenantId }: { identity: string; tenantId: string }) {

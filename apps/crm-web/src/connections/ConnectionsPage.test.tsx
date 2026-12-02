@@ -130,3 +130,157 @@ it('rejects a connection test status that is not a string', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Kiểm tra API key' }));
   expect(await screen.findByText(/WEB_CONNECTION_CONTRACT_INVALID/)).toBeTruthy();
 });
+
+it.each([{ state: 'active', label: 'đang hoạt động' }, { state: 'disabled', label: 'đã tắt' }])('opens and displays a $state connection', async ({ state, label }) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/v1/integrations/connections') return Response.json({ items: [{ id, name: 'LMS', baseUrl: 'https://lms.example', state, version: 2 }], nextCursor: null });
+    return Response.json({ items: [] }, { headers: { ETag: '"v2"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tải danh sách kết nối' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Mở LMS' }));
+  expect(await screen.findByText(new RegExp('Trạng thái: ' + label))).toBeTruthy();
+});
+
+it('uses the current ETag to activate and disable a connection', async () => {
+  const matches: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections')
+      return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/activate') || url.endsWith('/disable')) {
+      matches.push((options.headers as Record<string, string>)['If-Match'] ?? '');
+      const active = url.endsWith('/activate');
+      return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: active ? 'active' : 'disabled', version: active ? 2 : 3 }, { headers: { ETag: active ? '"v2"' : '"v3"' } });
+    }
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Kích hoạt kết nối' }));
+  await screen.findByText(/Trạng thái: đang hoạt động/);
+  fireEvent.click(screen.getByRole('button', { name: 'Tắt kết nối' }));
+  await screen.findByText(/Trạng thái: đã tắt/);
+  expect(matches).toEqual(['"v1"', '"v2"']);
+});
+
+it('fences further changes after an outdated activation version', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections')
+      return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/activate')) return Response.json({ reasonToken: 'VERSION_CONFLICT', correlationId: id }, { status: 412 });
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  const button = await screen.findByRole('button', { name: 'Kích hoạt kết nối' });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  expect(await screen.findByText(/VERSION_CONFLICT/)).toBeTruthy();
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('registers an inbound event and its email field on the selected connection', async () => {
+  let catalogBody: unknown; let catalogMatch: string | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/event-catalog/1')) {
+      catalogBody = JSON.parse(options.body as string); catalogMatch = (options.headers as Record<string, string>)['If-Match'];
+      return Response.json(catalogBody, { status: 201, headers: { ETag: '"v2"' } });
+    }
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  fireEvent.change(await screen.findByLabelText('Nguồn sự kiện'), { target: { value: 'lms' } });
+  fireEvent.change(screen.getByLabelText('Loại sự kiện'), { target: { value: 'course.registered' } });
+  fireEvent.change(screen.getByLabelText('Đường dẫn email trong dữ liệu'), { target: { value: '/email' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu sự kiện' }));
+  await waitFor(() => expect(catalogBody).toEqual({ source: 'lms', type: 'course.registered', schemaVersion: 1, emailPointer: '/email', dataSchema: { type: 'object' } }));
+  expect(await screen.findByText(/Đã lưu sự kiện/)).toBeTruthy();
+  expect(catalogMatch).toBe('"v1"');
+});
+
+it('registers a fixed outbound action with an email field', async () => {
+  let actionBody: unknown; let actionMatch: string | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/action-catalog/1')) {
+      actionBody = JSON.parse(options.body as string); actionMatch = (options.headers as Record<string, string>)['If-Match'];
+      return Response.json(actionBody, { status: 201, headers: { ETag: '"v2"' } });
+    }
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  fireEvent.change(await screen.findByLabelText('Phương thức hành động'), { target: { value: 'POST' } });
+  fireEvent.change(screen.getByLabelText('Đường dẫn hành động'), { target: { value: '/api/enroll' } });
+  fireEvent.change(screen.getByLabelText('Trường email của hành động'), { target: { value: '/email' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu hành động' }));
+  await waitFor(() => expect(actionBody).toEqual({ method: 'POST', path: '/api/enroll', schemaVersion: 1, emailPointer: '/email', inputSchema: { type: 'object' }, outputSchema: {} }));
+  expect(await screen.findByText(/Đã lưu hành động/)).toBeTruthy();
+  expect(actionMatch).toBe('"v1"');
+});
+
+it('uses the updated version when activating after saving an event', async () => {
+  let activateMatch: string | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/event-catalog/1')) return Response.json(JSON.parse(options.body as string), { status: 201, headers: { ETag: '"v2"' } });
+    if (url.endsWith('/activate')) {
+      activateMatch = (options.headers as Record<string, string>)['If-Match'];
+      return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'active', version: 3 }, { headers: { ETag: '"v3"' } });
+    }
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  fireEvent.change(await screen.findByLabelText('Nguồn sự kiện'), { target: { value: 'lms' } });
+  fireEvent.change(screen.getByLabelText('Loại sự kiện'), { target: { value: 'course.registered' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu sự kiện' }));
+  await screen.findByText(/Đã lưu sự kiện/);
+  fireEvent.click(screen.getByRole('button', { name: 'Kích hoạt kết nối' }));
+  await screen.findByText(/Trạng thái: đang hoạt động/);
+  expect(activateMatch).toBe('"v2"');
+});
+
+it('explains what configuration is needed before activation', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/activate')) return Response.json({ reasonToken: 'DIRECT_CONNECTION_INCOMPLETE', correlationId: id }, { status: 409 });
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  const button = await screen.findByRole('button', { name: 'Kích hoạt kết nối' });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  expect(await screen.findByText(/Cần lưu credential và ít nhất một sự kiện hoặc hành động phù hợp/)).toBeTruthy();
+});
+
+it('explains when activation is temporarily disabled for client compatibility', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (url.endsWith('/activate')) return Response.json({ reasonToken: 'DIRECT_LIFECYCLE_DISABLED', correlationId: id }, { status: 503 });
+    return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  const button = await screen.findByRole('button', { name: 'Kích hoạt kết nối' });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  expect(await screen.findByText(/Kích hoạt đang tạm khóa để nâng cấp các ứng dụng sử dụng CRM/)).toBeTruthy();
+});

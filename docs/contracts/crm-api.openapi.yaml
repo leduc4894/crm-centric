@@ -2919,6 +2919,193 @@ paths:
           $ref: '#/components/responses/DirectCredentialProblem'
         default:
           $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/event-catalog/{version}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: version
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999}
+    get:
+      operationId: readDirectEventCatalogEntry
+      tags: [DirectEventCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Read a direct connection event catalog entry
+      responses:
+        '200':
+          description: Tenant-owned immutable catalog entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectEventCatalogEntry
+      tags: [DirectEventCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Register an immutable event schema version
+      description: >-
+        Owner or admin only. Schema version must match the path and cannot be
+        replaced; a different schema requires a new version. Schema validation
+        permits only bounded, local references; remote resolution is forbidden.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+      responses:
+        '201':
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          description: Catalog version created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/activate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: activateDirectConnection
+      tags: [DirectConnectionLifecycle]
+      x-required-scopes: [integrations.install]
+      summary: Activate a configured direct connection
+      description: Owner or admin only. Requires a matching connection ETag and valid configured capabilities. Activation does not create contacts or start workflow execution.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Active connection and new version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnection'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/disable:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: disableDirectConnection
+      tags: [DirectConnectionLifecycle]
+      x-required-scopes: [integrations.install]
+      summary: Disable a direct connection
+      description: Owner or admin only. Requires a matching connection ETag; prevents new use and retains pending work.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Disabled connection and new version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnection'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: version
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999}
+    get:
+      operationId: readDirectActionCatalogEntry
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Read an outbound action definition
+      responses:
+        '200':
+          description: Tenant-owned immutable action entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntry
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Register a fixed outbound action definition
+      description: >-
+        Owner or admin only. Version must match the path and is immutable.
+        No request is sent by this operation. Only fixed relative paths with ASCII
+        unreserved characters and slash are supported; percent encoding, dot segments,
+        repeated slashes, query strings and fragments are rejected.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+      responses:
+        '201':
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          description: Action catalog entry created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearerAuth:
@@ -3015,6 +3202,50 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    DirectActionCatalogEntry:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Fixed relative path only, with no query, fragment, percent encoding or dot segments.
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: RFC 6901 pointer relative to the input payload.
+        inputSchema:
+          type: object
+          description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+        outputSchema:
+          type: object
+          description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+    DirectEventCatalogEntry:
+      type: object
+      additionalProperties: false
+      required: [source, type, schemaVersion, emailPointer, dataSchema]
+      properties:
+        source: {type: string, minLength: 1, maxLength: 2048}
+        type: {type: string, minLength: 1, maxLength: 512}
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: RFC 6901 pointer relative to data; resolves to a string on admission.
+        dataSchema:
+          type: object
+          description: >-
+            JSON Schema draft 2020-12. Only local references are allowed; schema
+            maximum serialized size is 65536 bytes, nesting depth is at most 8,
+            and the maximum traversal budget is 8192 schema nodes. Cyclic
+            references and remote schema resolution are rejected. Regex keywords pattern
+            and patternProperties are not supported.
     Problem:
       type: object
       additionalProperties: false
@@ -4476,7 +4707,7 @@ components:
         id: {type: string, format: uuid}
         name: {type: string}
         baseUrl: {type: string, format: uri}
-        state: {type: string, enum: [draft]}
+        state: {type: string, enum: [draft, active, disabled]}
         version: {type: integer, format: int64, minimum: 1}
 
     DirectConnectionPage:

@@ -1,0 +1,151 @@
+openapi: 3.1.0
+info:
+  title: Direct event ingress candidate (Plan 3)
+  version: 0.1.0
+paths:
+  /api/v1/integrations/direct-events:
+    post:
+      operationId: submitDirectEvent
+      tags:
+      - DirectEventIngress
+      security:
+      - directWebhookSignature: []
+      summary: Submit a signed event for a direct connection
+      description: Candidate contract; no route is enabled until implementation and
+        security review. Authenticate the exact request target, headers and raw bytes
+        using the direct connection HMAC protocol. The tenant is derived from the
+        credential binding. A 202 receipt is returned only after durable commit; it
+        does not assert that a contact exists or that a workflow has completed. Existing
+        identical retries return their original receipt; conflicting bytes or version
+        return 409.
+      parameters:
+      - name: X-Connection-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+      - name: X-Webhook-Key-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+$
+      - name: X-Event-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+      - name: X-Event-Timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+      - name: X-Event-Schema-Version
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]{0,8}$
+      - name: X-Event-Signature
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^v1=[0-9a-f]{64}$
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema:
+              $ref: ../../contracts/direct-event.schema.json
+      responses:
+        '202':
+          description: Durably admitted or identical duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectEventReceipt'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    directWebhookSignature:
+      type: apiKey
+      in: header
+      name: X-Event-Signature
+      description: HMAC-SHA256 signature; all protocol headers and raw body are required.
+  responses:
+    Problem:
+      description: Closed error; safe reasonToken and correlationId. No secrets or
+        raw payload.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    DirectEventReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - inboxId
+      - status
+      properties:
+        inboxId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - accepted
+          - duplicate
+    Problem:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        reasonToken:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        detail:
+          type: string
+          maxLength: 1000
+      required:
+      - type
+      - title
+      - status
+      - reasonToken
+      - correlationId

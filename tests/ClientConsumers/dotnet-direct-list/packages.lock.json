@@ -4,9 +4,9 @@
     "net10.0": {
       "Crm.Client": {
         "type": "Direct",
-        "requested": "[2.0.0, 2.0.0]",
-        "resolved": "2.0.0",
-        "contentHash": "aU0JmoYGUBMe+NaTqRrF/P3qWY0nA/5EloA3ldAa6JoFDpAJkIH5E6Muv18sJLngyIcirCDP2JixEWIdlHm90w==",
+        "requested": "[3.0.0, 3.0.0]",
+        "resolved": "3.0.0",
+        "contentHash": "5k5oOLgfRocEY7mLsNP+k0ruD06QXTXKnUg0ykCnF5z3nRqaOMcc1Ief373IybGEmAWUIVzMZ1pNSfCGoLg6uA==",
         "dependencies": {
           "Corvus.Text.Json": "[5.8.8]",
           "Corvus.Text.Json.OpenApi.HttpTransport": "[5.8.8]"

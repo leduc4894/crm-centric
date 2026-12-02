@@ -842,10 +842,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/connections/{id}/event-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** Read a direct connection event catalog entry */
+        get: operations["readDirectEventCatalogEntry"];
+        /**
+         * Register an immutable event schema version
+         * @description Owner or admin only. Schema version must match the path and cannot be replaced; a different schema requires a new version. Schema validation permits only bounded, local references; remote resolution is forbidden.
+         */
+        put: operations["putDirectEventCatalogEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate a configured direct connection
+         * @description Owner or admin only. Requires a matching connection ETag and valid configured capabilities. Activation does not create contacts or start workflow execution.
+         */
+        post: operations["activateDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable a direct connection
+         * @description Owner or admin only. Requires a matching connection ETag; prevents new use and retains pending work.
+         */
+        post: operations["disableDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** Read an outbound action definition */
+        get: operations["readDirectActionCatalogEntry"];
+        /**
+         * Register a fixed outbound action definition
+         * @description Owner or admin only. Version must match the path and is immutable. No request is sent by this operation. Only fixed relative paths with ASCII unreserved characters and slash are supported; percent encoding, dot segments, repeated slashes, query strings and fragments are rejected.
+         */
+        put: operations["putDirectActionCatalogEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DirectActionCatalogEntry: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path only, with no query, fragment, percent encoding or dot segments. */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to the input payload. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
+            outputSchema: Record<string, unknown>;
+        };
+        DirectEventCatalogEntry: {
+            source: string;
+            type: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to data; resolves to a string on admission. */
+            emailPointer: string;
+            /** @description JSON Schema draft 2020-12. Only local references are allowed; schema maximum serialized size is 65536 bytes, nesting depth is at most 8, and the maximum traversal budget is 8192 schema nodes. Cyclic references and remote schema resolution are rejected. Regex keywords pattern and patternProperties are not supported. */
+            dataSchema: Record<string, unknown>;
+        };
         Problem: {
             /** Format: uri */
             type: string;
@@ -1319,7 +1433,7 @@ export interface components {
             /** Format: uri */
             baseUrl: string;
             /** @enum {string} */
-            state: "draft";
+            state: "draft" | "active" | "disabled";
             /** Format: int64 */
             version: number;
         };
@@ -3780,6 +3894,202 @@ export interface operations {
             429: components["responses"]["DirectCredentialProblem"];
             503: components["responses"]["DirectCredentialProblem"];
             default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    readDirectEventCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-owned immutable catalog entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventCatalogEntry"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectEventCatalogEntry: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectEventCatalogEntry"];
+            };
+        };
+        responses: {
+            /** @description Catalog version created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventCatalogEntry"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    activateDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active connection and new version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    disableDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled connection and new version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-owned immutable action entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntry"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntry: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntry"];
+            };
+        };
+        responses: {
+            /** @description Action catalog entry created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntry"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
 }

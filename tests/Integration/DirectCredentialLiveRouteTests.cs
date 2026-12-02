@@ -84,7 +84,7 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
         {
             var config = new Dictionary<string,string?>
             {
-                ["ConnectionStrings:Platform"]=db.ApplicationConnectionString,
+                ["DirectConnections:LifecycleEnabled"]="true", ["ConnectionStrings:Platform"]=db.ApplicationConnectionString,
                 ["Oidc:Issuer"]=Issuer, ["Oidc:Audience"]="crm-api", ["Oidc:MetadataAddress"]=new Uri(issuer.Issuer,".well-known/openid-configuration").AbsoluteUri,
                 ["DirectCredentials:Worker:Enabled"]="true", ["DirectCredentials:Worker:DatabaseFile"]=Text("database",workerDb),
                 ["DirectCredentials:Worker:FingerprintFile"]=Secret("mac",RandomNumberGenerator.GetBytes(32)),
@@ -441,6 +441,25 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
             using (var finishedProbe=await runningProbe.WaitAsync(TimeSpan.FromSeconds(20))) Assert.Equal(HttpStatusCode.OK,finishedProbe.StatusCode);
             using (var finishedRevoke=await outboundRevoke.WaitAsync(TimeSpan.FromSeconds(20))) Assert.Equal(HttpStatusCode.Accepted,finishedRevoke.StatusCode);
             await outboundRestore.WaitAsync(TimeSpan.FromSeconds(20));
+            // A real published inbound credential can be activated, rotated while active,
+            // disabled, then revoked without bypassing the restore/provider fence.
+            var newSecret=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            var newBody=JsonSerializer.Serialize(new { slot="inbound-hmac", value=newSecret });
+            using (var savedAgain=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v5\"",Guid.NewGuid().ToString(),newBody))
+                Assert.Equal(HttpStatusCode.Accepted,savedAgain.StatusCode);
+            var eventBody="{\"source\":\"lms\",\"type\":\"registered\",\"schemaVersion\":1,\"emailPointer\":\"/email\",\"dataSchema\":{\"type\":\"object\"}}";
+            using (var catalog=await Call(HttpMethod.Put,"/event-catalog/1","\"v6\"",body:eventBody))
+                Assert.Equal(HttpStatusCode.Created,catalog.StatusCode);
+            using (var activated=await Call(HttpMethod.Post,"/activate","\"v7\""))
+                Assert.Equal(HttpStatusCode.OK,activated.StatusCode);
+            var rotatedSecret=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            var rotatedBody=JsonSerializer.Serialize(new { slot="inbound-hmac", value=rotatedSecret });
+            using (var rotated=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v8\"",Guid.NewGuid().ToString(),rotatedBody))
+                Assert.Equal(HttpStatusCode.Accepted,rotated.StatusCode);
+            using (var disabled=await Call(HttpMethod.Post,"/disable","\"v9\""))
+                Assert.Equal(HttpStatusCode.OK,disabled.StatusCode);
+            using (var retired=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v10\"",Guid.NewGuid().ToString()))
+                Assert.Equal(HttpStatusCode.Accepted,retired.StatusCode);
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();

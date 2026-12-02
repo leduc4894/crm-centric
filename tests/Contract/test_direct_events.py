@@ -1,0 +1,62 @@
+"""Wire envelope for direct events; authentication and admission require integration tests."""
+import copy
+import json
+from pathlib import Path
+import unittest
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = ROOT / 'docs/contracts/direct-event.schema.json'
+
+
+class DirectEventEnvelopeTests(unittest.TestCase):
+    def test_envelope_is_closed_and_requires_expected_fields(self):
+        self.assertTrue(SCHEMA.exists(), 'direct event envelope schema is missing')
+        validator = Draft202012Validator(json.loads(SCHEMA.read_text()), format_checker=FormatChecker())
+        event = {'specversion': '1.0', 'id': 'evt-1', 'source': 'https://lms.example.test',
+                 'type': 'course.registered', 'time': '2026-12-01T12:00:00Z',
+                 'data': {'email': 'person@example.test'}}
+        self.assertFalse(list(validator.iter_errors(event)))
+        for field in event:
+            with self.subTest(missing=field):
+                altered = copy.deepcopy(event)
+                del altered[field]
+                self.assertTrue(list(validator.iter_errors(altered)))
+        for field, value in [('extra', 'x'), ('specversion', '2.0'), ('id', 'bad id'),
+                             ('time', 'not-a-time'), ('data', []), ('id', 'evt-1\n')]:
+            with self.subTest(field=field):
+                altered = {**event, field: value}
+                self.assertTrue(list(validator.iter_errors(altered)))
+
+    def test_direct_event_route_documents_signed_headers_and_receipt(self):
+        import yaml
+        api = yaml.safe_load((ROOT / 'docs/superpowers/specs/2026-12-02-direct-event-ingress-contract-candidate.yaml').read_text())
+        route = api['paths'].get('/api/v1/integrations/direct-events')
+        self.assertIsNotNone(route, 'direct-event route contract is missing')
+        operation = route['post']
+        self.assertEqual([{'directWebhookSignature': []}], operation['security'])
+        self.assertEqual('X-Event-Signature', api['components']['securitySchemes']['directWebhookSignature']['name'])
+        names = {p['name'] for p in operation['parameters']}
+        self.assertEqual({'X-Connection-Id', 'X-Webhook-Key-Id', 'X-Event-Id', 'X-Event-Timestamp',
+                          'X-Event-Schema-Version', 'X-Event-Signature'}, names)
+        self.assertIn('202', operation['responses'])
+        self.assertIn('409', operation['responses'])
+        self.assertIn('503', operation['responses'])
+        published = yaml.safe_load((ROOT / 'docs/contracts/crm-api.openapi.yaml').read_text())
+        self.assertNotIn('/api/v1/integrations/direct-events', published['paths'])
+
+    def test_catalog_contract_is_scoped_and_versioned(self):
+        import yaml
+        api = yaml.safe_load((ROOT / 'docs/contracts/crm-api.openapi.yaml').read_text())
+        route = api['paths'].get('/api/v1/integrations/connections/{id}/event-catalog/{version}')
+        self.assertIsNotNone(route, 'event catalog contract is missing')
+        for method in ('get', 'put'):
+            self.assertEqual(['integrations.install'], route[method]['x-required-scopes'])
+        self.assertTrue(any(p.get('name') == 'If-Match' and p.get('required') for p in route['put'].get('parameters', [])))
+        self.assertIn('ETag', route['put']['responses']['201']['headers'])
+        self.assertIn('412', route['put']['responses'])
+        self.assertIn('428', route['put']['responses'])
+        catalog = api['components']['schemas']['DirectEventCatalogEntry']
+        self.assertFalse(catalog['additionalProperties'])
+        self.assertEqual({'source', 'type', 'schemaVersion', 'emailPointer', 'dataSchema'}, set(catalog['required']))

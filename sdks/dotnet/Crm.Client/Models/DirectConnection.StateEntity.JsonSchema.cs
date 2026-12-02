@@ -22,11 +22,27 @@ public readonly partial struct DirectConnection
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly byte[] Enum = "draft"u8.ToArray();
+            public static readonly byte[] Enum1 = "draft"u8.ToArray();
             /// <summary>
             /// A constant for the <c>enum</c> keyword.
             /// </summary>
-            public static readonly StateEntity EnumJson = ParsedJsonDocument<StateEntity>.StringConstant([.."\"draft\""u8]);
+            public static readonly StateEntity EnumJson1 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"draft\""u8]);
+            /// <summary>
+            /// A constant for the <c>enum</c> keyword.
+            /// </summary>
+            public static readonly byte[] Enum2 = "active"u8.ToArray();
+            /// <summary>
+            /// A constant for the <c>enum</c> keyword.
+            /// </summary>
+            public static readonly StateEntity EnumJson2 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"active\""u8]);
+            /// <summary>
+            /// A constant for the <c>enum</c> keyword.
+            /// </summary>
+            public static readonly byte[] Enum3 = "disabled"u8.ToArray();
+            /// <summary>
+            /// A constant for the <c>enum</c> keyword.
+            /// </summary>
+            public static readonly StateEntity EnumJson3 = ParsedJsonDocument<StateEntity>.StringConstant([.."\"disabled\""u8]);
         }
 
         /// <summary>
@@ -38,12 +54,117 @@ public readonly partial struct DirectConnection
             /// Gets the string "draft"
             /// as a <see cref="StateEntity"/>.
             /// </summary>
-            public static StateEntity Draft { get; } = Constants.EnumJson;
+            public static StateEntity Draft { get; } = Constants.EnumJson1;
             /// <summary>
             /// Gets the string "draft"
             /// as a UTF8 byte array.
             /// </summary>
-            public static ReadOnlySpan<byte> DraftUtf8 => Constants.Enum;
+            public static ReadOnlySpan<byte> DraftUtf8 => Constants.Enum1;
+
+            /// <summary>
+            /// Gets the string "active"
+            /// as a <see cref="StateEntity"/>.
+            /// </summary>
+            public static StateEntity Active { get; } = Constants.EnumJson2;
+            /// <summary>
+            /// Gets the string "active"
+            /// as a UTF8 byte array.
+            /// </summary>
+            public static ReadOnlySpan<byte> ActiveUtf8 => Constants.Enum2;
+
+            /// <summary>
+            /// Gets the string "disabled"
+            /// as a <see cref="StateEntity"/>.
+            /// </summary>
+            public static StateEntity Disabled { get; } = Constants.EnumJson3;
+            /// <summary>
+            /// Gets the string "disabled"
+            /// as a UTF8 byte array.
+            /// </summary>
+            public static ReadOnlySpan<byte> DisabledUtf8 => Constants.Enum3;
+        }
+
+        /// <summary>
+        /// A native enum for the well-known values of this type.
+        /// </summary>
+        /// <remarks>
+        /// Member ordinals follow the schema declaration order. Inserting or reordering values
+        /// in the schema renumbers the ordinals, so do not persist their integer values.
+        /// </remarks>
+        public enum KnownValues
+        {
+            /// <summary>
+            /// Corresponds to the JSON string "draft".
+            /// </summary>
+            Draft = 0,
+            /// <summary>
+            /// Corresponds to the JSON string "active".
+            /// </summary>
+            Active = 1,
+            /// <summary>
+            /// Corresponds to the JSON string "disabled".
+            /// </summary>
+            Disabled = 2,
+        }
+
+        /// <summary>
+        /// Converts a <see cref="KnownValues"/> to an instance of this type.
+        /// </summary>
+        /// <param name="value">The well-known value from which to convert.</param>
+        /// <exception cref="InvalidOperationException">The value was not a defined member of the <see cref="KnownValues"/> enumeration.</exception>
+        public static implicit operator StateEntity(KnownValues value)
+        {
+            return value switch
+            {
+                KnownValues.Draft => Constants.EnumJson1,
+                KnownValues.Active => Constants.EnumJson2,
+                KnownValues.Disabled => Constants.EnumJson3,
+                _ => throw new InvalidOperationException(),
+            };
+        }
+
+        /// <summary>
+        /// Converts the value to its <see cref="KnownValues"/> equivalent.
+        /// </summary>
+        /// <param name="value">The value from which to convert.</param>
+        /// <exception cref="InvalidOperationException">The value did not match a well-known value.</exception>
+        public static implicit operator KnownValues(StateEntity value)
+        {
+            if (value.TryGetKnownValue(out KnownValues result))
+            {
+                return result;
+            }
+
+            throw new InvalidOperationException();
+        }
+
+        /// <summary>
+        /// Tries to get the <see cref="KnownValues"/> equivalent of this value.
+        /// </summary>
+        /// <param name="result">The corresponding well-known value, or the default if this value did not match one.</param>
+        /// <returns><see langword="true"/> if the value matched a well-known value.</returns>
+        public bool TryGetKnownValue(out KnownValues result)
+        {
+            if (this.ValueEquals(Constants.Enum1))
+            {
+                result = KnownValues.Draft;
+                return true;
+            }
+
+            if (this.ValueEquals(Constants.Enum2))
+            {
+                result = KnownValues.Active;
+                return true;
+            }
+
+            if (this.ValueEquals(Constants.Enum3))
+            {
+                result = KnownValues.Disabled;
+                return true;
+            }
+
+            result = default;
+            return false;
         }
 
         public static partial class JsonSchema
@@ -77,7 +198,7 @@ public readonly partial struct DirectConnection
             /// </summary>
             public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "crm-api.openapi.yaml"u8;
 
-            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(108);
+            private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(113);
 
             internal static bool Evaluate(
                 IJsonDocument parentDocument,

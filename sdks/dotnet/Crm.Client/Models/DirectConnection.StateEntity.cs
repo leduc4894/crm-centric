@@ -333,5 +333,77 @@ public readonly partial struct DirectConnection
 
             return this;
         }
+
+        /// <summary>
+        /// Matches the value against the constant values, and returns the result of calling the provided match function for the first match found.
+        /// </summary>
+        /// <typeparam name="TContext">The immutable context to pass in to the match function.</typeparam>
+        /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+        /// <param name="context">The context to pass to the match function.</param>
+        /// <param name="matchDraft">Match 1st item.</param>
+        /// <param name="matchActive">Match 2nd item.</param>
+        /// <param name="matchDisabled">Match 3rd item.</param>
+        /// <param name="defaultMatch">Match any other value.</param>
+        /// <returns>An instance of the value returned by the match function.</returns>
+        public TResult Match<TContext, TResult>(
+            in TContext context,
+            Func<TContext, TResult> matchDraft,
+            Func<TContext, TResult> matchActive,
+            Func<TContext, TResult> matchDisabled,
+            Func<TContext, TResult> defaultMatch)
+#if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+#endif
+        {
+            if (this.ValueEquals(Constants.Enum1))
+            {
+                return matchDraft(context);
+            }
+
+            if (this.ValueEquals(Constants.Enum2))
+            {
+                return matchActive(context);
+            }
+
+            if (this.ValueEquals(Constants.Enum3))
+            {
+                return matchDisabled(context);
+            }
+
+            return defaultMatch(context);
+        }
+
+        /// <summary>
+        /// Matches the value against the constant values, and returns the result of calling the provided match function for the first match found.
+        /// </summary>
+        /// <typeparam name="TResult">The result of calling the match function.</typeparam>
+        /// <param name="matchDraft">Match 1st item.</param>
+        /// <param name="matchActive">Match 2nd item.</param>
+        /// <param name="matchDisabled">Match 3rd item.</param>
+        /// <param name="defaultMatch">Match any other value.</param>
+        /// <returns>An instance of the value returned by the match function.</returns>
+        public TResult Match<TResult>(
+            Func<TResult> matchDraft,
+            Func<TResult> matchActive,
+            Func<TResult> matchDisabled,
+            Func<TResult> defaultMatch)
+        {
+            if (this.ValueEquals(Constants.Enum1))
+            {
+                return matchDraft();
+            }
+
+            if (this.ValueEquals(Constants.Enum2))
+            {
+                return matchActive();
+            }
+
+            if (this.ValueEquals(Constants.Enum3))
+            {
+                return matchDisabled();
+            }
+
+            return defaultMatch();
+        }
     }
 }
