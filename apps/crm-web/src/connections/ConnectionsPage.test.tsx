@@ -87,7 +87,7 @@ it('clears the previous connection credentials before a new draft refresh fails'
   expect(screen.queryByText(/phiên bản 3/)).toBeNull();
   expect((screen.getByRole('button', { name: 'Lưu API key' }) as HTMLButtonElement).disabled).toBe(true);
 });
-it.each([{ http: 200, status: 'active' }, { http: 202, status: 'invented' }])('rejects an invalid credential operation response ($http, $status)', async ({ http, status }) => {
+it.each([{ http: 200, status: 'active' }, { http: 202, status: 'invented' }, { http: 202, status: ['active'] }])('rejects an invalid credential operation response ($http, $status)', async ({ http, status }) => {
   vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
     if (options.method === 'POST') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
     if (options.method === 'GET') return Response.json({ items: [] }, { headers: { ETag: '"v1"' } });
@@ -101,4 +101,32 @@ it.each([{ http: 200, status: 'active' }, { http: 202, status: 'invented' }])('r
   fireEvent.click(screen.getByRole('button', { name: 'Lưu API key' }));
   expect(await screen.findByText(/WEB_CONNECTION_CONTRACT_INVALID/)).toBeTruthy();
   expect(screen.queryByText(/Thao tác: active/)).toBeNull();
+});
+
+it('rejects a credential metadata status that is not a string', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
+    if (options.method === 'POST') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    return Response.json({ items: [{ slot: 'outbound-api-key', version: 1, status: ['active'], keyId: null }] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  expect(await screen.findByText(/WEB_CONNECTION_CONTRACT_INVALID/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Lưu API key' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('rejects a connection test status that is not a string', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' && url === '/api/v1/integrations/connections') return Response.json({ id, name: 'LMS', baseUrl: 'https://lms.example', state: 'draft', version: 1 }, { status: 201 });
+    if (options.method === 'POST') return Response.json({ status: ['ready'], reasonToken: 'TEST_READY', correlationId: id });
+    return Response.json({ items: [{ slot: 'outbound-api-key', version: 1, status: 'active', keyId: null }] }, { headers: { ETag: '"v1"' } });
+  }));
+  render(<ConnectionEditor tenantId={id} token="synthetic" signal={new AbortController().signal} current={() => true} secure invalidate={() => {}} denyMembership={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Tên kết nối'), { target: { value: 'LMS' } });
+  fireEvent.change(screen.getByLabelText('Base URL HTTPS'), { target: { value: 'https://lms.example' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Tạo bản nháp' }));
+  await screen.findByText(/phiên bản 1/);
+  fireEvent.click(screen.getByRole('button', { name: 'Kiểm tra API key' }));
+  expect(await screen.findByText(/WEB_CONNECTION_CONTRACT_INVALID/)).toBeTruthy();
 });

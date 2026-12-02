@@ -51,13 +51,13 @@ export function ConnectionEditor(scope: Scope) {
     return data as Connection;
   }
   function parseOperation(data: unknown): Operation {
-    if (!object(data) || Object.keys(data).some(key => !['id', 'status', 'reasonToken', 'correlationId'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(String(data.status)) || (data.reasonToken !== undefined && (typeof data.reasonToken !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(data.reasonToken))) || (data.correlationId !== undefined && (typeof data.correlationId !== 'string' || !uuid.test(data.correlationId))) || (['retry_required', 'failed'].includes(String(data.status)) && (data.reasonToken === undefined || data.correlationId === undefined))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    if (!object(data) || Object.keys(data).some(key => !['id', 'status', 'reasonToken', 'correlationId'].includes(key)) || typeof data.id !== 'string' || !uuid.test(data.id) || typeof data.status !== 'string' || !['pending', 'active', 'revoked', 'retry_required', 'failed'].includes(data.status) || (data.reasonToken !== undefined && (typeof data.reasonToken !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(data.reasonToken))) || (data.correlationId !== undefined && (typeof data.correlationId !== 'string' || !uuid.test(data.correlationId))) || (['retry_required', 'failed'].includes(data.status) && (data.reasonToken === undefined || data.correlationId === undefined))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     return data as Operation;
   }
   function clearSelection() { setItems([]); setEtag(null); setOperation(null); for (const input of Object.values(inputs.current)) if (input) input.value = ''; }
   async function refresh(id: string) {
     const result = await request('/' + id + '/credentials');
-    if (!object(result.data) || !Array.isArray(result.data.items) || result.data.items.length > 2 || !result.data.items.every((v: unknown) => object(v) && slots.some(s => s.id === v.slot) && ['pending', 'active', 'revoked', 'retry_required'].includes(String(v.status)) && Number.isSafeInteger(v.version) && (v.version as number) > 0 && (v.keyId === null || (typeof v.keyId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.keyId)))) || !result.etag || !tag.test(result.etag)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    if (!object(result.data) || !Array.isArray(result.data.items) || result.data.items.length > 2 || !result.data.items.every((v: unknown) => object(v) && slots.some(s => s.id === v.slot) && typeof v.status === 'string' && ['pending', 'active', 'revoked', 'retry_required'].includes(v.status) && Number.isSafeInteger(v.version) && (v.version as number) > 0 && (v.keyId === null || (typeof v.keyId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.keyId)))) || !result.etag || !tag.test(result.etag)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     setItems(result.data.items as Metadata[]); setEtag(result.etag); setUncertain(false);
   }
   async function run(action: () => Promise<void>, ambiguous = false) {
@@ -102,7 +102,7 @@ export function ConnectionEditor(scope: Scope) {
   }); }
   function test(slot: Slot) { if (!connection || !etag || uncertain) return; void run(async () => {
     const result = await request('/' + connection.id + '/credentials/' + slot + '/test', 'POST', undefined, { 'If-Match': etag });
-    if (!object(result.data) || !['ready', 'unavailable', 'failed'].includes(String(result.data.status))) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
+    if (!object(result.data) || typeof result.data.status !== 'string' || !['ready', 'unavailable', 'failed'].includes(result.data.status)) throw new Failure('WEB_CONNECTION_CONTRACT_INVALID', crypto.randomUUID(), 0);
     setNotice('Kiểm tra: ' + result.data.status + ' · ' + reason(result.data.reasonToken) + ' · ' + correlation(result.data.correlationId));
   }); }
   if (!scope.secure) return <section className="contact-content"><h2>Kết nối ứng dụng</h2><p role="alert">Cần truy cập CRM qua HTTPS để quản lý kết nối.</p></section>;
