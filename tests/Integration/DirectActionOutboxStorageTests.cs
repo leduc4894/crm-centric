@@ -152,7 +152,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_OUTBOX_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        Assert.Equal("DIRECT_ACTION_CAPABILITY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
     [Fact]
@@ -286,6 +286,20 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
             Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
         }
         finally {await fixture.DisposeAsync();}
+    }
+
+    [Fact]
+    public async Task UpgradePreservesLegacyCatalogAsUnverified()
+    {
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var migrator=ctx.GetService<IMigrator>();await migrator.MigrateAsync("20261201086800_DirectActionRetention");
+        var connection=Guid.NewGuid();await Seed(connection);
+        await migrator.MigrateAsync("20261201086900_DirectActionCapability");
+        await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);
+        await using var query=new NpgsqlCommand("SELECT delivery_guarantee,completion_guarantee,dedup_retention_seconds FROM integration.direct_action_catalog WHERE (tenant_id,connection_id)=($1,$2)",owner,tx);
+        query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(connection);await using var r=await query.ExecuteReaderAsync();Assert.True(await r.ReadAsync());
+        Assert.Equal("unverified",r.GetString(0));Assert.Equal("unverified",r.GetString(1));Assert.True(r.IsDBNull(2));
     }
 
     private async Task Seed(Guid connection, bool idempotent=false)
