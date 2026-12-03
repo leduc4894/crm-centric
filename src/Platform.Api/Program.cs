@@ -16,11 +16,13 @@ try
 {
     DirectCredentialWorkerRegistration.Add(builder.Services,builder.Configuration);
     DirectProjectionWorkerRegistration.Add(builder.Services,builder.Configuration);
+    DirectActionWorkerRegistration.Add(builder.Services,builder.Configuration);
 }
 catch (InvalidOperationException ex)
 {
     var reason=ex.Message switch { "DIRECT_RESTORE_FENCE_REQUIRED" => "DIRECT_RESTORE_FENCE_REQUIRED",
-        "DIRECT_PROJECTION_CONFIGURATION_INVALID" => "DIRECT_PROJECTION_CONFIGURATION_INVALID", _ => "DIRECT_WORKER_CONFIGURATION_INVALID" };
+        "DIRECT_PROJECTION_CONFIGURATION_INVALID" => "DIRECT_PROJECTION_CONFIGURATION_INVALID",
+        "DIRECT_ACTION_WORKER_CONFIGURATION_INVALID" => "DIRECT_ACTION_WORKER_CONFIGURATION_INVALID", _ => "DIRECT_WORKER_CONFIGURATION_INVALID" };
     ProcessDiagnostic.Write(Console.Error,"crm-api","configuration_failed",Guid.NewGuid().ToString("N"),reasonToken:reason);
     return 1;
 }

@@ -1,12 +1,30 @@
 using Integration.Fixtures;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Integrations;
+using Platform.Infrastructure.Secrets;
+using Microsoft.Extensions.Logging;
+using Platform.Api.Operations;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Integration;
 
 public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(durableCommits: true)
 {
+    [Fact]
+    public void WorkerDisabledByDefault()
+    {
+        var services=new ServiceCollection();
+        DirectActionWorkerRegistration.Add(services,new ConfigurationBuilder().Build());
+        Assert.DoesNotContain(services,d=>d.ServiceType==typeof(IHostedService));
+        var enabled=new ServiceCollection();
+        DirectActionWorkerRegistration.Add(enabled,new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {{"DirectActions:Worker:Enabled","true"}}).Build());
+        Assert.Contains(enabled,d=>d.ServiceType==typeof(IHostedService) && d.ImplementationType==typeof(DirectActionWorkerHost));
+        Assert.Throws<InvalidOperationException>(()=>DirectActionWorkerRegistration.Add(new ServiceCollection(),new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {{"DirectActions:Worker:Enabled","invalid"}}).Build()));
+    }
     [Fact]
     public async Task WorkerRejectsBroadRole()
     {
@@ -29,6 +47,20 @@ public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(
         var cs=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString;
         await using var worker=new NpgsqlConnection(cs);await worker.OpenAsync();
         await DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None);
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();
+            await using(var scope=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",owner,tx)){scope.Parameters.AddWithValue(tenant.ToString());await scope.ExecuteNonQueryAsync();}
+            await using(var bind=new NpgsqlCommand("INSERT INTO integration.direct_action_worker_authority(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",owner,tx)){bind.Parameters.AddWithValue(tenant);bind.Parameters.AddWithValue(login);await bind.ExecuteNonQueryAsync();}
+            await tx.CommitAsync();
+        }
+        await using(var source=NpgsqlDataSource.Create(cs))
+        {
+            var log=new CaptureLogger();
+            var service=new DirectActionWorker(source,()=>new DirectActionDispatcher(source),log);
+            await service.RunOnceAsync(CancellationToken.None);
+            Assert.Equal(0,log.WarningCount);
+        }
         await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
         {await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) TO {PostgresFixture.Quote(login)}");}
         var fileError=await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None));
@@ -71,5 +103,35 @@ public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(
         Assert.Equal(new[]{tenant},ids);
         await using var direct=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_worker_authority",worker,transaction);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>direct.ExecuteScalarAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
+    }
+    private sealed class CaptureLogger : ILogger<DirectActionWorker>
+    {
+        internal int WarningCount;
+        public IDisposable? BeginScope<TState>(TState state) where TState:notnull => null;
+        public bool IsEnabled(LogLevel level)=>true;
+        public void Log<TState>(LogLevel level,EventId id,TState state,Exception? error,Func<TState,Exception?,string> formatter)
+        {if(level>=LogLevel.Warning) WarningCount++;}
+    }
+
+}
+
+public sealed class DirectActionWorkerBaoReadinessTests : DirectActionTransitFixture
+{
+    [Fact]
+    public async Task TransitDecryptReadinessFailsClosedWithoutKey()
+    {
+        var transit=new DirectActionTransit(encryptIdentity,decryptIdentity);
+        var plain=System.Text.Encoding.UTF8.GetBytes("crm-action-readiness-v1");
+        var encrypted=await transit.EncryptAsync(DirectActionWorkerHost.ProbeTenant,DirectActionWorkerHost.ProbeConnection,DirectActionWorkerHost.ProbeAction,1,plain,CancellationToken.None);
+        Assert.True(encrypted.Success);
+        await DirectActionWorkerHost.VerifyTransitAsync(transit,encrypted.Ciphertext!,CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerHost.VerifyTransitAsync(transit,"vault:v1:invalid",CancellationToken.None));
+    }
+    [Fact]
+    public async Task HealthyAuthenticatedBaoIsRequiredForPolling()
+    {
+        await DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,CancellationToken.None);
+        await SealForTestAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,CancellationToken.None));
     }
 }

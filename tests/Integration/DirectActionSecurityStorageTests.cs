@@ -154,6 +154,44 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));
     }
 
+    [Fact] public async Task WorkerPollDispatchesOnlyAuthorizedTenant()
+    {
+        await using var server=new ManifestHttpsFixture(async ctx=>await ctx.Response.WriteAsync("{}"));await server.StartAsync();
+        var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            var connection=Guid.NewGuid();var reference=Guid.NewGuid();
+            await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+                foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'synthetic','https://demo.example.net','active')", "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/manifest','/email','{}','{}')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')"})
+                {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);if(sql.Contains("$3"))cmd.Parameters.AddWithValue(reference);await cmd.ExecuteNonQueryAsync();}
+                await Grant(c,tx,tenant,connection,true);await tx.CommitAsync();
+            }
+            var transit=new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity);var outbox=new DirectActionOutbox(transit);
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"{}"u8.ToArray(),default);Assert.True(prepared.Success);
+            await using(var c=new NpgsqlConnection(db.MigrationConnectionString)){await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status);await tx.CommitAsync();}
+            using var reader=await fixture.CreateOutboundReaderAsync(tenant,connection,reference,"synthetic-key"u8.ToArray());
+            var login="action_poll_"+Guid.NewGuid().ToString("N");var password=Guid.NewGuid().ToString("N");
+            await using(var admin=new NpgsqlConnection(db.AdminConnectionString)){await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(login)}");}
+            await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,$"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)}; GRANT EXECUTE ON FUNCTION platform.list_direct_action_worker_tenants(uuid,integer),platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.read_direct_action_contract(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid),platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid),platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid),platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid),platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid),platform.recover_direct_action(uuid,uuid),platform.recover_direct_action_batch(uuid,integer) TO {PostgresFixture.Quote(login)}");
+                await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx,tenant);await Authorize(owner,tx,tenant,login);await tx.CommitAsync();
+            }
+            var cs=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString;
+            await using var source=NpgsqlDataSource.Create(cs);
+            await using(var c=await source.OpenConnectionAsync())await DirectActionWorkerRoleGrants.ValidateSelfAsync(c,default);
+            var store=new OpenBaoDirectSecretStore(reader,tenant,connection,"outbound-api-key",new SecretLogger());
+            var service=new DirectActionWorker(source,()=>new DirectActionDispatcher(source,transit,server.Policy(),(t,c)=>store),Microsoft.Extensions.Logging.Abstractions.NullLogger<DirectActionWorker>.Instance);
+            await service.RunOnceAsync(default);
+            Assert.Equal(1,server.Requests);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));Assert.Equal(0,await Count("integration.direct_action_attempt",other));
+            await using var check=new NpgsqlConnection(db.MigrationConnectionString);await check.OpenAsync();await using var checkTx=await check.BeginTransactionAsync();await Tenant(check,checkTx,tenant);
+            await using var state=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",check,checkTx);state.Parameters.AddWithValue(tenant);state.Parameters.AddWithValue(prepared.Intent!.ActionId);Assert.Equal("outcome_unknown",await state.ExecuteScalarAsync());
+        }
+        finally{await fixture.DisposeAsync();}
+    }
+
     [Fact] public async Task DispatcherClaimsTenantWorkWithToken()
     {
         var (_,action)=await Seed();await using var source=NpgsqlDataSource.Create(db.MigrationConnectionString);
