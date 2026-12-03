@@ -83,6 +83,34 @@ public sealed class DirectInboxSubscriptionTests() : DefinitionEndpointFixture(d
     }
 
     [Fact]
+    public async Task Admission_before_subscription_change_keeps_the_old_empty_snapshot()
+    {
+        var id=await NewConnection();var operation=Guid.NewGuid();var workflow=Guid.NewGuid();var inbox=Guid.NewGuid();
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using(var setup=await owner.BeginTransactionAsync())
+        {
+            await Tenant(owner,setup);await Catalog(owner,setup,id);
+            foreach(var sql in new[]{"UPDATE integration.direct_connections SET state='active' WHERE tenant_id=$1 AND id=$2", "INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),'test','test','inbound-hmac',decode(repeat('00',32),'hex'),1,'published')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'synthetic','active')"})
+            {await using var cmd=new NpgsqlCommand(sql,owner,setup);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(id);if(sql.Contains("$3"))cmd.Parameters.AddWithValue(operation);await cmd.ExecuteNonQueryAsync();}
+            await setup.CommitAsync();
+        }
+        await using var admission=await owner.BeginTransactionAsync();await Tenant(owner,admission);
+        await using(var admit=new NpgsqlCommand("SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,'vault:v1:synthetic')",owner,admission))
+        {foreach(var x in new object[]{tenant,id,operation,inbox,new byte[32],new byte[32]})admit.Parameters.AddWithValue(x);Assert.Equal("accepted",await admit.ExecuteScalarAsync());}
+        await using var writer=new NpgsqlConnection(db.MigrationConnectionString);await writer.OpenAsync();await using var writing=await writer.BeginTransactionAsync();await Tenant(writer,writing);
+        await using var insert=new NpgsqlCommand("INSERT INTO integration.direct_event_subscriptions(tenant_id,connection_id,schema_version,workflow_id,workflow_version) VALUES($1,$2,1,$3,1)",writer,writing);
+        foreach(var x in new object[]{tenant,id,workflow})insert.Parameters.AddWithValue(x);var pending=insert.ExecuteNonQueryAsync();
+        await using var observer=new NpgsqlConnection(db.MigrationConnectionString);await observer.OpenAsync();
+        var deadline=DateTime.UtcNow.AddSeconds(10);var blocked=false;
+        while(DateTime.UtcNow<deadline){await using var cmd=new NpgsqlCommand("SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=$1",observer);cmd.Parameters.AddWithValue(writer.ProcessID);blocked=(await cmd.ExecuteScalarAsync()) is true;if(blocked)break;Assert.False(pending.IsCompleted);await Task.Delay(20);}
+        Assert.True(blocked,"Subscription writer did not wait on admission.");await admission.CommitAsync();Assert.Equal(1,await pending.WaitAsync(TimeSpan.FromSeconds(10)));await writing.CommitAsync();
+        await using var verify=await observer.BeginTransactionAsync();await Tenant(observer,verify);
+        await using var check=new NpgsqlCommand("SELECT i.delivery_status,i.subscription_revision,(SELECT count(*) FROM integration.direct_event_work w WHERE (w.tenant_id,w.inbox_id)=(i.tenant_id,i.id)),(SELECT revision FROM integration.direct_event_subscription_revision r WHERE (r.tenant_id,r.connection_id)=(i.tenant_id,i.connection_id)) FROM integration.direct_event_inbox i WHERE (i.tenant_id,i.id)=($1,$2)",observer,verify);
+        check.Parameters.AddWithValue(tenant);check.Parameters.AddWithValue(inbox);
+        await using var reader=await check.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal("no_subscription",reader.GetString(0));Assert.Equal(1L,reader.GetInt64(1));Assert.Equal(0L,reader.GetInt64(2));Assert.Equal(2L,reader.GetInt64(3));
+    }
+
+    [Fact]
     public async Task Existing_connections_are_backfilled_with_empty_versioned_sets()
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();

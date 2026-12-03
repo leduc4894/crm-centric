@@ -119,6 +119,59 @@ public sealed class DirectInboxAdmissionStorageTests() : DefinitionEndpointFixtu
         Assert.Single(conflict, item => item.Item2 == "accepted"); Assert.Single(conflict, item => item.Item2 == "conflict");
         Assert.Equal(conflict[0].Item1, conflict[1].Item1);
     }
+    [Theory]
+    [InlineData(false, false, "duplicate")]
+    [InlineData(true, false, "conflict")]
+    [InlineData(false, true, "conflict")]
+    public async Task Waiting_admission_observes_committed_identity_before_inactive_catalog(bool differentBody, bool differentVersion, string expected)
+    {
+        var connection=Guid.NewGuid();var reference=Guid.NewGuid();var workflow=Guid.NewGuid();var inbox=Guid.NewGuid();
+        var identity=Enumerable.Repeat((byte)11,32).ToArray();var body=Enumerable.Repeat((byte)12,32).ToArray();
+        await using var first=new NpgsqlConnection(db.MigrationConnectionString);await first.OpenAsync();
+        await using(var setup=await first.BeginTransactionAsync())
+        {
+            await Tenant(first,setup);
+            foreach(var sql in new[]{
+                "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'test','https://example.test','active')",
+                "INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),'test','test','inbound-hmac',decode(repeat('00',32),'hex'),1,'published')",
+                "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'synthetic','active')",
+                "INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'urn:test','test','/email','{}'::jsonb)",
+                "INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,2,'urn:test','test','/email','{}'::jsonb)",
+                "INSERT INTO integration.direct_event_subscriptions(tenant_id,connection_id,schema_version,workflow_id,workflow_version) VALUES($1,$2,1,$4,1)"})
+            {
+                await using var cmd=new NpgsqlCommand(sql,first,setup);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);
+                if(sql.Contains("$3"))cmd.Parameters.AddWithValue(reference);
+                if(sql.Contains("$4")){cmd.Parameters.AddWithValue(reference);cmd.Parameters.AddWithValue(workflow);}
+                await cmd.ExecuteNonQueryAsync();
+            }
+            await setup.CommitAsync();
+        }
+        await using var waiting=new NpgsqlConnection(db.MigrationConnectionString);await waiting.OpenAsync();
+        await using(var probe=await waiting.BeginTransactionAsync())
+        {
+            await Tenant(waiting,probe);
+            Assert.Equal("new",await Probe(waiting,probe,connection,reference,identity,differentBody?new byte[32]:body,differentVersion?2:1));
+            await probe.CommitAsync();
+        }
+        await using var winner=await first.BeginTransactionAsync();await Tenant(first,winner);
+        Assert.Equal((inbox,"accepted"),await Admit(first,winner,connection,reference,inbox,identity,body,1));
+        await using(var deactivate=new NpgsqlCommand("UPDATE integration.direct_event_catalog SET active=false WHERE (tenant_id,connection_id)=($1,$2)",first,winner))
+        {deactivate.Parameters.AddWithValue(tenant);deactivate.Parameters.AddWithValue(connection);await deactivate.ExecuteNonQueryAsync();}
+        await using var retry=await waiting.BeginTransactionAsync();await Tenant(waiting,retry);
+        var pending=Admit(waiting,retry,connection,reference,Guid.NewGuid(),identity,differentBody?new byte[32]:body,differentVersion?2:1);
+        await using var observer=new NpgsqlConnection(db.MigrationConnectionString);await observer.OpenAsync();
+        var deadline=DateTime.UtcNow.AddSeconds(10);var blocked=false;
+        while(DateTime.UtcNow<deadline)
+        {
+            await using var cmd=new NpgsqlCommand("SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=$1",observer);cmd.Parameters.AddWithValue(waiting.ProcessID);
+            blocked=(await cmd.ExecuteScalarAsync()) is true;if(blocked)break;Assert.False(pending.IsCompleted);await Task.Delay(20);
+        }
+        Assert.True(blocked,"Retry did not wait on the admission fence.");await winner.CommitAsync();
+        Assert.Equal((inbox,expected),await pending.WaitAsync(TimeSpan.FromSeconds(10)));await retry.CommitAsync();
+        await using var verify=await observer.BeginTransactionAsync();await Tenant(observer,verify);
+        await using var count=new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_work WHERE (tenant_id,inbox_id)=($1,$2)",observer,verify);
+        count.Parameters.AddWithValue(tenant);count.Parameters.AddWithValue(inbox);Assert.Equal(1L,await count.ExecuteScalarAsync());
+    }
     private async Task<string> Probe(NpgsqlConnection c,NpgsqlTransaction tx,Guid connection,Guid reference,byte[] digest,byte[] hash,int schema)
     {
         await using var cmd=new NpgsqlCommand("SELECT status FROM integration.probe_direct_inbox($1,$2,$3,$4,$5,$6,$7)",c,tx);
