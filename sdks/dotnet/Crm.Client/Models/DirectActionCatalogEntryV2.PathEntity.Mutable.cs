@@ -14,7 +14,7 @@ namespace Crm.Client.Models;
 
 public readonly partial struct DirectActionCatalogEntryV2
 {
-    public readonly partial struct FixedRelativePathNoQuery
+    public readonly partial struct PathEntity
     {
         public partial struct Mutable
 #if NET8_0_OR_GREATER
@@ -90,7 +90,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             /// <param name="instance">The instance of this type.</param>
             /// <returns>A mutable instance.</returns>
             /// <exception cref="FormatException">Thrown if the instance is not backed by a mutable document.</exception>
-            public static explicit operator Mutable(FixedRelativePathNoQuery instance)
+            public static explicit operator Mutable(PathEntity instance)
             {
                 if (instance._parent is not IMutableJsonDocument doc)
                 {
@@ -105,9 +105,9 @@ public readonly partial struct DirectActionCatalogEntryV2
             /// Converts to an immutable instance of the <see cref="Mutable"/> type.
             /// </summary>
             /// <param name="instance">The <see cref="Mutable"/> instance.</param>
-            /// <returns>An immutable instance of a <see cref="FixedRelativePathNoQuery"/>, initialized from the <see cref="Mutable"/> value.</returns>
+            /// <returns>An immutable instance of a <see cref="PathEntity"/>, initialized from the <see cref="Mutable"/> value.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static implicit operator FixedRelativePathNoQuery(Mutable instance)
+            public static implicit operator PathEntity(Mutable instance)
             {
                 return new(instance._parent, instance._idx);
             }
@@ -136,7 +136,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             public override bool Equals(object? obj)
             {
                 return
-                    (obj is IJsonElement value && Equals(new FixedRelativePathNoQuery(value.ParentDocument, value.ParentDocumentIndex))) ||
+                    (obj is IJsonElement value && Equals(new PathEntity(value.ParentDocument, value.ParentDocumentIndex))) ||
                     (obj is null && this.IsNull());
             }
 
@@ -266,7 +266,7 @@ public readonly partial struct DirectActionCatalogEntryV2
 #endif
 
             [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-            private string DebuggerDisplay => $"FixedRelativePathNoQuery.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
+            private string DebuggerDisplay => $"PathEntity.Mutable: ValueKind = {ValueKind} : \"{ToString()}\"";
 
             [DebuggerBrowsable(DebuggerBrowsableState.Never)]
             IJsonDocument IJsonElement.ParentDocument => _parent;
@@ -281,17 +281,17 @@ public readonly partial struct DirectActionCatalogEntryV2
             JsonValueKind IJsonElement.ValueKind => ValueKind;
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Clone()"/>
-            public readonly FixedRelativePathNoQuery Clone()
+            public readonly PathEntity Clone()
             {
                 CheckValidInstance();
-                return _parent.CloneElement<FixedRelativePathNoQuery>(_idx);
+                return _parent.CloneElement<PathEntity>(_idx);
             }
 
             /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Mutable.Freeze()"/>
-            public readonly FixedRelativePathNoQuery Freeze()
+            public readonly PathEntity Freeze()
             {
                 CheckValidInstance();
-                return _parent.FreezeElement<FixedRelativePathNoQuery>(_idx);
+                return _parent.FreezeElement<PathEntity>(_idx);
             }
         }
 
@@ -339,7 +339,7 @@ public readonly partial struct DirectActionCatalogEntryV2
                 _kind = requiresUnescaping ? Kind.RawUtf8StringRequiresUnescaping : Kind.RawUtf8StringNotRequiresUnescaping;
             }
 
-            public static implicit operator Source(FixedRelativePathNoQuery instance) => new(JsonElement.From(instance));
+            public static implicit operator Source(PathEntity instance) => new(JsonElement.From(instance));
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static implicit operator Source(ReadOnlySpan<byte> value) => new (value);
@@ -511,7 +511,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.CreateBuilder(JsonWorkspace)"/>
         public JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace)
         {
-            return workspace.CreateBuilder<FixedRelativePathNoQuery, Mutable>(this);
+            return workspace.CreateBuilder<PathEntity, Mutable>(this);
         }
 
         /// <summary>
@@ -520,7 +520,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <param name="value">The value with which to initialize the document.</param>
         /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
         /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given value. The caller must dispose it.</returns>
-        public static ParsedJsonDocument<FixedRelativePathNoQuery> Create(
+        public static ParsedJsonDocument<PathEntity> Create(
             scoped in Source value, int initialCapacity = 1)
         {
             ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
@@ -530,7 +530,7 @@ public readonly partial struct DirectActionCatalogEntryV2
                 value.AddAsItem(ref cvb);
                 Debug.Assert(cvb.MemberCount == 1);
                 ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
-                return documentBuilder.ToParsedJsonDocument<FixedRelativePathNoQuery>();
+                return documentBuilder.ToParsedJsonDocument<PathEntity>();
             }
             finally
             {

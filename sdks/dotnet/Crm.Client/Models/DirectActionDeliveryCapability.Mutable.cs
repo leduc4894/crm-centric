@@ -133,6 +133,27 @@ public readonly partial struct DirectActionDeliveryCapability
         }
 
         /// <summary>
+        /// Gets the (optional) <c>completionGuarantee</c> property.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.
+        /// </para>
+        /// </remarks>
+        public Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Mutable CompletionGuarantee
+        {
+            get
+            {
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.CompletionGuaranteeUtf8, out Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Mutable value))
+                {
+                    return value;
+                }
+
+                return Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Mutable.DefaultInstance;
+            }
+        }
+
+        /// <summary>
         /// Gets the (optional) <c>dedupRetentionSeconds</c> property.
         /// </summary>
         public Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Mutable DedupRetentionSeconds
@@ -184,6 +205,51 @@ public readonly partial struct DirectActionDeliveryCapability
             where T : struct, IJsonElement
         {
             return JsonElementHelpers.DeepEquals(this, other);
+        }
+
+        /// <summary>
+        /// Set the <c>completionGuarantee</c> property.
+        /// </summary>
+        /// <param name="value">The value of the property to add.</param>
+        public void SetCompletionGuarantee(scoped in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source value)
+        {
+            CheckValidInstance();
+
+            if (value.IsUndefined)
+            {
+                JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, JsonPropertyNames.CompletionGuaranteeUtf8);
+                _documentVersion = _parent.Version;
+                return;
+            }
+
+            ComplexValueBuilder cvb = ComplexValueBuilder.Create(_parent, 2);
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.CompletionGuaranteeUtf8, out IJsonDocument? elementParent, out int elementIdx))
+            {
+                // We are going to replace just the value
+                value.AddAsItem(ref cvb);
+                _parent.OverwriteAndDispose(_idx, elementIdx, elementIdx + elementParent.GetDbSize(elementIdx, true), 1, ref cvb);
+            }
+            else
+            {
+                // We are going to insert the new value
+                value.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.CompletionGuarantee, ref cvb);
+                int endIndex = _idx + _parent.GetDbSize(_idx, false);
+                _parent.InsertAndDispose(_idx, endIndex, ref cvb);
+            }
+
+            _documentVersion = _parent.Version;
+        }
+
+        /// <summary>
+        /// Remove the <c>completionGuarantee</c> property, if present.
+        /// </summary>
+        /// <returns><see langword="true"/> if the property was found and removed; otherwise, <see langword="false"/>.</returns>
+        public bool RemoveCompletionGuarantee()
+        {
+            CheckValidInstance();
+            bool result = JsonElementHelpers.RemovePropertyUnsafe(_parent, _idx, JsonPropertyNames.CompletionGuaranteeUtf8);
+            _documentVersion = _parent.Version;
+            return result;
         }
 
         /// <summary>
@@ -298,6 +364,11 @@ public readonly partial struct DirectActionDeliveryCapability
             if (ValueKind != JsonValueKind.Object)
             {
                 return;
+            }
+
+            if (!_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.CompletionGuaranteeUtf8, out IJsonDocument? _, out int _))
+            {
+                SetCompletionGuarantee(Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.DefaultInstance);
             }
 
             if (!_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.DeliveryGuaranteeUtf8, out IJsonDocument? _, out int _))
@@ -463,8 +534,9 @@ public readonly partial struct DirectActionDeliveryCapability
         private readonly Kind _kind;
         private readonly JsonElement _jsonElement;
         private readonly Builder.Build? _objectBuilder;
-        private readonly Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source _createArg1;
-        private readonly Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source _createArg2;
+        private readonly Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source _createArg1;
+        private readonly Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source _createArg2;
+        private readonly Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source _createArg3;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
         public bool IsUndefined => _kind == Kind.Unknown;
@@ -477,10 +549,11 @@ public readonly partial struct DirectActionDeliveryCapability
 
         internal Source(Crm.Client.Models.DirectActionDeliveryCapability.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source arg1, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source arg2)
+        internal Source(scoped in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source arg1, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source arg2, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source arg3)
         {
             _createArg1 = arg1;
             _createArg2 = arg2;
+            _createArg3 = arg3;
             _kind = Kind.Create;
         }
 
@@ -501,7 +574,7 @@ public readonly partial struct DirectActionDeliveryCapability
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(utf8Name, escapeName, nameRequiresUnescaping);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -526,7 +599,7 @@ public readonly partial struct DirectActionDeliveryCapability
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartPrebakedProperty(prebakedPropertyName);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -551,7 +624,7 @@ public readonly partial struct DirectActionDeliveryCapability
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -576,7 +649,7 @@ public readonly partial struct DirectActionDeliveryCapability
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartProperty(name);
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, ref valueBuilder);
                         valueBuilder.EndProperty(handle);
                         break;
                     }
@@ -601,7 +674,7 @@ public readonly partial struct DirectActionDeliveryCapability
                 case Kind.Create:
                     {
                         ComplexValueBuilder.ComplexValueHandle handle = valueBuilder.StartItem();
-                        Builder.BuildCreateValue(_createArg1, _createArg2, ref valueBuilder);
+                        Builder.BuildCreateValue(_createArg1, _createArg2, _createArg3, ref valueBuilder);
                         valueBuilder.EndItem(handle);
                         break;
                     }
@@ -749,9 +822,11 @@ public readonly partial struct DirectActionDeliveryCapability
 
         internal static void Create(
             ref ComplexValueBuilder builder,
+            in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source completionGuarantee = default,
             in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default,
             in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default)
         {
+            completionGuarantee.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.CompletionGuarantee, ref builder);
             dedupRetentionSeconds.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.DedupRetentionSeconds, ref builder);
             deliveryGuarantee.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.DeliveryGuarantee, ref builder);
         }
@@ -759,9 +834,12 @@ public readonly partial struct DirectActionDeliveryCapability
         /// <summary>
         /// Creates an instance of a <see cref="DirectActionDeliveryCapability"/>.
         /// </summary>
-        public void Create(in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default)
+        public void Create(
+            in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source completionGuarantee = default,
+            in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default,
+            in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default)
         {
-            Create(ref _builder, dedupRetentionSeconds, deliveryGuarantee);
+            Create(ref _builder, completionGuarantee, dedupRetentionSeconds, deliveryGuarantee);
         }
 
         internal static void BuildValue(Build value, ref ComplexValueBuilder o)
@@ -787,10 +865,10 @@ public readonly partial struct DirectActionDeliveryCapability
             o.EndObject();
         }
 
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source arg1, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source arg2, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue(scoped in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source arg1, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source arg2, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source arg3, ref ComplexValueBuilder o)
         {
             o.StartObject();
-            Create(ref o, arg1, arg2);
+            Create(ref o, arg1, arg2, arg3);
             o.EndObject();
         }
     }
@@ -827,12 +905,13 @@ public readonly partial struct DirectActionDeliveryCapability
     /// <summary>
     /// Build an instance of the value directly from its property values.
     /// </summary>
+    /// <param name="completionGuarantee">The value of the <c>"completionGuarantee"</c> property.</param>
     /// <param name="dedupRetentionSeconds">The value of the <c>"dedupRetentionSeconds"</c> property.</param>
     /// <param name="deliveryGuarantee">The value of the <c>"deliveryGuarantee"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default)
+    public static Source Build(scoped in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source completionGuarantee = default, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, scoped in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default)
     {
-        return new Source(dedupRetentionSeconds, deliveryGuarantee);
+        return new Source(completionGuarantee, dedupRetentionSeconds, deliveryGuarantee);
     }
 
     /// <summary>
@@ -928,17 +1007,18 @@ public readonly partial struct DirectActionDeliveryCapability
     /// Creates and initializes a mutable document from the given property values.
     /// </summary>
     /// <param name="workspace">The JSON workspace.</param>
+    /// <param name="completionGuarantee">The value of the property.</param>
     /// <param name="dedupRetentionSeconds">The value of the property.</param>
     /// <param name="deliveryGuarantee">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source completionGuarantee = default, in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default, int initialCapacity = 30)
     {
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
         cvb.StartObject();
         Builder ovb = new(cvb);
-        ovb.Create(dedupRetentionSeconds, deliveryGuarantee);
+        ovb.Create(completionGuarantee, dedupRetentionSeconds, deliveryGuarantee);
         cvb = ovb._builder;
         cvb.EndObject();
         ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);
@@ -1035,11 +1115,12 @@ public readonly partial struct DirectActionDeliveryCapability
     /// <summary>
     /// Creates a new <see cref="ParsedJsonDocument{T}"/> from the given property values.
     /// </summary>
+    /// <param name="completionGuarantee">The value of the property.</param>
     /// <param name="dedupRetentionSeconds">The value of the property.</param>
     /// <param name="deliveryGuarantee">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<DirectActionDeliveryCapability> Create(in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default, int initialCapacity = 30)
+    public static ParsedJsonDocument<DirectActionDeliveryCapability> Create(in Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.Source completionGuarantee = default, in Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity.Source dedupRetentionSeconds = default, in Crm.Client.Models.DirectActionDeliveryCapability.DeliveryGuaranteeEntity.Source deliveryGuarantee = default, int initialCapacity = 30)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
         try
@@ -1047,7 +1128,7 @@ public readonly partial struct DirectActionDeliveryCapability
             ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
             cvb.StartObject();
             Builder ovb = new(cvb);
-            ovb.Create(dedupRetentionSeconds, deliveryGuarantee);
+            ovb.Create(completionGuarantee, dedupRetentionSeconds, deliveryGuarantee);
             cvb = ovb._builder;
             cvb.EndObject();
             ((IMutableJsonDocument)documentBuilder).SetAndDispose(ref cvb);

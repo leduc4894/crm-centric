@@ -19,18 +19,18 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Fixed relative path; no query
+    /// Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
     /// </para>
     /// </remarks>
     [DebuggerDisplay("{DebuggerDisplay,nq}")]
-    public readonly partial struct FixedRelativePathNoQuery
+    public readonly partial struct PathEntity
 #if NET8_0_OR_GREATER
-        : IJsonElement<FixedRelativePathNoQuery>,
+        : IJsonElement<PathEntity>,
           IFormattable,
           ISpanFormattable,
           IUtf8SpanFormattable
 #else
-        : IJsonElement<FixedRelativePathNoQuery>,
+        : IJsonElement<PathEntity>,
           IFormattable
 #endif
     {
@@ -39,7 +39,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         private readonly int _idx;
 
         #pragma warning restore CS8618 // JsonDocument nullability
-        internal FixedRelativePathNoQuery(IJsonDocument parent, int idx)
+        internal PathEntity(IJsonDocument parent, int idx)
         {
             Debug.Assert(idx >= 0);
             _parent = parent;
@@ -49,7 +49,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <summary>
         /// Gets the default instance.
         /// </summary>
-        public static FixedRelativePathNoQuery DefaultInstance { get; }
+        public static PathEntity DefaultInstance { get; }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryGetValue(out string? value) { CheckValidInstance(); return _parent.TryGetString(_idx, JsonTokenType.String, out value); }
@@ -70,28 +70,28 @@ public readonly partial struct DirectActionCatalogEntryV2
         private JsonTokenType TokenType => _parent?.GetJsonTokenType(_idx) ?? JsonTokenType.None;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static explicit operator string(FixedRelativePathNoQuery value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
+        public static explicit operator string(PathEntity value) => value._parent.GetString(value._idx, JsonTokenType.String) ?? throw new FormatException();
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-        public static bool operator ==(in FixedRelativePathNoQuery left, in FixedRelativePathNoQuery right)
+        public static bool operator ==(in PathEntity left, in PathEntity right)
         {
             return left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-        public static bool operator !=(in FixedRelativePathNoQuery left, in FixedRelativePathNoQuery right)
+        public static bool operator !=(in PathEntity left, in PathEntity right)
         {
             return !left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator ==(JsonElement, JsonElement)"/>
-        public static bool operator ==(in FixedRelativePathNoQuery left, in JsonElement right)
+        public static bool operator ==(in PathEntity left, in JsonElement right)
         {
             return left.Equals(right);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.operator !=(JsonElement, JsonElement)"/>
-        public static bool operator !=(in FixedRelativePathNoQuery left, in JsonElement right)
+        public static bool operator !=(in PathEntity left, in JsonElement right)
         {
             return !left.Equals(right);
         }
@@ -102,7 +102,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <param name="instance">The instance of this type.</param>
         /// <returns>An instance of JsonElement, initialized from the <see cref="IJsonElement{T}"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static implicit operator JsonElement(FixedRelativePathNoQuery instance)
+        public static implicit operator JsonElement(PathEntity instance)
         {
             return JsonElement.From(instance);
         }
@@ -113,14 +113,14 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <param name="instance">The instance of this type as a JsonElement.</param>
         /// <returns>An instance of the type, initialized from the <see cref="JsonElement"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static implicit operator FixedRelativePathNoQuery(JsonElement instance)
+        public static implicit operator PathEntity(JsonElement instance)
         {
-            return FixedRelativePathNoQuery.From(instance);
+            return PathEntity.From(instance);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.From{T}(in T)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static FixedRelativePathNoQuery From<T>(in T instance)
+        public static PathEntity From<T>(in T instance)
             where T : struct, IJsonElement<T>
         {
             return new(instance.ParentDocument, instance.ParentDocumentIndex);
@@ -129,53 +129,53 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{byte}, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static FixedRelativePathNoQuery ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
+        public static PathEntity ParseValue(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<FixedRelativePathNoQuery>(utf8Json, options);
+            return JsonElementHelpers.ParseValue<PathEntity>(utf8Json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ReadOnlySpan{char}, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static FixedRelativePathNoQuery ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
+        public static PathEntity ParseValue(ReadOnlySpan<char> json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<FixedRelativePathNoQuery>(json, options);
+            return JsonElementHelpers.ParseValue<PathEntity>(json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(string, JsonDocumentOptions)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static FixedRelativePathNoQuery ParseValue(string json, JsonDocumentOptions options = default)
+        public static PathEntity ParseValue(string json, JsonDocumentOptions options = default)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<FixedRelativePathNoQuery>(json, options);
+            return JsonElementHelpers.ParseValue<PathEntity>(json, options);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.ParseValue(ref Utf8JsonReader)"/>
         [Obsolete("Use ParsedJsonDocument<T>.Parse() for pooled-memory parsing, or Clone() for a standalone copy. ParseValue allocates without pooling.")]
-        public static FixedRelativePathNoQuery ParseValue(ref Utf8JsonReader reader)
+        public static PathEntity ParseValue(ref Utf8JsonReader reader)
         {
             #pragma warning disable CS0618 // Type or member is obsolete
-            return JsonElementHelpers.ParseValue<FixedRelativePathNoQuery>(ref reader);
+            return JsonElementHelpers.ParseValue<PathEntity>(ref reader);
             #pragma warning restore CS0618
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.TryParseValue(ref Utf8JsonReader, out JsonElement?)"/>
-        public static bool TryParseValue(ref Utf8JsonReader reader, out FixedRelativePathNoQuery? result)
+        public static bool TryParseValue(ref Utf8JsonReader reader, out PathEntity? result)
         {
-            return JsonElementHelpers.TryParseValue<FixedRelativePathNoQuery>(ref reader, out result);
+            return JsonElementHelpers.TryParseValue<PathEntity>(ref reader, out result);
         }
 
         /// <inheritdoc/>
         public override bool Equals(object? obj)
         {
             return
-                (obj is IJsonElement value && Equals(new FixedRelativePathNoQuery(value.ParentDocument, value.ParentDocumentIndex))) ||
+                (obj is IJsonElement value && Equals(new PathEntity(value.ParentDocument, value.ParentDocumentIndex))) ||
                 (obj is null && this.IsNull());
         }
 
@@ -296,11 +296,11 @@ public readonly partial struct DirectActionCatalogEntryV2
         void IJsonElement.CheckValidInstance() => CheckValidInstance();
 
 #if NET
-        static FixedRelativePathNoQuery IJsonElement<FixedRelativePathNoQuery>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
+        static PathEntity IJsonElement<PathEntity>.CreateInstance(IJsonDocument parentDocument, int parentDocumentIndex) => new(parentDocument, parentDocumentIndex);
 #endif
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-        private string DebuggerDisplay => $"FixedRelativePathNoQuery: ValueKind = {ValueKind} : \"{ToString()}\"";
+        private string DebuggerDisplay => $"PathEntity: ValueKind = {ValueKind} : \"{ToString()}\"";
 
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
         IJsonDocument IJsonElement.ParentDocument => _parent;
@@ -315,7 +315,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         JsonValueKind IJsonElement.ValueKind => ValueKind;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Clone()"/>
-        public FixedRelativePathNoQuery Clone()
+        public PathEntity Clone()
         {
             CheckValidInstance();
             if (!_parent.IsDisposable)
@@ -324,16 +324,16 @@ public readonly partial struct DirectActionCatalogEntryV2
                 return this;
             }
 
-            return _parent.CloneElement<FixedRelativePathNoQuery>(_idx);
+            return _parent.CloneElement<PathEntity>(_idx);
         }
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Freeze()"/>
-        public FixedRelativePathNoQuery Freeze()
+        public PathEntity Freeze()
         {
             CheckValidInstance();
             if (_parent is global::Corvus.Text.Json.Internal.IMutableJsonDocument mutable)
             {
-                return mutable.FreezeElement<FixedRelativePathNoQuery>(_idx);
+                return mutable.FreezeElement<PathEntity>(_idx);
             }
 
             return this;

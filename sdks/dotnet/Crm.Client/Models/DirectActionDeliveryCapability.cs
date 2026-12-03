@@ -49,6 +49,27 @@ public readonly partial struct DirectActionDeliveryCapability
     public static DirectActionDeliveryCapability DefaultInstance { get; }
 
     /// <summary>
+    /// Gets the (optional) <c>completionGuarantee</c> property.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.
+    /// </para>
+    /// </remarks>
+    public Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity CompletionGuarantee
+    {
+        get
+        {
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.CompletionGuaranteeUtf8, out Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity value))
+            {
+                return value;
+            }
+
+            return Crm.Client.Models.DirectActionDeliveryCapability.CompletionGuaranteeEntity.DefaultInstance;
+        }
+    }
+
+    /// <summary>
     /// Gets the (optional) <c>dedupRetentionSeconds</c> property.
     /// </summary>
     public Crm.Client.Models.DirectActionDeliveryCapability.DedupRetentionSecondsEntity DedupRetentionSeconds
@@ -362,6 +383,11 @@ public readonly partial struct DirectActionDeliveryCapability
     public static class JsonPropertyNames
     {
         /// <summary>
+        /// Gets the JSON property name for <see cref="CompletionGuarantee"/>.
+        /// </summary>
+        public const string CompletionGuarantee = "completionGuarantee";
+
+        /// <summary>
         /// Gets the JSON property name for <see cref="DedupRetentionSeconds"/>.
         /// </summary>
         public const string DedupRetentionSeconds = "dedupRetentionSeconds";
@@ -370,6 +396,11 @@ public readonly partial struct DirectActionDeliveryCapability
         /// Gets the JSON property name for <see cref="DeliveryGuarantee"/>.
         /// </summary>
         public const string DeliveryGuarantee = "deliveryGuarantee";
+
+        /// <summary>
+        /// Gets the JSON property name for <see cref="CompletionGuarantee"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> CompletionGuaranteeUtf8 => "completionGuarantee"u8;
 
         /// <summary>
         /// Gets the JSON property name for <see cref="DedupRetentionSeconds"/>.
@@ -385,6 +416,11 @@ public readonly partial struct DirectActionDeliveryCapability
     private static class JsonPropertyNamesEscaped
     {
         /// <summary>
+        /// Gets the escaped UTF-8 JSON property name for <see cref="CompletionGuarantee"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> CompletionGuarantee => "completionGuarantee"u8;
+
+        /// <summary>
         /// Gets the escaped UTF-8 JSON property name for <see cref="DedupRetentionSeconds"/>.
         /// </summary>
         public static ReadOnlySpan<byte> DedupRetentionSeconds => "dedupRetentionSeconds"u8;
@@ -397,6 +433,11 @@ public readonly partial struct DirectActionDeliveryCapability
 
     private static class JsonPropertyNamesPrebaked
     {
+        /// <summary>
+        /// Gets the pre-baked property name blob for <see cref="CompletionGuarantee"/>.
+        /// </summary>
+        public static ReadOnlySpan<byte> CompletionGuarantee => [0x55, 0x01, 0x00, 0x00, 0x22, 0x63, 0x6F, 0x6D, 0x70, 0x6C, 0x65, 0x74, 0x69, 0x6F, 0x6E, 0x47, 0x75, 0x61, 0x72, 0x61, 0x6E, 0x74, 0x65, 0x65, 0x22];
+
         /// <summary>
         /// Gets the pre-baked property name blob for <see cref="DedupRetentionSeconds"/>.
         /// </summary>

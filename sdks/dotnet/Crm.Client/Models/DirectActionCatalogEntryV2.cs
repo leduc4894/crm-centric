@@ -165,14 +165,14 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
     /// </para>
     /// <para>
-    /// Fixed relative path; no query
+    /// Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
     /// </para>
     /// </remarks>
-    public Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery Path
+    public Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity Path
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.PathUtf8, out Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery value))
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.PathUtf8, out Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity value))
             {
                 return value;
             }

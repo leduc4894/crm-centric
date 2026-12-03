@@ -14,8 +14,8 @@ namespace Crm.Client.Models;
 
 public readonly partial struct DirectActionCatalogEntryV2
 {
-    public readonly partial struct FixedRelativePathNoQuery
-        : IJsonElement<FixedRelativePathNoQuery>
+    public readonly partial struct PathEntity
+        : IJsonElement<PathEntity>
     {
         public static partial class JsonSchema
         {

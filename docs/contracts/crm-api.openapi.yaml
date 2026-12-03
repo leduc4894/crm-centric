@@ -3564,6 +3564,7 @@ components:
       description: Omission means unverified. Receiver idempotency requires operator attestation and a retention period covering the entire retry horizon.
       properties:
         deliveryGuarantee: {type: string, enum: [unverified, receiver_idempotent], default: unverified}
+        completionGuarantee: {type: string, enum: [unverified, synchronous_effect], default: unverified, description: An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.}
         dedupRetentionSeconds: {type: integer, minimum: 86400, maximum: 31536000}
       allOf:
       - if:
@@ -3580,7 +3581,12 @@ components:
       required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema]
       properties:
         method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
-        path: {type: string, minLength: 1, maxLength: 2048, description: Fixed relative path; no query, fragment, percent encoding or dot segments.}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          pattern: '^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])'
+          description: Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
         schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
         emailPointer: {type: string, minLength: 1, maxLength: 1024, description: RFC 6901 pointer relative to input.}
         inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}

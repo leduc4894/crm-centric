@@ -1101,12 +1101,18 @@ export interface components {
              * @enum {string}
              */
             deliveryGuarantee: "unverified" | "receiver_idempotent";
+            /**
+             * @description An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.
+             * @default unverified
+             * @enum {string}
+             */
+            completionGuarantee: "unverified" | "synchronous_effect";
             dedupRetentionSeconds?: number;
         } & unknown;
         DirectActionCatalogEntryV2: {
             /** @enum {string} */
             method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-            /** @description Fixed relative path; no query */
+            /** @description Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments. */
             path: string;
             schemaVersion: number;
             /** @description RFC 6901 pointer relative to input. */

@@ -236,14 +236,14 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
         /// </para>
         /// <para>
-        /// Fixed relative path; no query
+        /// Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
         /// </para>
         /// </remarks>
-        public Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Mutable Path
+        public Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Mutable Path
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.PathUtf8, out Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Mutable value))
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.PathUtf8, out Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Mutable value))
                 {
                     return value;
                 }
@@ -572,7 +572,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         /// Set the <c>path</c> property.
         /// </summary>
         /// <param name="value">The value of the property to add.</param>
-        public void SetPath(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source value)
+        public void SetPath(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source value)
         {
             CheckValidInstance();
 
@@ -787,7 +787,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         private readonly Crm.Client.Models.JsonObject.Source _createArg2;
         private readonly Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source _createArg3;
         private readonly Crm.Client.Models.JsonObject.Source _createArg4;
-        private readonly Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source _createArg5;
+        private readonly Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source _createArg5;
         private readonly Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source _createArg6;
         private readonly Crm.Client.Models.DirectActionDeliveryCapability.Source _createArg7;
 
@@ -802,7 +802,7 @@ public readonly partial struct DirectActionCatalogEntryV2
 
         internal Source(Crm.Client.Models.DirectActionCatalogEntryV2.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source arg7)
+        internal Source(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source arg7)
         {
             _createArg1 = arg1;
             _createArg2 = arg2;
@@ -963,7 +963,7 @@ public readonly partial struct DirectActionCatalogEntryV2
         private readonly Crm.Client.Models.JsonObject.Source<TContext> _createArg2;
         private readonly Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source _createArg3;
         private readonly Crm.Client.Models.JsonObject.Source<TContext> _createArg4;
-        private readonly Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source _createArg5;
+        private readonly Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source _createArg5;
         private readonly Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source _createArg6;
         private readonly Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> _createArg7;
 
@@ -976,7 +976,7 @@ public readonly partial struct DirectActionCatalogEntryV2
 
         internal Source(scoped in TContext context, Crm.Client.Models.DirectActionCatalogEntryV2.Builder.Build<TContext> value) {_context = context; _objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> arg7)
+        internal Source(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> arg7)
         {
             _context = context;
             _createArg1 = arg1;
@@ -1139,7 +1139,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             in Crm.Client.Models.JsonObject.Source inputSchema,
             in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method,
             in Crm.Client.Models.JsonObject.Source outputSchema,
-            in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path,
+            in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path,
             in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion,
             in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default)
         {
@@ -1160,7 +1160,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             in Crm.Client.Models.JsonObject.Source inputSchema,
             in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method,
             in Crm.Client.Models.JsonObject.Source outputSchema,
-            in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path,
+            in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path,
             in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion,
             in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default)
         {
@@ -1174,7 +1174,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             in Crm.Client.Models.JsonObject.Source<TContext> inputSchema,
             in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method,
             in Crm.Client.Models.JsonObject.Source<TContext> outputSchema,
-            in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path,
+            in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path,
             in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion,
             in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default)
         #if NET9_0_OR_GREATER
@@ -1199,7 +1199,7 @@ public readonly partial struct DirectActionCatalogEntryV2
             in Crm.Client.Models.JsonObject.Source<TContext> inputSchema,
             in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method,
             in Crm.Client.Models.JsonObject.Source<TContext> outputSchema,
-            in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path,
+            in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path,
             in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion,
             in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default)
         #if NET9_0_OR_GREATER
@@ -1232,14 +1232,14 @@ public readonly partial struct DirectActionCatalogEntryV2
             o.EndObject();
         }
 
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source arg7, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source arg7, ref ComplexValueBuilder o)
         {
             o.StartObject();
             Create(ref o, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
             o.EndObject();
         }
 
-        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> arg7, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source arg1, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg2, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source arg3, scoped in Crm.Client.Models.JsonObject.Source<TContext> arg4, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source arg5, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source arg6, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> arg7, ref ComplexValueBuilder o)
 #if NET9_0_OR_GREATER
             where TContext : allows ref struct
 #endif
@@ -1290,7 +1290,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="schemaVersion">The value of the <c>"schemaVersion"</c> property.</param>
     /// <param name="deliveryCapability">The value of the <c>"deliveryCapability"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, scoped in Crm.Client.Models.JsonObject.Source inputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, scoped in Crm.Client.Models.JsonObject.Source outputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default)
+    public static Source Build(scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, scoped in Crm.Client.Models.JsonObject.Source inputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, scoped in Crm.Client.Models.JsonObject.Source outputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default)
     {
         return new Source(emailPointer, inputSchema, method, outputSchema, path, schemaVersion, deliveryCapability);
     }
@@ -1308,7 +1308,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="schemaVersion">The value of the <c>"schemaVersion"</c> property.</param>
     /// <param name="deliveryCapability">The value of the <c>"deliveryCapability"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, scoped in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, scoped in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default)
+    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, scoped in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, scoped in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, scoped in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, scoped in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1418,7 +1418,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="deliveryCapability">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default, int initialCapacity = 30)
     {
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
@@ -1446,7 +1446,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="deliveryCapability">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1561,7 +1561,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="deliveryCapability">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<DirectActionCatalogEntryV2> Create(in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default, int initialCapacity = 30)
+    public static ParsedJsonDocument<DirectActionCatalogEntryV2> Create(in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source deliveryCapability = default, int initialCapacity = 30)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
         try
@@ -1595,7 +1595,7 @@ public readonly partial struct DirectActionCatalogEntryV2
     /// <param name="deliveryCapability">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<DirectActionCatalogEntryV2> Create<TContext>(in TContext context, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.FixedRelativePathNoQuery.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default, int initialCapacity = 30)
+    public static ParsedJsonDocument<DirectActionCatalogEntryV2> Create<TContext>(in TContext context, in Crm.Client.Models.DirectActionCatalogEntryV2.Rfc6901PointerRelativeToInput.Source emailPointer, in Crm.Client.Models.JsonObject.Source<TContext> inputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.MethodEntity.Source method, in Crm.Client.Models.JsonObject.Source<TContext> outputSchema, in Crm.Client.Models.DirectActionCatalogEntryV2.PathEntity.Source path, in Crm.Client.Models.DirectActionCatalogEntryV2.SchemaVersionEntity.Source schemaVersion, in Crm.Client.Models.DirectActionDeliveryCapability.Source<TContext> deliveryCapability = default, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif

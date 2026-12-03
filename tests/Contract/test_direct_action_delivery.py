@@ -19,15 +19,26 @@ class DirectActionDeliveryContractTests(unittest.TestCase):
         guarantee = schema['properties']['deliveryGuarantee']
         self.assertEqual({'unverified', 'receiver_idempotent'}, set(guarantee['enum']))
         self.assertEqual('unverified', guarantee['default'])
+        completion = schema['properties']['completionGuarantee']
+        self.assertEqual({'unverified', 'synchronous_effect'}, set(completion['enum']))
+        self.assertEqual('unverified', completion['default'])
         self.assertIn('dedupRetentionSeconds', schema['properties'])
         validate = Draft202012Validator(schema)
         for good in ({}, {'deliveryGuarantee': 'unverified'}, {'deliveryGuarantee': 'receiver_idempotent', 'dedupRetentionSeconds': 86400}):
             self.assertTrue(validate.is_valid(good), good)
-        for bad in ({'deliveryGuarantee': 'unknown'}, {'deliveryGuarantee': 'receiver_idempotent'}, {'deliveryGuarantee': 'receiver_idempotent', 'dedupRetentionSeconds': 86399}, {'unexpected': True}):
+        for bad in ({'deliveryGuarantee': 'unknown'}, {'deliveryGuarantee': 'receiver_idempotent'}, {'deliveryGuarantee': 'receiver_idempotent', 'dedupRetentionSeconds': 86399}, {'completionGuarantee': 'future'}, {'unexpected': True}):
             self.assertFalse(validate.is_valid(bad), bad)
         path = self.api['paths']['/api/v2/integrations/connections/{id}/action-catalog/{version}']
         self.assertEqual(['integrations.install'], path['put']['x-required-scopes'])
         self.assertIn('If-Match', [p['name'] for p in path['put']['parameters'] if p.get('required')])
+
+    def test_catalog_v2_rejects_unsafe_paths(self):
+        path = self.schemas['DirectActionCatalogEntryV2']['properties']['path']
+        validate = Draft202012Validator(path)
+        for good in ('/', '/v1/actions', '/v1/file.name', '/-_/~'):
+            self.assertTrue(validate.is_valid(good), good)
+        for bad in ('//host/path', '/a//b', '/a/../b', '/./b', '/a\\b', '/a%2fb', '/a?b', '/a#b', 'https://example.test', '/é'):
+            self.assertFalse(validate.is_valid(bad), bad)
 
     def test_status_contains_only_safe_metadata(self):
         status = self.schemas['DirectActionDeliveryStatus']

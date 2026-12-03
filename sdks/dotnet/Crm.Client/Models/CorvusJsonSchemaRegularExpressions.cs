@@ -2155,14 +2155,2000 @@ internal static class CorvusJsonSchemaRegularExpressions
 #pragma warning restore
 
     /// <summary>
-    /// Gets the regular expression <c>/^/data(/([^~/]|~[01])+)+$/u</c>.
+    /// Gets the regular expression <c>/^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])/u</c>.
     /// </summary>
     internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex2 => Regex2Holder.Instance;
 
 #pragma warning disable
-    /// <summary>Holds the regular expression <c>/^/data(/([^~/]|~[01])+)+$/u</c>.</summary>
+    /// <summary>Holds the regular expression <c>/^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])/u</c>.</summary>
     [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
     private static class Regex2Holder
+    {
+        /// <summary>The regular expression.</summary>
+        internal static readonly global::Corvus.Ecma262.RegularExpressions.Regex Instance = new("^(?!.*//)(?!.*(?:/\\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\\s\\S])", (global::Corvus.Ecma262.RegularExpressions.RegexFlags)32, global::System.TimeSpan.FromMilliseconds(1000), (global::Corvus.Ecma262.RegularExpressions.RegexEdition)1, (global::Corvus.Ecma262.RegularExpressions.RegexUnicodeVersion)17, new Bounds(), new Captures(), Compiled);
+
+        /// <summary>The program as structured code (see <see cref="global::Corvus.Ecma262.RegularExpressions.GeneratedRunner"/>).</summary>
+        [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+        private sealed class Bounds : global::Corvus.Ecma262.RegularExpressions.GeneratedRunner
+        {
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S0 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 47, 47 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S1 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 47, 47 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S2 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 45, 57, 65, 90, 95, 95, 97, 122, 126, 126 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S3 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 0, 1114111 });
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, int start, out int end) => Run<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, start, out end);
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, int start, out int end) => Run<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, start, out end);
+
+            private static bool Run<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+                int look0Pos = 0;
+                int rep1Floor = 0;
+                int rep1End = 0;
+                int look2Pos = 0;
+                int rep3Floor = 0;
+                int rep3End = 0;
+                int rep4Floor = 0;
+                int rep4End = 0;
+                int alt5Pos = 0;
+                int alt5Branch = 0;
+                int rep6Floor = 0;
+                int rep6End = 0;
+                int look7Pos = 0;
+
+                if (pos != 0)
+                {
+                    goto Fail;
+                }
+                look0Pos = pos;
+                at = pos;
+                n = 0;
+                rep1Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                    {
+                        at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                {
+                    goto RepGive1;
+                }
+
+                goto RepMatch1;
+            RepBack1:
+                pos = rep1End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos));
+                }
+
+            RepGive1:
+                if (pos <= rep1Floor)
+                {
+                    goto LookFail0;
+                }
+
+                j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep1Floor, pos - rep1Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep1Floor, pos - rep1Floor), (byte)47);
+                if (j < 0)
+                {
+                    goto LookFail0;
+                }
+
+                pos = rep1Floor + j;
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                {
+                    goto RepGive1;
+                }
+            RepMatch1:
+                rep1End = pos;
+                if (len - pos < 2)
+                {
+                    goto RepBack1;
+                }
+
+                if (enc.Unit(input, pos) != 47 || enc.Unit(input, pos + 1) != 47)
+                {
+                    goto RepBack1;
+                }
+
+                pos += 2;
+                pos = look0Pos;
+                goto Fail;
+            LookFail0:
+                pos = look0Pos;
+                look2Pos = pos;
+                at = pos;
+                n = 0;
+                rep3Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                    {
+                        at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                {
+                    goto RepGive3;
+                }
+
+                goto RepMatch3;
+            RepBack3:
+                pos = rep3End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos));
+                }
+
+            RepGive3:
+                if (pos <= rep3Floor)
+                {
+                    goto LookFail2;
+                }
+
+                j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep3Floor, pos - rep3Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep3Floor, pos - rep3Floor), (byte)47);
+                if (j < 0)
+                {
+                    goto LookFail2;
+                }
+
+                pos = rep3Floor + j;
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                {
+                    goto RepGive3;
+                }
+            RepMatch3:
+                rep3End = pos;
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto RepBack3;
+                }
+                at = pos;
+                n = 0;
+                rep4Floor = pos;
+                while (n != 2)
+                {
+                    if (at < len && enc.Unit(input, at) == 46)
+                    {
+                        at++;
+                    }
+                    else
+                    {
+                        goto RepEnd4;
+                    }
+
+                    n++;
+                    if (n == 1)
+                    {
+                        rep4Floor = at;
+                    }
+                }
+
+            RepEnd4:
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (n < 1)
+                {
+                    goto RepBack3;
+                }
+
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                {
+                    goto RepGive4;
+                }
+
+                goto RepMatch4;
+            RepBack4:
+                pos = rep4End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos));
+                }
+
+            RepGive4:
+                if (pos <= rep4Floor)
+                {
+                    goto RepBack3;
+                }
+
+                pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                {
+                    goto RepGive4;
+                }
+            RepMatch4:
+                rep4End = pos;
+                alt5Pos = pos;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, pos)))
+                {
+                    goto RepBack4;
+                }
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto AltNext5_1;
+                }
+                alt5Branch = 0;
+                goto AltMatch5;
+            AltNext5_1:
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = alt5Pos;
+                if (pos != len)
+                {
+                    goto AltOut5;
+                }
+                alt5Branch = 1;
+                goto AltMatch5;
+            AltOut5:
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, alt5Pos));
+                }
+                goto RepBack4;
+            AltBack5:
+                switch (alt5Branch)
+                {
+                    case 0: goto AltNext5_1;
+                    case 1: goto AltOut5;
+                    default: goto RepBack4;
+                }
+            AltMatch5:
+                pos = look2Pos;
+                goto Fail;
+            LookFail2:
+                pos = look2Pos;
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto Fail;
+                }
+                at = pos;
+                n = 0;
+                rep6Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0)))
+                    {
+                        at++;
+                        j = len - at < 8 ? len : at + 8;
+                        while (at < j && (c = enc.Unit(input, at)) < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0))
+                        {
+                            at++;
+                        }
+
+                        if (at == j)
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfRun<TUnit, TEncoding>(S2, input, at, units);
+                        }
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                {
+                    goto RepGive6;
+                }
+
+                goto RepMatch6;
+            RepBack6:
+                pos = rep6End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos));
+                }
+
+            RepGive6:
+                if (pos <= rep6Floor)
+                {
+                    goto Fail;
+                }
+
+                pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                {
+                    goto RepGive6;
+                }
+            RepMatch6:
+                rep6End = pos;
+                look7Pos = pos;
+                c = pos < len ? enc.Unit(input, pos) : -1;
+                if (c < 0)
+                {
+                    goto LookFail7;
+                }
+                else if (c < 0x80)
+                {
+                    if (!(true))
+                    {
+                        goto LookFail7;
+                    }
+
+                    pos++;
+                }
+                else
+                {
+                    r = units ? enc.UnitAt(input, pos, out w) : enc.Decode(input, pos, out w);
+                    if (!S3.Contains(r))
+                    {
+                        goto LookFail7;
+                    }
+
+                    pos += w;
+                }
+                pos = look7Pos;
+                goto RepBack6;
+            LookFail7:
+                pos = look7Pos;
+                st.Steps = steps;
+                end = pos;
+                return true;
+            Fail:
+                st.Steps = steps;
+                return false;
+            }
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, ref scan, out start, out end);
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, ref scan, out start, out end);
+
+            private static bool Scan<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                start = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+                    int look0Pos = 0;
+                    int rep1Floor = 0;
+                    int rep1End = 0;
+                    int look2Pos = 0;
+                    int rep3Floor = 0;
+                    int rep3End = 0;
+                    int rep4Floor = 0;
+                    int rep4End = 0;
+                    int alt5Pos = 0;
+                    int alt5Branch = 0;
+                    int rep6Floor = 0;
+                    int rep6End = 0;
+                    int look7Pos = 0;
+
+                while (global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+                {
+                    pos = start;
+                    if (pos != 0)
+                    {
+                        goto Fail;
+                    }
+                    look0Pos = pos;
+                    at = pos;
+                    n = 0;
+                    rep1Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                    {
+                        goto RepGive1;
+                    }
+
+                    goto RepMatch1;
+                RepBack1:
+                    pos = rep1End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos));
+                    }
+
+                RepGive1:
+                    if (pos <= rep1Floor)
+                    {
+                        goto LookFail0;
+                    }
+
+                    j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep1Floor, pos - rep1Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep1Floor, pos - rep1Floor), (byte)47);
+                    if (j < 0)
+                    {
+                        goto LookFail0;
+                    }
+
+                    pos = rep1Floor + j;
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                    {
+                        goto RepGive1;
+                    }
+                RepMatch1:
+                    rep1End = pos;
+                    if (len - pos < 2)
+                    {
+                        goto RepBack1;
+                    }
+
+                    if (enc.Unit(input, pos) != 47 || enc.Unit(input, pos + 1) != 47)
+                    {
+                        goto RepBack1;
+                    }
+
+                    pos += 2;
+                    pos = look0Pos;
+                    goto Fail;
+                LookFail0:
+                    pos = look0Pos;
+                    look2Pos = pos;
+                    at = pos;
+                    n = 0;
+                    rep3Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                    {
+                        goto RepGive3;
+                    }
+
+                    goto RepMatch3;
+                RepBack3:
+                    pos = rep3End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos));
+                    }
+
+                RepGive3:
+                    if (pos <= rep3Floor)
+                    {
+                        goto LookFail2;
+                    }
+
+                    j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep3Floor, pos - rep3Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep3Floor, pos - rep3Floor), (byte)47);
+                    if (j < 0)
+                    {
+                        goto LookFail2;
+                    }
+
+                    pos = rep3Floor + j;
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                    {
+                        goto RepGive3;
+                    }
+                RepMatch3:
+                    rep3End = pos;
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto RepBack3;
+                    }
+                    at = pos;
+                    n = 0;
+                    rep4Floor = pos;
+                    while (n != 2)
+                    {
+                        if (at < len && enc.Unit(input, at) == 46)
+                        {
+                            at++;
+                        }
+                        else
+                        {
+                            goto RepEnd4;
+                        }
+
+                        n++;
+                        if (n == 1)
+                        {
+                            rep4Floor = at;
+                        }
+                    }
+
+                RepEnd4:
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (n < 1)
+                    {
+                        goto RepBack3;
+                    }
+
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                    {
+                        goto RepGive4;
+                    }
+
+                    goto RepMatch4;
+                RepBack4:
+                    pos = rep4End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos));
+                    }
+
+                RepGive4:
+                    if (pos <= rep4Floor)
+                    {
+                        goto RepBack3;
+                    }
+
+                    pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                    {
+                        goto RepGive4;
+                    }
+                RepMatch4:
+                    rep4End = pos;
+                    alt5Pos = pos;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, pos)))
+                    {
+                        goto RepBack4;
+                    }
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto AltNext5_1;
+                    }
+                    alt5Branch = 0;
+                    goto AltMatch5;
+                AltNext5_1:
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = alt5Pos;
+                    if (pos != len)
+                    {
+                        goto AltOut5;
+                    }
+                    alt5Branch = 1;
+                    goto AltMatch5;
+                AltOut5:
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, alt5Pos));
+                    }
+                    goto RepBack4;
+                AltBack5:
+                    switch (alt5Branch)
+                    {
+                        case 0: goto AltNext5_1;
+                        case 1: goto AltOut5;
+                        default: goto RepBack4;
+                    }
+                AltMatch5:
+                    pos = look2Pos;
+                    goto Fail;
+                LookFail2:
+                    pos = look2Pos;
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto Fail;
+                    }
+                    at = pos;
+                    n = 0;
+                    rep6Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0)))
+                        {
+                            at++;
+                            j = len - at < 8 ? len : at + 8;
+                            while (at < j && (c = enc.Unit(input, at)) < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0))
+                            {
+                                at++;
+                            }
+
+                            if (at == j)
+                            {
+                                at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfRun<TUnit, TEncoding>(S2, input, at, units);
+                            }
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                    {
+                        goto RepGive6;
+                    }
+
+                    goto RepMatch6;
+                RepBack6:
+                    pos = rep6End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos));
+                    }
+
+                RepGive6:
+                    if (pos <= rep6Floor)
+                    {
+                        goto Fail;
+                    }
+
+                    pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                    {
+                        goto RepGive6;
+                    }
+                RepMatch6:
+                    rep6End = pos;
+                    look7Pos = pos;
+                    c = pos < len ? enc.Unit(input, pos) : -1;
+                    if (c < 0)
+                    {
+                        goto LookFail7;
+                    }
+                    else if (c < 0x80)
+                    {
+                        if (!(true))
+                        {
+                            goto LookFail7;
+                        }
+
+                        pos++;
+                    }
+                    else
+                    {
+                        r = units ? enc.UnitAt(input, pos, out w) : enc.Decode(input, pos, out w);
+                        if (!S3.Contains(r))
+                        {
+                            goto LookFail7;
+                        }
+
+                        pos += w;
+                    }
+                    pos = look7Pos;
+                    goto RepBack6;
+                LookFail7:
+                    pos = look7Pos;
+                    st.Steps = steps;
+                    end = pos;
+                    return true;
+                Fail:
+                    continue;
+                }
+
+                st.Steps = steps;
+                return false;
+            }
+        }
+
+        /// <summary>The program as structured code (see <see cref="global::Corvus.Ecma262.RegularExpressions.GeneratedRunner"/>).</summary>
+        [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+        private sealed class Captures : global::Corvus.Ecma262.RegularExpressions.GeneratedRunner
+        {
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S0 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 47, 47 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S1 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 47, 47 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S2 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 45, 57, 65, 90, 95, 95, 97, 122, 126, 126 });
+            private static readonly global::Corvus.Ecma262.RegularExpressions.CharSet S3 = new global::Corvus.Ecma262.RegularExpressions.CharSet(new int[] { 0, 1114111 });
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, int start, out int end) => Run<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, start, out end);
+
+            /// <inheritdoc/>
+            public override bool Run(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, int start, out int end) => Run<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, start, out end);
+
+            private static bool Run<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+                int look0Pos = 0;
+                int rep1Floor = 0;
+                int rep1End = 0;
+                int look2Pos = 0;
+                int rep3Floor = 0;
+                int rep3End = 0;
+                int rep4Floor = 0;
+                int rep4End = 0;
+                int alt5Pos = 0;
+                int alt5Branch = 0;
+                int rep6Floor = 0;
+                int rep6End = 0;
+                int look7Pos = 0;
+
+                if (pos != 0)
+                {
+                    goto Fail;
+                }
+                look0Pos = pos;
+                at = pos;
+                n = 0;
+                rep1Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                    {
+                        at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                {
+                    goto RepGive1;
+                }
+
+                goto RepMatch1;
+            RepBack1:
+                pos = rep1End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos));
+                }
+
+            RepGive1:
+                if (pos <= rep1Floor)
+                {
+                    goto LookFail0;
+                }
+
+                j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep1Floor, pos - rep1Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep1Floor, pos - rep1Floor), (byte)47);
+                if (j < 0)
+                {
+                    goto LookFail0;
+                }
+
+                pos = rep1Floor + j;
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                {
+                    goto RepGive1;
+                }
+            RepMatch1:
+                rep1End = pos;
+                if (len - pos < 2)
+                {
+                    goto RepBack1;
+                }
+
+                if (enc.Unit(input, pos) != 47 || enc.Unit(input, pos + 1) != 47)
+                {
+                    goto RepBack1;
+                }
+
+                pos += 2;
+                pos = look0Pos;
+                goto Fail;
+            LookFail0:
+                pos = look0Pos;
+                look2Pos = pos;
+                at = pos;
+                n = 0;
+                rep3Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                    {
+                        at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                {
+                    goto RepGive3;
+                }
+
+                goto RepMatch3;
+            RepBack3:
+                pos = rep3End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos));
+                }
+
+            RepGive3:
+                if (pos <= rep3Floor)
+                {
+                    goto LookFail2;
+                }
+
+                j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep3Floor, pos - rep3Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep3Floor, pos - rep3Floor), (byte)47);
+                if (j < 0)
+                {
+                    goto LookFail2;
+                }
+
+                pos = rep3Floor + j;
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                {
+                    goto RepGive3;
+                }
+            RepMatch3:
+                rep3End = pos;
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto RepBack3;
+                }
+                at = pos;
+                n = 0;
+                rep4Floor = pos;
+                while (n != 2)
+                {
+                    if (at < len && enc.Unit(input, at) == 46)
+                    {
+                        at++;
+                    }
+                    else
+                    {
+                        goto RepEnd4;
+                    }
+
+                    n++;
+                    if (n == 1)
+                    {
+                        rep4Floor = at;
+                    }
+                }
+
+            RepEnd4:
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (n < 1)
+                {
+                    goto RepBack3;
+                }
+
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                {
+                    goto RepGive4;
+                }
+
+                goto RepMatch4;
+            RepBack4:
+                pos = rep4End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos));
+                }
+
+            RepGive4:
+                if (pos <= rep4Floor)
+                {
+                    goto RepBack3;
+                }
+
+                pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                {
+                    goto RepGive4;
+                }
+            RepMatch4:
+                rep4End = pos;
+                alt5Pos = pos;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, pos)))
+                {
+                    goto RepBack4;
+                }
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto AltNext5_1;
+                }
+                alt5Branch = 0;
+                goto AltMatch5;
+            AltNext5_1:
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = alt5Pos;
+                if (pos != len)
+                {
+                    goto AltOut5;
+                }
+                alt5Branch = 1;
+                goto AltMatch5;
+            AltOut5:
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, alt5Pos));
+                }
+                goto RepBack4;
+            AltBack5:
+                switch (alt5Branch)
+                {
+                    case 0: goto AltNext5_1;
+                    case 1: goto AltOut5;
+                    default: goto RepBack4;
+                }
+            AltMatch5:
+                pos = look2Pos;
+                goto Fail;
+            LookFail2:
+                pos = look2Pos;
+                if (pos < len && enc.Unit(input, pos) == 47)
+                {
+                    pos++;
+                }
+                else
+                {
+                    goto Fail;
+                }
+                at = pos;
+                n = 0;
+                rep6Floor = pos;
+                if (at < len)
+                {
+                    c = enc.Unit(input, at);
+                    if ((c < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0)))
+                    {
+                        at++;
+                        j = len - at < 8 ? len : at + 8;
+                        while (at < j && (c = enc.Unit(input, at)) < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0))
+                        {
+                            at++;
+                        }
+
+                        if (at == j)
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfRun<TUnit, TEncoding>(S2, input, at, units);
+                        }
+                    }
+                }
+
+                n = 0;
+                steps -= (at - pos) >> 3;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                pos = at;
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                {
+                    goto RepGive6;
+                }
+
+                goto RepMatch6;
+            RepBack6:
+                pos = rep6End;
+                if (--steps < 0)
+                {
+                    if (!st.Check(0))
+                    {
+                        st.Steps = 0;
+                        return false;
+                    }
+
+                    steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                    memo = st.MemoOn;
+                    memoBits = st.Memo;
+                }
+                if (memo)
+                {
+                    global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos));
+                }
+
+            RepGive6:
+                if (pos <= rep6Floor)
+                {
+                    goto Fail;
+                }
+
+                pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                {
+                    goto RepGive6;
+                }
+            RepMatch6:
+                rep6End = pos;
+                look7Pos = pos;
+                c = pos < len ? enc.Unit(input, pos) : -1;
+                if (c < 0)
+                {
+                    goto LookFail7;
+                }
+                else if (c < 0x80)
+                {
+                    if (!(true))
+                    {
+                        goto LookFail7;
+                    }
+
+                    pos++;
+                }
+                else
+                {
+                    r = units ? enc.UnitAt(input, pos, out w) : enc.Decode(input, pos, out w);
+                    if (!S3.Contains(r))
+                    {
+                        goto LookFail7;
+                    }
+
+                    pos += w;
+                }
+                pos = look7Pos;
+                goto RepBack6;
+            LookFail7:
+                pos = look7Pos;
+                st.Steps = steps;
+                end = pos;
+                return true;
+            Fail:
+                st.Steps = steps;
+                return false;
+            }
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<char> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<char, global::Corvus.Ecma262.RegularExpressions.Utf16Encoding>(p, st, input, ref scan, out start, out end);
+
+            /// <inheritdoc/>
+            public override bool Scan(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<byte> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end) => Scan<byte, global::Corvus.Ecma262.RegularExpressions.Utf8Encoding>(p, st, input, ref scan, out start, out end);
+
+            private static bool Scan<TUnit, TEncoding>(global::Corvus.Ecma262.RegularExpressions.Program p, global::Corvus.Ecma262.RegularExpressions.MatchState st, global::System.ReadOnlySpan<TUnit> input, ref global::Corvus.Ecma262.RegularExpressions.CandidateScan scan, out int start, out int end)
+                where TUnit : unmanaged, global::System.IEquatable<TUnit>
+                where TEncoding : struct, global::Corvus.Ecma262.RegularExpressions.ITextEncoding<TUnit>
+            {
+                end = -1;
+                start = -1;
+                TEncoding enc = default;
+                int[] caps = st.Caps;
+                const bool units = false;
+                int len = input.Length;
+                int pos = start;
+                long steps = st.Steps;
+                bool memo = st.MemoOn;
+                ulong[] memoBits = st.Memo;
+                int c;
+                int r;
+                int w;
+                int at;
+                int n;
+                int j;
+                    int look0Pos = 0;
+                    int rep1Floor = 0;
+                    int rep1End = 0;
+                    int look2Pos = 0;
+                    int rep3Floor = 0;
+                    int rep3End = 0;
+                    int rep4Floor = 0;
+                    int rep4End = 0;
+                    int alt5Pos = 0;
+                    int alt5Branch = 0;
+                    int rep6Floor = 0;
+                    int rep6End = 0;
+                    int look7Pos = 0;
+
+                while (global::Corvus.Ecma262.RegularExpressions.Matcher.NextStart<TUnit, TEncoding>(p, st, input, ref scan, out start))
+                {
+                    pos = start;
+                    if (pos != 0)
+                    {
+                        goto Fail;
+                    }
+                    look0Pos = pos;
+                    at = pos;
+                    n = 0;
+                    rep1Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                    {
+                        goto RepGive1;
+                    }
+
+                    goto RepMatch1;
+                RepBack1:
+                    pos = rep1End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos));
+                    }
+
+                RepGive1:
+                    if (pos <= rep1Floor)
+                    {
+                        goto LookFail0;
+                    }
+
+                    j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep1Floor, pos - rep1Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep1Floor, pos - rep1Floor), (byte)47);
+                    if (j < 0)
+                    {
+                        goto LookFail0;
+                    }
+
+                    pos = rep1Floor + j;
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 1, pos)))
+                    {
+                        goto RepGive1;
+                    }
+                RepMatch1:
+                    rep1End = pos;
+                    if (len - pos < 2)
+                    {
+                        goto RepBack1;
+                    }
+
+                    if (enc.Unit(input, pos) != 47 || enc.Unit(input, pos + 1) != 47)
+                    {
+                        goto RepBack1;
+                    }
+
+                    pos += 2;
+                    pos = look0Pos;
+                    goto Fail;
+                LookFail0:
+                    pos = look0Pos;
+                    look2Pos = pos;
+                    at = pos;
+                    n = 0;
+                    rep3Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 ? (c < 64 ? ((0xFFFFFFFFFFFFDBFFUL >> c) & 1) != 0 : ((0xFFFFFFFFFFFFFFFFUL >> (c - 64)) & 1) != 0) : true))
+                        {
+                            at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfLine<TUnit, TEncoding>(st, input, at);
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                    {
+                        goto RepGive3;
+                    }
+
+                    goto RepMatch3;
+                RepBack3:
+                    pos = rep3End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos));
+                    }
+
+                RepGive3:
+                    if (pos <= rep3Floor)
+                    {
+                        goto LookFail2;
+                    }
+
+                    j = typeof(TUnit) == typeof(char) ? global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, char>(input).Slice(rep3Floor, pos - rep3Floor), '\u002F') : global::System.MemoryExtensions.LastIndexOf(global::System.Runtime.InteropServices.MemoryMarshal.Cast<TUnit, byte>(input).Slice(rep3Floor, pos - rep3Floor), (byte)47);
+                    if (j < 0)
+                    {
+                        goto LookFail2;
+                    }
+
+                    pos = rep3Floor + j;
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 2, pos)))
+                    {
+                        goto RepGive3;
+                    }
+                RepMatch3:
+                    rep3End = pos;
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto RepBack3;
+                    }
+                    at = pos;
+                    n = 0;
+                    rep4Floor = pos;
+                    while (n != 2)
+                    {
+                        if (at < len && enc.Unit(input, at) == 46)
+                        {
+                            at++;
+                        }
+                        else
+                        {
+                            goto RepEnd4;
+                        }
+
+                        n++;
+                        if (n == 1)
+                        {
+                            rep4Floor = at;
+                        }
+                    }
+
+                RepEnd4:
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (n < 1)
+                    {
+                        goto RepBack3;
+                    }
+
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                    {
+                        goto RepGive4;
+                    }
+
+                    goto RepMatch4;
+                RepBack4:
+                    pos = rep4End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos));
+                    }
+
+                RepGive4:
+                    if (pos <= rep4Floor)
+                    {
+                        goto RepBack3;
+                    }
+
+                    pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 3, pos)))
+                    {
+                        goto RepGive4;
+                    }
+                RepMatch4:
+                    rep4End = pos;
+                    alt5Pos = pos;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, pos)))
+                    {
+                        goto RepBack4;
+                    }
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto AltNext5_1;
+                    }
+                    alt5Branch = 0;
+                    goto AltMatch5;
+                AltNext5_1:
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = alt5Pos;
+                    if (pos != len)
+                    {
+                        goto AltOut5;
+                    }
+                    alt5Branch = 1;
+                    goto AltMatch5;
+                AltOut5:
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 4, alt5Pos));
+                    }
+                    goto RepBack4;
+                AltBack5:
+                    switch (alt5Branch)
+                    {
+                        case 0: goto AltNext5_1;
+                        case 1: goto AltOut5;
+                        default: goto RepBack4;
+                    }
+                AltMatch5:
+                    pos = look2Pos;
+                    goto Fail;
+                LookFail2:
+                    pos = look2Pos;
+                    if (pos < len && enc.Unit(input, pos) == 47)
+                    {
+                        pos++;
+                    }
+                    else
+                    {
+                        goto Fail;
+                    }
+                    at = pos;
+                    n = 0;
+                    rep6Floor = pos;
+                    if (at < len)
+                    {
+                        c = enc.Unit(input, at);
+                        if ((c < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0)))
+                        {
+                            at++;
+                            j = len - at < 8 ? len : at + 8;
+                            while (at < j && (c = enc.Unit(input, at)) < 0x80 && (c < 64 ? ((0x3FFE00000000000UL >> c) & 1) != 0 : ((0x47FFFFFE87FFFFFEUL >> (c - 64)) & 1) != 0))
+                            {
+                                at++;
+                            }
+
+                            if (at == j)
+                            {
+                                at = global::Corvus.Ecma262.RegularExpressions.Matcher.EndOfRun<TUnit, TEncoding>(S2, input, at, units);
+                            }
+                        }
+                    }
+
+                    n = 0;
+                    steps -= (at - pos) >> 3;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    pos = at;
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                    {
+                        goto RepGive6;
+                    }
+
+                    goto RepMatch6;
+                RepBack6:
+                    pos = rep6End;
+                    if (--steps < 0)
+                    {
+                        if (!st.Check(0))
+                        {
+                            st.Steps = 0;
+                            return false;
+                        }
+
+                        steps = global::Corvus.Ecma262.RegularExpressions.Matcher.CheckEvery;
+                        memo = st.MemoOn;
+                        memoBits = st.Memo;
+                    }
+                    if (memo)
+                    {
+                        global::Corvus.Ecma262.RegularExpressions.Matcher.SetMemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos));
+                    }
+
+                RepGive6:
+                    if (pos <= rep6Floor)
+                    {
+                        goto Fail;
+                    }
+
+                    pos -= global::Corvus.Ecma262.RegularExpressions.Matcher.GiveBack<TUnit, TEncoding>(input, pos, units);
+
+                    if (memo && global::Corvus.Ecma262.RegularExpressions.Matcher.MemoBit(memoBits, global::Corvus.Ecma262.RegularExpressions.Matcher.MemoIndex(p, st, 5, pos)))
+                    {
+                        goto RepGive6;
+                    }
+                RepMatch6:
+                    rep6End = pos;
+                    look7Pos = pos;
+                    c = pos < len ? enc.Unit(input, pos) : -1;
+                    if (c < 0)
+                    {
+                        goto LookFail7;
+                    }
+                    else if (c < 0x80)
+                    {
+                        if (!(true))
+                        {
+                            goto LookFail7;
+                        }
+
+                        pos++;
+                    }
+                    else
+                    {
+                        r = units ? enc.UnitAt(input, pos, out w) : enc.Decode(input, pos, out w);
+                        if (!S3.Contains(r))
+                        {
+                            goto LookFail7;
+                        }
+
+                        pos += w;
+                    }
+                    pos = look7Pos;
+                    goto RepBack6;
+                LookFail7:
+                    pos = look7Pos;
+                    st.Steps = steps;
+                    end = pos;
+                    return true;
+                Fail:
+                    continue;
+                }
+
+                st.Steps = steps;
+                return false;
+            }
+        }
+
+        /// <summary>The compiled regular expression, read by the constructor in place of the pattern.</summary>
+        internal static global::System.ReadOnlySpan<byte> Compiled => new byte[]
+        {
+            0x43, 0x52, 0x49, 0x02, 0x02, 0x40, 0x02, 0x22, 0x8C, 0x18, 0xE7, 0xEB, 0xF3, 0xB3, 0x91, 0xA3, 0x90, 0xE3, 0xB6, 0x01, 0x02, 0x01, 0x06, 0x01,
+            0x00, 0x00, 0x04, 0x01, 0xF8, 0x0B, 0x06, 0x10, 0x00, 0x12, 0x16, 0x18, 0x1C, 0xCE, 0x80, 0x01, 0xD4, 0x80, 0x01, 0xFE, 0xFF, 0x87, 0x01, 0x14,
+            0x5A, 0x72, 0x82, 0x01, 0xB4, 0x01, 0xBE, 0x01, 0xBE, 0x01, 0xC2, 0x01, 0xF4, 0x01, 0xFC, 0x01, 0xFC, 0x01, 0x04, 0x00, 0xFE, 0xFF, 0x87, 0x01,
+            0x28, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x0A,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02,
+            0x00, 0x08, 0x00, 0x5E, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x38, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x5C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x04, 0x00, 0x00, 0x06,
+            0x01, 0x1E, 0x00, 0x00, 0x00, 0x01, 0x00, 0x14, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x0E, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x38, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0A, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x26,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x0A, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,
+            0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x28, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xB7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0x80, 0x80, 0x80, 0x80,
+            0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xB7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10,
+            0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00,
+            0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0x01, 0x01, 0x01, 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0x00, 0x02, 0x04, 0x2F, 0x2F, 0x02, 0x04, 0x2F, 0x2F, 0x00, 0x01, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x06, 0x01, 0xF8, 0x0B, 0x06, 0x10, 0x00, 0x12, 0x16, 0x18, 0x1C, 0xCE, 0x80, 0x01, 0xD4, 0x80, 0x01, 0xFE, 0xFF, 0x87, 0x01, 0x14,
+            0x5A, 0x72, 0x82, 0x01, 0xB4, 0x01, 0xBE, 0x01, 0xBE, 0x01, 0xC2, 0x01, 0xF4, 0x01, 0xFC, 0x01, 0xFC, 0x01, 0x04, 0x00, 0xFE, 0xFF, 0x87, 0x01,
+            0x28, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x0A,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02,
+            0x00, 0x08, 0x00, 0x5E, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x38, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x5C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x04, 0x00, 0x00, 0x06,
+            0x01, 0x1E, 0x00, 0x00, 0x00, 0x01, 0x00, 0x14, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x0E, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x38, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0A, 0x00, 0x32, 0x01, 0x00, 0x00, 0x01, 0x00, 0x26,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x36, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x0A, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,
+            0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x28, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xB7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0x80, 0x80, 0x80, 0x80,
+            0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xB7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10,
+            0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00,
+            0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0x01, 0x01, 0x01, 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x01, 0x01, 0x00, 0x02, 0x04, 0x2F, 0x2F, 0x02, 0x04, 0x2F, 0x2F, 0x00, 0x01, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00
+        };
+
+    }
+
+#pragma warning restore
+
+    /// <summary>
+    /// Gets the regular expression <c>/^/data(/([^~/]|~[01])+)+$/u</c>.
+    /// </summary>
+    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex3 => Regex3Holder.Instance;
+
+#pragma warning disable
+    /// <summary>Holds the regular expression <c>/^/data(/([^~/]|~[01])+)+$/u</c>.</summary>
+    [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
+    private static class Regex3Holder
     {
         /// <summary>The regular expression.</summary>
         internal static readonly global::Corvus.Ecma262.RegularExpressions.Regex Instance = new("^/data(/([^~/]|~[01])+)+$", (global::Corvus.Ecma262.RegularExpressions.RegexFlags)32, global::System.TimeSpan.FromMilliseconds(1000), (global::Corvus.Ecma262.RegularExpressions.RegexEdition)1, (global::Corvus.Ecma262.RegularExpressions.RegexUnicodeVersion)17, new Bounds(), new Captures(), Compiled);
@@ -2944,12 +4930,12 @@ internal static class CorvusJsonSchemaRegularExpressions
     /// <summary>
     /// Gets the regular expression <c>/\u0000/u</c>.
     /// </summary>
-    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex3 => Regex3Holder.Instance;
+    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex4 => Regex4Holder.Instance;
 
 #pragma warning disable
     /// <summary>Holds the regular expression <c>/\u0000/u</c>.</summary>
     [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
-    private static class Regex3Holder
+    private static class Regex4Holder
     {
         /// <summary>The regular expression.</summary>
         internal static readonly global::Corvus.Ecma262.RegularExpressions.Regex Instance = new("\\u0000", (global::Corvus.Ecma262.RegularExpressions.RegexFlags)32, global::System.TimeSpan.FromMilliseconds(1000), (global::Corvus.Ecma262.RegularExpressions.RegexEdition)1, (global::Corvus.Ecma262.RegularExpressions.RegexUnicodeVersion)17, new Bounds(), new Captures(), Compiled);
@@ -3291,12 +5277,12 @@ internal static class CorvusJsonSchemaRegularExpressions
     /// <summary>
     /// Gets the regular expression <c>/^(?:[A-Za-z0-9+/]{4}){10}[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=$/u</c>.
     /// </summary>
-    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex4 => Regex4Holder.Instance;
+    internal static global::Corvus.Ecma262.RegularExpressions.Regex Regex5 => Regex5Holder.Instance;
 
 #pragma warning disable
     /// <summary>Holds the regular expression <c>/^(?:[A-Za-z0-9+/]{4}){10}[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=$/u</c>.</summary>
     [global::System.CodeDom.Compiler.GeneratedCode("Corvus.Regex.Ecma262.SourceGenerator", "1.0")]
-    private static class Regex4Holder
+    private static class Regex5Holder
     {
         /// <summary>The regular expression.</summary>
         internal static readonly global::Corvus.Ecma262.RegularExpressions.Regex Instance = new("^(?:[A-Za-z0-9+/]{4}){10}[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=$", (global::Corvus.Ecma262.RegularExpressions.RegexFlags)32, global::System.TimeSpan.FromMilliseconds(1000), (global::Corvus.Ecma262.RegularExpressions.RegexEdition)1, (global::Corvus.Ecma262.RegularExpressions.RegexUnicodeVersion)17, new Bounds(), new Captures(), Compiled);
