@@ -45,7 +45,7 @@ public readonly partial struct PutApiV1IntegrationsConnectionsByIdCredentialsByS
         /// </summary>
         public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "crm-api.openapi.yaml"u8;
 
-        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(326);
+        private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(348);
 
         internal static bool Evaluate(
             IJsonDocument parentDocument,

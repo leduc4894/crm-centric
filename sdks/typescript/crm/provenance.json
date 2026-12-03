@@ -1,9 +1,9 @@
 {
   "configurationSha256": "c91bcac950c95a1ed29802d5e7dcab4487148164124a0ab52a29efc1300cabad",
-  "contractSha256": "5a1c83181a91d3e1c65e5c09970b99fb2819b0134a00d716789f7e7795e9f1fc",
+  "contractSha256": "210de0ddd9887c3f72cec86d43b6aec3e67c83d1d6c20bf0cb4b19f2c527d447",
   "corvusPackageSha256": "b023226e7cffe4b58578ed51c460424cfadfbfe4b223abae020b6e5960a68051",
   "inputHashes": {
-    "crm-api.openapi.yaml": "5a1c83181a91d3e1c65e5c09970b99fb2819b0134a00d716789f7e7795e9f1fc",
+    "crm-api.openapi.yaml": "210de0ddd9887c3f72cec86d43b6aec3e67c83d1d6c20bf0cb4b19f2c527d447",
     "direct-connection-create.schema.json": "26760093a4bd741494f2ba9ab2c9ea515af6556a2b035118817bd41ba9c70f6a",
     "direct-credential-write.schema.json": "769bd66f46a552f6f1d6ec03799898f5aaac615b06c3dd4fb4774a10d4109294",
     "direct-event.schema.json": "f5e829f5cc662ae818a38daca62aabd34747d00bcd18450ed5c1556e27a486af"

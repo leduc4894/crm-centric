@@ -978,6 +978,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin in the authenticated tenant reads an immutable action definition. */
+        get: operations["readDirectActionCatalogEntryV2"];
+        /** @description Owner or admin registers an immutable version; no network request is sent. Existing v1 entries remain unverified. */
+        put: operations["putDirectActionCatalogEntryV2"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/actions/{actionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin reads safe status within the authenticated tenant. */
+        get: operations["readDirectActionDelivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/actions/{actionId}/reconciliation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An owner or admin records an externally verified outcome; confirmed_not_applied may schedule the same action subject to its pinned authority and retention. This is not a blind retry. */
+        post: operations["reconcileDirectActionDelivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/event-reviews": {
         parameters: {
             query?: never;
@@ -1034,6 +1093,44 @@ export interface components {
             inputSchema: Record<string, unknown>;
             /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
             outputSchema: Record<string, unknown>;
+        };
+        /** @description Omission means unverified. Receiver idempotency requires operator attestation and a retention period covering the entire retry horizon. */
+        DirectActionDeliveryCapability: {
+            /**
+             * @default unverified
+             * @enum {string}
+             */
+            deliveryGuarantee: "unverified" | "receiver_idempotent";
+            dedupRetentionSeconds?: number;
+        } & unknown;
+        DirectActionCatalogEntryV2: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path; no query */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to input. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            outputSchema: Record<string, unknown>;
+            deliveryCapability?: components["schemas"]["DirectActionDeliveryCapability"];
+        };
+        DirectActionDeliveryStatus: {
+            /** Format: uuid */
+            actionId: string;
+            /** @enum {string} */
+            state: "pending" | "leased" | "sending" | "succeeded" | "retry_wait" | "terminal_failed" | "outcome_unknown";
+            attemptCount: number;
+            reasonToken: string;
+            correlationId: string;
+        };
+        DirectActionReconciliation: {
+            /** @enum {string} */
+            outcome: "confirmed_success" | "confirmed_not_applied";
+            /** @description Safe operator reason; do not include payloads or secrets. */
+            reason: string;
         };
         DirectEventReviewPage: {
             items: components["schemas"]["DirectEventReview"][];
@@ -4280,6 +4377,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectActionCatalogEntry"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntryV2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned action definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntryV2: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Safe delivery metadata. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryStatus"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    reconcileDirectActionDelivery: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionReconciliation"];
+            };
+        };
+        responses: {
+            /** @description Recorded result. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryStatus"];
                 };
             };
             400: components["responses"]["Problem"];

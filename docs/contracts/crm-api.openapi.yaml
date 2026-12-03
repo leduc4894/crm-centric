@@ -3176,6 +3176,107 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v2/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 999999999}}
+    get:
+      operationId: readDirectActionCatalogEntryV2
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin in the authenticated tenant reads an immutable action definition.
+      responses:
+        '200':
+          description: Versioned action definition.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntryV2
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin registers an immutable version; no network request is sent. Existing v1 entries remain unverified.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+      responses:
+        '201':
+          description: Created.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions/{actionId}:
+    parameters:
+    - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readDirectActionDelivery
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin reads safe status within the authenticated tenant.
+      responses:
+        '200':
+          description: Safe delivery metadata.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions/{actionId}/reconciliation:
+    parameters:
+    - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: reconcileDirectActionDelivery
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: An owner or admin records an externally verified outcome; confirmed_not_applied may schedule the same action subject to its pinned authority and retention. This is not a blind retry.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionReconciliation'}
+      responses:
+        '200':
+          description: Recorded result.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
   /api/v1/integrations/event-reviews:
     get:
       operationId: listDirectEventReviews
@@ -3457,6 +3558,51 @@ components:
         outputSchema:
           type: object
           description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+    DirectActionDeliveryCapability:
+      type: object
+      additionalProperties: false
+      description: Omission means unverified. Receiver idempotency requires operator attestation and a retention period covering the entire retry horizon.
+      properties:
+        deliveryGuarantee: {type: string, enum: [unverified, receiver_idempotent], default: unverified}
+        dedupRetentionSeconds: {type: integer, minimum: 86400, maximum: 31536000}
+      allOf:
+      - if:
+          required: [deliveryGuarantee]
+          properties:
+            deliveryGuarantee: {const: receiver_idempotent}
+        then:
+          required: [dedupRetentionSeconds]
+        else:
+          not: {required: [dedupRetentionSeconds]}
+    DirectActionCatalogEntryV2:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path: {type: string, minLength: 1, maxLength: 2048, description: Fixed relative path; no query, fragment, percent encoding or dot segments.}
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer: {type: string, minLength: 1, maxLength: 1024, description: RFC 6901 pointer relative to input.}
+        inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        deliveryCapability: {$ref: '#/components/schemas/DirectActionDeliveryCapability'}
+    DirectActionDeliveryStatus:
+      type: object
+      additionalProperties: false
+      required: [actionId, state, attemptCount, reasonToken, correlationId]
+      properties:
+        actionId: {type: string, format: uuid}
+        state: {type: string, enum: [pending, leased, sending, succeeded, retry_wait, terminal_failed, outcome_unknown]}
+        attemptCount: {type: integer, minimum: 0}
+        reasonToken: {type: string}
+        correlationId: {type: string}
+    DirectActionReconciliation:
+      type: object
+      additionalProperties: false
+      required: [outcome, reason]
+      properties:
+        outcome: {type: string, enum: [confirmed_success, confirmed_not_applied]}
+        reason: {type: string, minLength: 1, maxLength: 512, description: Safe operator reason; do not include payloads or secrets.}
     DirectEventReviewPage:
       type: object
       additionalProperties: false
