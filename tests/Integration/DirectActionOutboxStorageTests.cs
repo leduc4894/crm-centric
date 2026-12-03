@@ -270,6 +270,24 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         {mutate.Parameters.AddWithValue(tenant);mutate.Parameters.AddWithValue(connection);var ex=await Assert.ThrowsAsync<PostgresException>(()=>mutate.ExecuteNonQueryAsync());Assert.Equal("DIRECT_ACTION_CATALOG_IMMUTABLE",ex.MessageText);}
     }
 
+    [Fact]
+    public async Task UnavailableKeyLeavesEncryptedWorkIntact()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            var transit=new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity);var outbox=new DirectActionOutbox(transit);
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"synthetic-private"u8.ToArray(),default);Assert.True(prepared.Success);
+            await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using(var tx=await c.BeginTransactionAsync())
+            {await SetTenant(c,tx,tenant);Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status);await tx.CommitAsync();}
+            await fixture.SealForTestAsync();
+            var result=await transit.DecryptAsync(tenant,connection,prepared.Intent!.ActionId,1,prepared.Intent.Ciphertext,default);
+            Assert.False(result.Success);Assert.Null(result.Plaintext);Assert.NotEqual(Guid.Empty,result.CorrelationId);
+            Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        }
+        finally {await fixture.DisposeAsync();}
+    }
+
     private async Task Seed(Guid connection, bool idempotent=false)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
