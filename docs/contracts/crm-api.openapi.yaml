@@ -3045,6 +3045,76 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/retire:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: retireDirectConnection
+      tags: [DirectConnectionRetirement]
+      x-required-scopes: [integrations.install]
+      summary: Permanently retire a direct connection
+      description: >-
+        Owner or admin only. Requires the current strong connection ETag and no pending
+        or leased destination work or unresolved credential operations. Retirement is
+        irreversible; accepted data and reviewable events without subscriptions remain
+        retained. Repeating with the current ETag returns the original receipt without
+        changing the version or audit. A stale ETag returns 412, including after a lost
+        response; read retirement status to reconcile. Legacy connection reads continue
+        to report disabled for a retired connection.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        description: Current strong connection ETag; weak or wildcard preconditions are rejected.
+        schema: {type: string}
+      responses:
+        '200':
+          description: Retirement receipt after durable commit, or original receipt on an idempotent repeat with the current ETag.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnectionRetirementReceipt'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          $ref: '#/components/responses/Problem'
+          description: DIRECT_CONNECTION_WORK_PENDING or DIRECT_CONNECTION_OPERATIONS_PENDING; accepted data remains unchanged.
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/retirement:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      operationId: getDirectConnectionRetirement
+      tags: [DirectConnectionRetirement]
+      x-required-scopes: [integrations.install]
+      summary: Read the permanent retirement status of a direct connection
+      description: An authorized active member reads status for the selected tenant; retiredAt is null before retirement. Never selects a tenant from the request.
+      responses:
+        '200':
+          description: Retirement status and current connection version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnectionRetirement'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
   /api/v1/integrations/connections/{id}/action-catalog/{version}:
     parameters:
     - name: id
@@ -4815,6 +4885,24 @@ components:
         name: {type: string}
         baseUrl: {type: string, format: uri}
         state: {type: string, enum: [draft, active, disabled]}
+        version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionRetirementReceipt:
+      type: object
+      additionalProperties: false
+      required: [connectionId, retiredAt, version]
+      properties:
+        connectionId: {type: string, format: uuid}
+        retiredAt: {type: string, format: date-time}
+        version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionRetirement:
+      type: object
+      additionalProperties: false
+      required: [connectionId, retiredAt, version]
+      properties:
+        connectionId: {type: string, format: uuid}
+        retiredAt: {type: [string, 'null'], format: date-time}
         version: {type: integer, format: int64, minimum: 1}
 
     DirectConnectionPage:

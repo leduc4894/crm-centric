@@ -910,6 +910,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/connections/{id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Permanently retire a direct connection
+         * @description Owner or admin only. Requires the current strong connection ETag and no pending or leased destination work or unresolved credential operations. Retirement is irreversible; accepted data and reviewable events without subscriptions remain retained. Repeating with the current ETag returns the original receipt without changing the version or audit. A stale ETag returns 412, including after a lost response; read retirement status to reconcile. Legacy connection reads continue to report disabled for a retired connection.
+         */
+        post: operations["retireDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/retirement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read the permanent retirement status of a direct connection
+         * @description An authorized active member reads status for the selected tenant; retiredAt is null before retirement. Never selects a tenant from the request.
+         */
+        get: operations["getDirectConnectionRetirement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/connections/{id}/action-catalog/{version}": {
         parameters: {
             query?: never;
@@ -1440,6 +1484,22 @@ export interface components {
             baseUrl: string;
             /** @enum {string} */
             state: "draft" | "active" | "disabled";
+            /** Format: int64 */
+            version: number;
+        };
+        DirectConnectionRetirementReceipt: {
+            /** Format: uuid */
+            connectionId: string;
+            /** Format: date-time */
+            retiredAt: string;
+            /** Format: int64 */
+            version: number;
+        };
+        DirectConnectionRetirement: {
+            /** Format: uuid */
+            connectionId: string;
+            /** Format: date-time */
+            retiredAt: string | null;
             /** Format: int64 */
             version: number;
         };
@@ -4030,6 +4090,71 @@ export interface operations {
             409: components["responses"]["Problem"];
             412: components["responses"]["Problem"];
             428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    retireDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Current strong connection ETag; weak or wildcard preconditions are rejected. */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Retirement receipt after durable commit, or original receipt on an idempotent repeat with the current ETag. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionRetirementReceipt"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description DIRECT_CONNECTION_WORK_PENDING or DIRECT_CONNECTION_OPERATIONS_PENDING; accepted data remains unchanged. */
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getDirectConnectionRetirement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Retirement status and current connection version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionRetirement"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
