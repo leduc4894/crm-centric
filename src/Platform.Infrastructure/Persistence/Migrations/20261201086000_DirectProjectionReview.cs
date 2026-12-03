@@ -77,6 +77,7 @@ public sealed class DirectProjectionReview : Migration
         """);
 
     protected override void Down(MigrationBuilder migration) => migration.Sql("""
+        LOCK TABLE integration.direct_event_inbox,integration.direct_event_projection_work IN ACCESS EXCLUSIVE MODE;
         DO $f$
         DECLARE t uuid; prior text:=current_setting('crm.tenant_id',true);
         BEGIN

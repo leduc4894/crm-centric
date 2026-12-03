@@ -56,6 +56,69 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
         """, tenant, connection, reference, inbox, Enumerable.Repeat(identity,32).ToArray(), new byte[32]);
 
     [Theory]
+    [InlineData("leased")]
+    [InlineData("review")]
+    public async Task RestrictedRotationInvalidatesProjection(string state)
+    {
+        await using var setup=await Open();
+        await Seed(setup);
+        var inbox=Guid.NewGuid();
+        await Admit(setup,inbox,1);
+        await Sql(setup,$"""
+            UPDATE {Work} SET state=$3,lease_token=CASE WHEN $3='leased' THEN gen_random_uuid() END,
+                lease_until=CASE WHEN $3='leased' THEN now()+interval '1 minute' END
+            WHERE tenant_id=$1 AND inbox_id=$2
+            """,tenant,inbox,state);
+
+        var login="rotate_"+Guid.NewGuid().ToString("N");
+        var password=Guid.NewGuid().ToString("N");
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {login} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {login}");
+        }
+        await PostgresFixture.ExecuteAsync(setup,$"""
+            GRANT USAGE ON SCHEMA integration TO {login};
+            GRANT EXECUTE ON FUNCTION integration.rotate_direct_inbox_payload(uuid,uuid,uuid,text,text,uuid) TO {login};
+            GRANT SELECT(tenant_id,id,state),UPDATE(state) ON integration.direct_connections TO {login};
+            GRANT SELECT(tenant_id,id,connection_id,legal_hold,ciphertext),UPDATE(ciphertext) ON integration.direct_event_inbox TO {login};
+            GRANT INSERT,SELECT(tenant_id,correlation_id) ON integration.direct_inbox_rotation_audit TO {login}
+            """);
+        await using var worker=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.MigrationConnectionString){Username=login,Password=password}.ConnectionString);
+        await worker.OpenAsync();
+        await Sql(worker,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(false,await Sql(worker,$"SELECT has_any_column_privilege(current_user,'{Work}','SELECT,UPDATE')"));
+        Assert.Equal(true,await Sql(worker,"SELECT integration.rotate_direct_inbox_payload($1,$2,$3,'vault:v1:synthetic','vault:v2:synthetic',$4)",tenant,inbox,connection,Guid.NewGuid()));
+        Assert.Equal("pending",await Sql(setup,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+        Assert.Equal(1L,await Sql(setup,"SELECT count(*) FROM integration.direct_inbox_rotation_audit WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+    }
+
+    [Fact]
+    public async Task RollbackWaitsForConcurrentPublication()
+    {
+        await using var publisher=await Open();
+        await Seed(publisher);
+        var inbox=Guid.NewGuid();
+        await Admit(publisher,inbox,1);
+        await using var migration=await Open();
+        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(migration,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        await using var observer=await Open();
+        await using var tx=await publisher.BeginTransactionAsync();
+        var token=Assert.IsType<Guid>(await Sql(publisher,"SELECT lease_token FROM platform.claim_direct_projection($1,'worker',60)",tenant));
+        Assert.Equal(1L,await Sql(publisher,"SELECT count(*) FROM platform.publish_direct_projection($1,$2,$3,sha256(convert_to('vault:v1:synthetic','UTF8')),'2026-12-01T10:00:00Z',NULL)",tenant,inbox,token));
+
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var downgrade=context.GetService<IMigrator>().MigrateAsync("20261201085000_DirectTimelineProjection",deadline.Token);
+        while(await Sql(observer,"SELECT $1=ANY(pg_blocking_pids($2))",publisher.ProcessID,migration.ProcessID) is not true)
+            await Task.Delay(20,deadline.Token);
+        await tx.CommitAsync();
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>downgrade);
+        Assert.Equal("DIRECT_PROJECTION_ROLLBACK_UNSAFE",denied.MessageText);
+        Assert.Equal("EMAIL_INVALID",await Sql(observer,$"SELECT review_reason FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+    }
+
+    [Theory]
     [InlineData("invalid","EMAIL_INVALID")]
     [InlineData("unknown@example.test","CONTACT_UNKNOWN")]
     public Task UnknownOrInvalidEmailRemainsReviewWithoutContactWrite(string email,string expected) =>
@@ -71,7 +134,18 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
     public Task TransitUnavailableLeavesLeaseRecoverable() => PrepareScenario("match@example.test","CANDIDATE_FOUND",outage:true);
 
     [Fact]
-    public Task NoPayloadOrEmailInLogs() => PrepareScenario("match@example.test","CANDIDATE_FOUND");
+    public async Task NoPayloadOrEmailInLogs()
+    {
+        const string email="unique-server-log-probe@example.test";
+        await PrepareScenario(email,"CONTACT_UNKNOWN");
+        await using var c=await Open();
+        await Sql(c,"DO $$ BEGIN RAISE LOG 'projection-server-log-positive-control'; END $$");
+        var (stdout,stderr)=await db.Container.GetLogsAsync();
+        var logs=stdout+stderr;
+        Assert.True(logs.Contains("projection-server-log-positive-control",StringComparison.Ordinal));
+        Assert.False(logs.Contains(email,StringComparison.Ordinal));
+        Assert.False(logs.Contains("projection-sensitive-test-marker",StringComparison.Ordinal));
+    }
 
     private async Task PrepareScenario(string email,string expected,bool replaceCatalog=false,bool outage=false)
     {
