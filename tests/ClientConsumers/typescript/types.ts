@@ -51,3 +51,14 @@ const eventReview: components['schemas']['DirectEventReview'] = {
   inboxId: id, connectionId: id, source: 'mailto:catalog@example.test', type: 'registered.catalog@example.test', occurredAt: '2026-12-03T00:00:00Z', state: 'review'
 };
 void eventReview;
+
+// A v2 action capability can omit either defaulted guarantee on the wire.
+type ActionCapability = components['schemas']['DirectActionDeliveryCapability'];
+const defaultCapability: ActionCapability = {};
+const receiverCapability: ActionCapability = { deliveryGuarantee: 'receiver_idempotent', dedupRetentionSeconds: 86400 };
+const synchronousCapability: ActionCapability = { completionGuarantee: 'synchronous_effect' };
+// @ts-expect-error Unknown guarantee is not a supported capability.
+const unknownGuarantee: ActionCapability = { deliveryGuarantee: 'other' };
+// @ts-expect-error Unknown completion capability is not supported.
+const unknownCompletion: ActionCapability = { completionGuarantee: 'other' };
+void [defaultCapability, receiverCapability, synchronousCapability, unknownGuarantee, unknownCompletion];

@@ -126,7 +126,7 @@ def generate(output_root):
         for name, short, namespace in CLIENTS:
             ts = stage / 'sdks/typescript' / short
             ts.mkdir(parents=True)
-            run([str(executable), str(sdk_contracts / f'{name}.openapi.yaml'), '--empty-objects-unknown', '-o', str(ts / 'schema.d.ts')])
+            run([str(executable), str(sdk_contracts / f'{name}.openapi.yaml'), '--empty-objects-unknown', '--default-non-nullable=false', '-o', str(ts / 'schema.d.ts')])
             (ts / 'index.ts').write_text("import createClient from 'openapi-fetch';\nimport type { paths } from './schema.js';\nexport type { components, operations, paths } from './schema.js';\nexport function createApiClient(baseUrl: string) {\n  return createClient<paths>({ baseUrl, credentials: 'omit' });\n}\n")
             (ts / 'package.json').write_text(json.dumps({'name': f'@crm-centric/{short}-client', 'version': '0.3.0' if short == 'crm' else '0.1.0', 'type': 'module', 'main': 'dist/index.js', 'types': 'dist/index.d.ts', 'files': ['dist'], 'scripts': {'build': "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('schema.d.ts','dist/schema.d.ts')\""}, 'dependencies': {'openapi-fetch': config['openapiFetch']}}, indent=2) + '\n')
             (ts / 'tsconfig.json').write_text(json.dumps({'compilerOptions': {'target': 'ES2022', 'module': 'NodeNext', 'moduleResolution': 'NodeNext', 'strict': True, 'declaration': True, 'outDir': 'dist', 'skipLibCheck': False}, 'include': ['index.ts', 'schema.d.ts']}, indent=2) + '\n')

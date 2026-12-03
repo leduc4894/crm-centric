@@ -1100,13 +1100,13 @@ export interface components {
              * @default unverified
              * @enum {string}
              */
-            deliveryGuarantee: "unverified" | "receiver_idempotent";
+            deliveryGuarantee?: "unverified" | "receiver_idempotent";
             /**
              * @description An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.
              * @default unverified
              * @enum {string}
              */
-            completionGuarantee: "unverified" | "synchronous_effect";
+            completionGuarantee?: "unverified" | "synchronous_effect";
             dedupRetentionSeconds?: number;
         } & unknown;
         DirectActionCatalogEntryV2: {
