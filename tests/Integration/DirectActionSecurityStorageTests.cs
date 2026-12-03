@@ -382,7 +382,7 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
         await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087100_DirectActionPermit"));
-        Assert.Equal("DIRECT_ACTION_IN_FLIGHT_FENCE_ROLLBACK_UNSAFE",error.MessageText);
+        Assert.Equal("DIRECT_ACTION_WORKER_RECOVERY_ROLLBACK_UNSAFE",error.MessageText);
         Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
@@ -508,13 +508,32 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
 
     [Fact] public async Task UpgradePreservesPreviouslyUngrantableWorkWithoutReauthorizing()
     {
-        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
-        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var migrator=ctx.GetService<IMigrator>();await migrator.MigrateAsync("20261201087300_DirectActionAuthority");
-        var (connection,_)=await Seed(grant:false,enqueue:true);await migrator.MigrateAsync();
-        await using(var tx=await owner.BeginTransactionAsync()) {await Tenant(owner,tx,tenant);await Grant(owner,tx,tenant,connection,true);await tx.CommitAsync();}
-        await using var source=NpgsqlDataSource.Create(db.MigrationConnectionString);var dispatcher=new DirectActionDispatcher(source);
-        Assert.Null(await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(30),default));Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        var legacyDb=new PostgresFixture(durableCommits:true);await legacyDb.InitializeAsync();
+        try
+        {
+            var legacyTenant=Guid.NewGuid();var connection=Guid.NewGuid();var action=Guid.NewGuid();
+            await using var owner=new NpgsqlConnection(legacyDb.MigrationConnectionString);await owner.OpenAsync();
+            await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+            var migrator=ctx.GetService<IMigrator>();await migrator.MigrateAsync("20261201087300_DirectActionAuthority");
+            await using(var tx=await owner.BeginTransactionAsync())
+            {
+                await using(var create=new NpgsqlCommand("INSERT INTO platform.tenants VALUES($1,'legacy','active',now())",owner,tx)){create.Parameters.AddWithValue(legacyTenant);await create.ExecuteNonQueryAsync();}
+                await Tenant(owner,tx,legacyTenant);
+                foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'legacy','https://example.test','active')","INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')","INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+                {await using var cmd=new NpgsqlCommand(sql,owner,tx);cmd.Parameters.AddWithValue(legacyTenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+                await Authorize(owner,tx,legacyTenant,legacyDb.MigrationRole);
+                await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')",owner,tx))
+                {foreach(var value in new object[]{legacyTenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(value);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+                await tx.CommitAsync();
+            }
+            await migrator.MigrateAsync();
+            await using(var tx=await owner.BeginTransactionAsync()) {await Tenant(owner,tx,legacyTenant);await Grant(owner,tx,legacyTenant,connection,true);await tx.CommitAsync();}
+            await using var source=NpgsqlDataSource.Create(legacyDb.MigrationConnectionString);var dispatcher=new DirectActionDispatcher(source);
+            Assert.Null(await dispatcher.ClaimAsync(legacyTenant,"fixture",TimeSpan.FromSeconds(30),default));
+            await using var check=await owner.BeginTransactionAsync();await Tenant(owner,check,legacyTenant);
+            await using var count=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",owner,check);count.Parameters.AddWithValue(legacyTenant);count.Parameters.AddWithValue(action);Assert.Equal(1L,await count.ExecuteScalarAsync());
+        }
+        finally {await legacyDb.DisposeAsync();}
     }
 
 }
