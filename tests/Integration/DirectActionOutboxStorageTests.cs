@@ -60,6 +60,9 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     }
 
     [Theory]
+    [InlineData("platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid)")]
+    [InlineData("platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid)")]
+    [InlineData("platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid)")]
     [InlineData("platform.recover_direct_action(uuid,uuid)")]
     [InlineData("platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid)")]
     [InlineData("platform.read_direct_action_contract(uuid,uuid,uuid)")]
@@ -83,7 +86,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
         await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087200_DirectActionLeaseRead"));
-        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);
+        Assert.Equal("DIRECT_ACTION_RETRY_ROLLBACK_UNSAFE",error.MessageText);
     }
 
     [Fact]
@@ -93,7 +96,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
         await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087300_DirectActionAuthority"));
-        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);
+        Assert.Equal("DIRECT_ACTION_RETRY_ROLLBACK_UNSAFE",error.MessageText);
     }
 
     [Fact]
@@ -199,7 +202,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        Assert.Equal("DIRECT_ACTION_RETRY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
     [Fact]

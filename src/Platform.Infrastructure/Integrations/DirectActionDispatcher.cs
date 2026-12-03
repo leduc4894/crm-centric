@@ -30,6 +30,22 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
     internal async Task<DirectActionDispatchResult> DispatchAsync(Guid tenantId, Guid actionId, Guid leaseToken, CancellationToken ct)
     {
         DirectActionDispatchResult Fail(string status,string reason) => new(status,reason,Guid.NewGuid());
+        async Task<DirectActionDispatchResult> BeforePermit(string nextState,string reason)
+        {
+            var correlation=Guid.NewGuid();
+            try
+            {
+                await using var connection=await database.OpenConnectionAsync(ct);
+                await using var tx=await connection.BeginTransactionAsync(ct);
+                await SetTenant(connection,tx,tenantId,ct);
+                await using var cmd=new NpgsqlCommand("SELECT platform.finish_direct_action_before_permit($1,$2,$3,$4,$5)",connection,tx);
+                foreach(var v in new object[]{tenantId,actionId,leaseToken,nextState,correlation})cmd.Parameters.AddWithValue(v);
+                var saved=(bool?)(await cmd.ExecuteScalarAsync(ct)) ?? false;await tx.CommitAsync(ct);
+                return saved ? new(nextState=="pending"?"unavailable":"terminal_failed",reason,correlation) : new("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE",correlation);
+            }
+            catch(Exception ex) when(ex is NpgsqlException or IOException or TimeoutException)
+            {return new("unavailable","DIRECT_ACTION_STORAGE_UNAVAILABLE",correlation);}
+        }
         if (tenantId==Guid.Empty || actionId==Guid.Empty || leaseToken==Guid.Empty || transit is null || policy is null || resolveSecret is null)
             return Fail("unavailable","DIRECT_ACTION_ARGUMENT_INVALID");
         byte[]? key=null,body=null;
@@ -60,13 +76,13 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             }
             if(action is null || inputSchema is null || outputSchema is null || completion is null) return Fail("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE");
             var secret=await resolveSecret(tenantId,action.Connection).ReadAsync(action.Credential,ct);
-            if(secret.Status!=SecretStatus.Success || secret.OperationId!=action.Credential) return Fail("unavailable","DIRECT_ACTION_CREDENTIAL_UNAVAILABLE");
+            if(secret.Status!=SecretStatus.Success || secret.OperationId!=action.Credential) return await BeforePermit("pending","DIRECT_ACTION_CREDENTIAL_UNAVAILABLE");
             key=secret.Value.ToArray();
             var decoded=await transit.DecryptAsync(tenantId,action.Connection,actionId,action.CatalogVersion,action.Ciphertext,ct);
-            if(!decoded.Success || decoded.Plaintext is null) return Fail("unavailable","DIRECT_ACTION_PAYLOAD_UNAVAILABLE");
+            if(!decoded.Success || decoded.Plaintext is null) return await BeforePermit("pending","DIRECT_ACTION_PAYLOAD_UNAVAILABLE");
             body=decoded.Plaintext;
-            if(!CryptographicOperations.FixedTimeEquals(SHA256.HashData(body),action.Hash)) return Fail("unavailable","DIRECT_ACTION_PAYLOAD_INVALID");
-            if (!DirectActionOutcome.Validate(inputSchema,body)) return Fail("unavailable","DIRECT_ACTION_INPUT_INVALID");
+            if(!CryptographicOperations.FixedTimeEquals(SHA256.HashData(body),action.Hash)) return await BeforePermit("terminal_failed","DIRECT_ACTION_PAYLOAD_INVALID");
+            if (!DirectActionOutcome.Validate(inputSchema,body)) return await BeforePermit("terminal_failed","DIRECT_ACTION_INPUT_INVALID");
             string status;
             Guid? permit = null;
             await using(var connection=await database.OpenConnectionAsync(ct))
@@ -80,16 +96,34 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 permitCommitStarted = status == "permitted";
                 await tx.CommitAsync(ct);
             }
+            if(status=="expired") return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN");
             if(status!="permitted" || permit is null) return Fail(status=="inactive"?"inactive":"unavailable",status=="inactive"?"CONNECTION_INACTIVE":"DIRECT_ACTION_LEASE_UNAVAILABLE");
+            DateTimeOffset? latestSocketStart=null;
+            if(action.Guarantee=="receiver_idempotent")
+            {
+                await using var connection=await database.OpenConnectionAsync(ct);
+                await using var tx=await connection.BeginTransactionAsync(ct);
+                await SetTenant(connection,tx,tenantId,ct);
+                await using var context=new NpgsqlCommand("SELECT attempt_count,first_permit,retention_seconds FROM platform.read_direct_action_retry_context($1,$2,$3,$4)",connection,tx);
+                foreach(var v in new[]{tenantId,actionId,leaseToken,permit.Value})context.Parameters.AddWithValue(v);
+                await using(var reader=await context.ExecuteReaderAsync(ct))
+                {
+                    if(await reader.ReadAsync(ct)) latestSocketStart=new DateTimeOffset(reader.GetDateTime(1),TimeSpan.Zero).AddSeconds(Math.Min(86400,reader.GetInt32(2))-10);
+                }
+                await tx.CommitAsync(ct);
+                if(!latestSocketStart.HasValue || latestSocketStart<=DateTimeOffset.UtcNow) return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN");
+            }
             DirectActionHttpResponse? response = null;
             string outcome;
+            var retryStatus=-1;
             try
             {
-                response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct);
+                response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct,latestSocketStart);
                 outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body);
+                if(response.StatusCode==429 || response.StatusCode is >=500 and <=599) retryStatus=response.StatusCode;
             }
             catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or UriFormatException)
-            {outcome="outcome_unknown";}
+            {outcome="outcome_unknown";if(ex is HttpRequestException {Message:"DIRECT_ACTION_TIMEOUT"}) retryStatus=0;}
             var correlation=Guid.NewGuid();
             try
             {
@@ -97,6 +131,24 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 await using var connection=await database.OpenConnectionAsync(CancellationToken.None);
                 await using var tx=await connection.BeginTransactionAsync(CancellationToken.None);
                 await SetTenant(connection,tx,tenantId,CancellationToken.None);
+                if(action.Guarantee=="receiver_idempotent" && retryStatus>=0)
+                {
+                    int? count=null,retention=null;DateTimeOffset first=default;
+                    await using(var context=new NpgsqlCommand("SELECT attempt_count,first_permit,retention_seconds FROM platform.read_direct_action_retry_context($1,$2,$3,$4)",connection,tx))
+                    {
+                        foreach(var v in new[]{tenantId,actionId,leaseToken,permit.Value}) context.Parameters.AddWithValue(v);
+                        await using var reader=await context.ExecuteReaderAsync(CancellationToken.None);
+                        if(await reader.ReadAsync(CancellationToken.None)) {count=checked((int)reader.GetInt64(0));first=new DateTimeOffset(reader.GetDateTime(1),TimeSpan.Zero);retention=reader.GetInt32(2);}
+                    }
+                    var delay=count.HasValue && retention.HasValue ? DirectActionOutcome.RetryDelay(action.Guarantee,retryStatus,count.Value,first,DateTimeOffset.UtcNow,retention.Value,Random.Shared.NextDouble(),response?.RetryAfter) : null;
+                    if(delay.HasValue)
+                    {
+                        await using var retry=new NpgsqlCommand("SELECT platform.retry_direct_action($1,$2,$3,$4,$5,$6)",connection,tx);
+                        foreach(var v in new object[]{tenantId,actionId,leaseToken,permit.Value,(int)Math.Ceiling(delay.Value.TotalMilliseconds),correlation}) retry.Parameters.AddWithValue(v);
+                        if((string?)(await retry.ExecuteScalarAsync(CancellationToken.None))=="retry_wait")
+                        {await tx.CommitAsync(CancellationToken.None);return new("retry_wait","DIRECT_ACTION_RETRY_SCHEDULED",correlation,response?.StatusCode);}
+                    }
+                }
                 await using var command=new NpgsqlCommand("SELECT platform.complete_direct_action($1,$2,$3,$4,$5,$6)",connection,tx);
                 foreach(var value in new object[]{tenantId,actionId,leaseToken,permit.Value,outcome,correlation}) command.Parameters.AddWithValue(value);
                 var saved=(string?)(await command.ExecuteScalarAsync(CancellationToken.None)) ?? "stale";

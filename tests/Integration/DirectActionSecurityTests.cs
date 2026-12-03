@@ -12,6 +12,24 @@ public sealed class DirectActionSecurityTests
         => policy.SendDirectActionAsync(new Uri("https://demo.example.net"), "POST", "/manifest", body, key, action, idempotent, ct);
 
     [Fact]
+    public async Task RetryAfterIsBoundedFromReceiverHeader()
+    {
+        await using var server=new ManifestHttpsFixture(async ctx=>{ctx.Response.StatusCode=429;ctx.Response.Headers.RetryAfter="999";await ctx.Response.WriteAsync("{}");});await server.StartAsync();
+        var response=await Send(server.Policy(),"{}"u8.ToArray(),"fixture-key"u8.ToArray(),Guid.NewGuid());
+        Assert.Equal(429,response.StatusCode);Assert.Equal(TimeSpan.FromSeconds(300),response.RetryAfter);
+    }
+
+    [Fact]
+    public async Task ExpiredRetryWindowBeforeSocketSendsNothing()
+    {
+        await using var server=new ManifestHttpsFixture(ctx=>ctx.Response.WriteAsync("{}"));await server.StartAsync();
+        async Task Delay(CancellationToken ct) => await Task.Delay(TimeSpan.FromSeconds(2),ct);
+        var policy=server.Policy(beforeDial:Delay);
+        await Assert.ThrowsAsync<HttpRequestException>(()=>policy.SendDirectActionAsync(new Uri("https://demo.example.net"),"POST","/manifest","{}"u8.ToArray(),"fixture-key"u8.ToArray(),Guid.NewGuid(),true,default,DateTimeOffset.UtcNow.AddSeconds(1)));
+        Assert.Equal(0,server.Requests);
+    }
+
+    [Fact]
     public async Task FixedActionSendsOnlyApprovedRequest()
     {
         string? method = null, path = null, key = null, id = null, body = null;
