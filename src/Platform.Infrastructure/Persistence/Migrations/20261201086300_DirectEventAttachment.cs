@@ -45,7 +45,13 @@ public sealed class DirectEventAttachment : Migration
             LEFT JOIN crm.timeline_entries e ON p.state='attached' AND (e.tenant_id,e.inbox_id,e.entry_kind)=(t,box,'external_event')
             WHERE (p.tenant_id,p.inbox_id)=(t,box) AND p.state IN ('attached','review');
         END $f$;
-        CREATE FUNCTION platform.finish_direct_attachment(t uuid, box uuid, contact uuid, expected bigint, iss text,
+        {{FinishFunction(checkConflict: "")}}
+        REVOKE ALL ON FUNCTION platform.begin_direct_attachment(uuid,uuid,text,text),
+          platform.finish_direct_attachment(uuid,uuid,uuid,bigint,text,text,text,uuid,bytea,text,text) FROM PUBLIC;
+        """);
+
+    internal static string FinishFunction(string checkConflict) => $$"""
+        CREATE OR REPLACE FUNCTION platform.finish_direct_attachment(t uuid, box uuid, contact uuid, expected bigint, iss text,
             sub text, correlation text, token uuid, digest bytea, email text, event_time text)
         RETURNS TABLE(reason text,entry_id uuid)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
@@ -58,6 +64,7 @@ public sealed class DirectEventAttachment : Migration
           IF w.state='attached' THEN
             SELECT e.contact_id,e.id INTO attached,entry FROM crm.timeline_entries e
               WHERE (e.tenant_id,e.inbox_id,e.entry_kind)=(t,box,'external_event');
+            {{checkConflict}}
             RETURN QUERY SELECT CASE WHEN attached=contact THEN 'OK' ELSE 'EVENT_ALREADY_ATTACHED' END,entry; RETURN;
           END IF;
           IF w.state IS DISTINCT FROM 'review' OR token IS NULL OR w.attach_token IS DISTINCT FROM token
@@ -92,9 +99,7 @@ public sealed class DirectEventAttachment : Migration
           IF NOT FOUND THEN RAISE EXCEPTION 'EVENT_REVIEW_UNAVAILABLE'; END IF;
           RETURN QUERY SELECT 'OK',entry;
         END $f$;
-        REVOKE ALL ON FUNCTION platform.begin_direct_attachment(uuid,uuid,text,text),
-          platform.finish_direct_attachment(uuid,uuid,uuid,bigint,text,text,text,uuid,bytea,text,text) FROM PUBLIC;
-        """);
+        """;
 
     protected override void Down(MigrationBuilder migration) => migration.Sql($$"""
         -- A committed attachment must retain its idempotent receipt and audit on downgrade.

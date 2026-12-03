@@ -41,7 +41,7 @@ public static class DatabaseRoleGrants
             GRANT EXECUTE ON FUNCTION platform.create_crm_definition(uuid,text,text,text,text,text[],text,text,boolean) TO {role};
             GRANT EXECUTE ON FUNCTION platform.mutate_contact_attribute(uuid,uuid,uuid,text,text,bigint,text,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.create_contact_note(uuid,uuid,text,text,bigint,text,text[]) TO {role};
-            GRANT SELECT ON crm.tags, crm.contact_tags, crm.custom_field_defs, crm.contact_field_values, crm.timeline_entries TO {role};
+            GRANT SELECT ON crm.tags, crm.contact_tags, crm.custom_field_defs, crm.contact_field_values, crm.timeline_entries, crm.timeline_positions TO {role};
             GRANT INSERT ON outbox.events TO {role};
             GRANT EXECUTE ON FUNCTION platform.append_contact_audit(uuid,uuid,text,text,text,text) TO {role};
             GRANT SELECT ON TABLE platform."__EFMigrationsHistory", platform.memberships TO {role};
@@ -74,9 +74,9 @@ public static class DatabaseRoleGrants
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='crm' AND c.relname IN ('custom_field_defs','contact_field_values')
             ) AND (
-              SELECT (count(*)=1 OR NOT @require_contact_schema)
+              SELECT (count(*)=2 OR NOT @require_contact_schema)
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
-              FROM pg_class c WHERE c.oid=to_regclass('crm.timeline_entries')
+              FROM pg_class c WHERE c.oid IN (to_regclass('crm.timeline_entries'),to_regclass('crm.timeline_positions'))
             ) AND (
               SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
@@ -183,7 +183,7 @@ public static class DatabaseRoleGrants
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                     WHERE (n.nspname='integration' AND c.relname IN ('direct_event_subscription_revision','direct_event_subscriptions','direct_event_inbox','direct_event_work','direct_event_projection_work','direct_projection_checkpoint','direct_inbox_rotation_audit','direct_inbox_dedup_authority','direct_credential_bindings','direct_credential_operations','direct_connections','direct_event_catalog','direct_action_catalog','installations','credential_bindings','outbound_issuers','outbound_registrations','outbound_operator_scopes','outbound_verifiers','outbound_proofs','outbound_retirements','operator_provision_scopes','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work','install_requests','discovery_work','installation_uninstalls','installation_challenges','challenge_remediations','challenge_attempt_commitments') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
-                       OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
+                       OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries','timeline_positions') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))
                   )
                   AND NOT EXISTS (

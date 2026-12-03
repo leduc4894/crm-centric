@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 using System.Text.Json.Serialization;
 using Npgsql;
 using NpgsqlTypes;
@@ -17,14 +18,30 @@ public static class TimelineStore
     public static async Task<List<TimelineEntry>> ListAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid tenant,
         Guid contact, DateTime? anchorTime, Guid? anchorId, int count, CancellationToken ct)
     {
+        // Legacy cursors may refer to notes deleted before positions were backfilled.
+        string? legacyPosition = null;
+        if (anchorTime is {} stamp)
+        {
+            var minutes = stamp.Ticks / TimeSpan.TicksPerMinute + 1440;
+            legacyPosition = minutes.ToString("D10", CultureInfo.InvariantCulture)
+                + stamp.ToString("ssFFFFFF", CultureInfo.InvariantCulture);
+        }
         await using var cmd = new NpgsqlCommand("""
-            SELECT id,contact_id,inbox_id,source,type,occurred_at,summary,admitted_time FROM crm.timeline_entries
-            WHERE tenant_id=@tenant AND contact_id=@contact AND (@time IS NULL OR (occurred_at,id)<(@time,@id))
-            ORDER BY occurred_at DESC,id DESC LIMIT @count
+            WITH anchor AS (
+              SELECT coalesce((SELECT sort_key FROM crm.timeline_positions
+                WHERE (tenant_id,contact_id,entry_id)=(@tenant,@contact,@id)),@legacy) COLLATE "C" AS key
+            )
+            SELECT e.id,e.contact_id,e.inbox_id,e.source,e.type,e.occurred_at,e.summary,e.admitted_time
+              FROM crm.timeline_positions p
+              JOIN crm.timeline_entries e ON (e.tenant_id,e.contact_id,e.id)=(p.tenant_id,p.contact_id,p.entry_id)
+              CROSS JOIN anchor a
+              WHERE p.tenant_id=@tenant AND p.contact_id=@contact
+                AND (a.key IS NULL OR (left(p.sort_key,24),p.sort_key,p.entry_id)<(left(a.key,24),a.key,@id))
+              ORDER BY left(p.sort_key,24) DESC,p.sort_key DESC,p.entry_id DESC LIMIT @count
             """, connection, tx);
         cmd.Parameters.AddWithValue("tenant", tenant);
         cmd.Parameters.AddWithValue("contact", contact);
-        cmd.Parameters.AddWithValue("time", NpgsqlDbType.TimestampTz, (object?)anchorTime ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("legacy", NpgsqlDbType.Text, (object?)legacyPosition ?? DBNull.Value);
         cmd.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, (object?)anchorId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("count", count);
         var rows = new List<TimelineEntry>();

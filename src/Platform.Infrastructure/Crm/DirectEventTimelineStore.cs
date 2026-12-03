@@ -41,8 +41,11 @@ internal sealed class DirectEventTimelineStore(string connectionString,
             Snapshot? snapshot = null;
             var existing = await InTenant<AttachResult?>(tenant, async (db, tx) =>
             {
-                await using var cmd = new NpgsqlCommand("SELECT * FROM platform.begin_direct_attachment($1,$2,$3,$4)", db, tx);
-                foreach (var value in new object[] { tenant, inbox, issuer, subject }) cmd.Parameters.AddWithValue(value);
+                await using var cmd = new NpgsqlCommand("""
+                    SELECT b.* FROM platform.begin_direct_attachment($1,$2,$3,$4) b
+                    WHERE EXISTS (SELECT FROM crm.contacts c WHERE (c.tenant_id,c.id)=($1,$5))
+                    """, db, tx);
+                foreach (var value in new object[] { tenant, inbox, issuer, subject, contact }) cmd.Parameters.AddWithValue(value);
                 await using var rows = await cmd.ExecuteReaderAsync(ct);
                 if (!await rows.ReadAsync(ct)) return new("NOT_FOUND");
                 if (!rows.IsDBNull(7)) return rows.GetGuid(7) == contact ? new("OK", rows.GetGuid(8)) : new("EVENT_ALREADY_ATTACHED");

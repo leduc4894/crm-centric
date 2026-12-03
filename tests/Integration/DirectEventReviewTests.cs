@@ -112,16 +112,24 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         await Sql("UPDATE crm.contacts SET email='match@example.test',deleted_at=now() WHERE tenant_id=$1 AND id=$2", tenant, contact);
         Assert.Equal("VERSION_CONFLICT", (await Confirm(contact)).Reason);
         await Sql("UPDATE crm.contacts SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2", tenant, contact);
+        using var changed = await Send(HttpMethod.Patch,$"/api/v1/contacts/{contact}",
+            """{"email":"change-again@example.test"}""",match:["\"v1\""]);
+        Assert.Equal(HttpStatusCode.OK,changed.StatusCode);
+        using var restored = await Send(HttpMethod.Patch,$"/api/v1/contacts/{contact}",
+            """{"email":"match@example.test"}""",match:["\"v2\""]);
+        Assert.Equal(HttpStatusCode.OK,restored.StatusCode);
+        Assert.Equal("\"v3\"",restored.Headers.ETag?.ToString());
+        Assert.Equal("VERSION_CONFLICT",(await Confirm(contact,1)).Reason);
         await Sql("ALTER TABLE audit.entries ADD CONSTRAINT simulate_attachment_failure CHECK(action<>'event.attached')");
-        Assert.Equal("EVENT_REVIEW_UNAVAILABLE", (await Confirm(contact)).Reason);
+        Assert.Equal("EVENT_REVIEW_UNAVAILABLE", (await Confirm(contact,3)).Reason);
         Assert.Equal(0, await Count("crm.timeline_entries", tenant));
         Assert.Equal("review", await Sql("SELECT state FROM integration.direct_event_projection_work WHERE tenant_id=$1 AND inbox_id=$2", tenant, inbox));
         await Sql("ALTER TABLE audit.entries DROP CONSTRAINT simulate_attachment_failure");
         var entry = await ConfirmConcurrently(bao, inbox, contact);
         Assert.Equal(1, await Count("crm.timeline_entries", tenant));
         Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='event.attached'", tenant, inbox));
-        Assert.Equal(1L, await Sql("SELECT version FROM crm.contacts WHERE tenant_id=$1 AND id=$2", tenant, contact));
-        Assert.Equal(0, await Count("outbox.events", tenant));
+        Assert.Equal(3L, await Sql("SELECT version FROM crm.contacts WHERE tenant_id=$1 AND id=$2", tenant, contact));
+        Assert.Equal(2, await Count("outbox.events", tenant));
         Assert.Equal(true, await Sql("""
             SELECT (source,type,entry_kind,convert_from(summary,'UTF8'),occurred_at)=
                 ('partner','registered','external_event','External event',timestamptz '2026-12-03 00:00:00.123456+00')
@@ -141,6 +149,14 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         Assert.Equal(entry, receipt.RootElement.GetProperty("timelineEntryId").GetGuid());
         using var conflict = await Send(HttpMethod.Post, $"{Path}/{inbox}/attach", JsonSerializer.Serialize(new { contactId = replacement }), match: ["\"v1\""], scope: Scope);
         await Problem(conflict, HttpStatusCode.Conflict, "EVENT_ALREADY_ATTACHED");
+        foreach (var missing in new[] {foreignContact,Guid.NewGuid()})
+        {
+            using var absent=await Send(HttpMethod.Post,$"{Path}/{inbox}/attach",JsonSerializer.Serialize(new {contactId=missing}),match:["\"v1\""],scope:Scope);
+            await Problem(absent,HttpStatusCode.NotFound,"NOT_FOUND");
+            Assert.Equal("NOT_FOUND",await Sql("""
+                SELECT reason FROM platform.finish_direct_attachment($1,$2,$3,1,$4,'owner','test',NULL,NULL,NULL,NULL)
+                """,tenant,inbox,missing,Issuer));
+        }
         await using var migration = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var denied = await Assert.ThrowsAsync<PostgresException>(() => migration.GetService<IMigrator>().MigrateAsync("20261201086200_DirectEventReviewList"));
@@ -187,7 +203,7 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
             using var client = factory.CreateClient();
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = "owner", Role = "owner", Scope = Scope }));
             client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
-            client.DefaultRequestHeaders.IfMatch.Add(new EntityTagHeaderValue("\"v1\""));
+            client.DefaultRequestHeaders.IfMatch.Add(new EntityTagHeaderValue("\"v3\""));
             async Task<Guid> Confirm(int index)
             {
                 using var response = await client.PostAsJsonAsync($"{Path}/{inbox}/attach", new { contactId = contact });
