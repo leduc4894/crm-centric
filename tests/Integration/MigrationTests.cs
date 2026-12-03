@@ -208,7 +208,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 95);
+        await AssertHistoryCountAsync(connection, 96);
         await AssertSentinelAsync(connection);
     }
 
@@ -351,7 +351,7 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201086100_DirectProjectionRotationAuthority",
             "20261201086200_DirectEventReviewList",
             "20261201086300_DirectEventAttachment",
-            "20261201086400_TimelineChronology"
+            "20261201086400_TimelineChronology", "20261201086500_DirectProjectionFairClaim"
         }, migrations);
     }
 }

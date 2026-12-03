@@ -59,6 +59,21 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
         """, tenant, connection, reference, inbox, Enumerable.Repeat(identity,32).ToArray(), new byte[32]);
 
     [Fact]
+    public async Task ExpiredFailedProjectionDoesNotStarvePendingEvent()
+    {
+        await using var c=await Open();
+        await Seed(c);
+        var failed=Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var healthy=Guid.Parse("00000000-0000-0000-0000-000000000002");
+        await Admit(c,failed,1);
+        Assert.Equal(failed,await Sql(c,"SELECT inbox_id FROM platform.claim_direct_projection($1,'worker',1)",tenant));
+        await Admit(c,healthy,2);
+        await Sql(c,$"UPDATE {Work} SET lease_until=clock_timestamp() WHERE tenant_id=$1 AND inbox_id=$2",tenant,failed);
+        var claimed=Assert.IsType<Guid>(await Sql(c,"SELECT inbox_id FROM platform.claim_direct_projection($1,'worker',60)",tenant));
+        Assert.Equal(healthy,claimed);
+    }
+
+    [Fact]
     public async Task HostedProjectionProcessesPersistedTenantWorkWithRestrictedRole()
     {
         await using var c=await Open();
@@ -113,7 +128,8 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
                 ["DirectEvents:Projection:AuthorityFile"]=Secret("ca",bao.bao.Authority.ExportCertificatePem()),
                 ["DirectEvents:Projection:IntervalSeconds"]="1"
             }).Build();
-            using var logs=LoggerFactory.Create(_=>{});
+            var capture=new ContactListTests.CaptureProvider();
+            using var logs=LoggerFactory.Create(builder=>builder.SetMinimumLevel(LogLevel.Warning).AddProvider(capture));
             await using var host=new DirectProjectionWorkerHost(config,logs);
             await bao.bao.SealAsync();
             await host.StartAsync(default);
@@ -129,6 +145,23 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
                 await Task.Delay(250);
             Assert.Equal("review",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
             Assert.Equal("CONTACT_UNKNOWN",await Sql(c,$"SELECT review_reason FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            await PostgresFixture.ExecuteAsync(c,$"REVOKE EXECUTE ON FUNCTION platform.list_direct_worker_tenants(uuid,integer) FROM {login}");
+            var errorDeadline=DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow<errorDeadline && !capture.Messages.Any(line=>line.Contains("DIRECT_PROJECTION_WORKER_UNAVAILABLE",StringComparison.Ordinal)))
+                await Task.Delay(250);
+            Assert.Contains(capture.Messages,line=>line.Contains("DIRECT_PROJECTION_WORKER_UNAVAILABLE",StringComparison.Ordinal));
+            var second=Guid.NewGuid();
+            var secondCipher=await transit.EncryptAsync(tenant,connection,second,body,default);
+            Assert.True(secondCipher.Success);
+            // The connection was disabled above; seed the already-admitted second event before resuming.
+            await Sql(c,"UPDATE integration.direct_connections SET state='active' WHERE tenant_id=$1 AND id=$2",tenant,connection);
+            Assert.Equal("accepted",await Sql(c,"SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,$7)",tenant,connection,reference,second,Enumerable.Repeat((byte)2,32).ToArray(),SHA256.HashData(body),secondCipher.Ciphertext!));
+            await Sql(c,"UPDATE integration.direct_connections SET state='disabled' WHERE tenant_id=$1 AND id=$2",tenant,connection);
+            await PostgresFixture.ExecuteAsync(c,$"GRANT EXECUTE ON FUNCTION platform.list_direct_worker_tenants(uuid,integer) TO {login}");
+            var recoveryDeadline=DateTime.UtcNow.AddSeconds(25);
+            while (DateTime.UtcNow<recoveryDeadline && (string?)await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,second)!="review")
+                await Task.Delay(250);
+            Assert.Equal("review",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,second));
             await host.StopAsync(default);
         }
         finally { directory.Delete(true); }

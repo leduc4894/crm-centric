@@ -79,7 +79,10 @@ internal sealed class DirectProjectionWorkerHost(IConfiguration configuration, I
             var service = new DirectProjectionWorker(database, Decrypt, logs.CreateLogger<DirectProjectionWorker>());
             while (true)
             {
-                await service.RunOnceAsync(ct);
+                try { await service.RunOnceAsync(ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                { logger.LogWarning("Projection worker retry required {Reason} {CorrelationId}", "DIRECT_PROJECTION_WORKER_UNAVAILABLE", Guid.NewGuid()); }
                 await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
             }
         }
