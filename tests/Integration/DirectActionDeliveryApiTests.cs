@@ -44,5 +44,32 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
         Assert.Equal(action,root.GetProperty("actionId").GetGuid());Assert.Equal("pending",root.GetProperty("state").GetString());
         Assert.Equal(5,root.EnumerateObject().Count());Assert.False(root.TryGetProperty("ciphertext",out _));
         using var foreign=await Send(HttpMethod.Get,path,subject:"other",selected:other.ToString(),scope:"integrations.install");Assert.Equal(HttpStatusCode.NotFound,foreign.StatusCode);
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString)) {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}await using var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='outcome_unknown' WHERE tenant_id=$1 AND id=$2",c,tx);mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();await using var attempt=new NpgsqlCommand("INSERT INTO integration.direct_action_attempt(tenant_id,action_id,attempt,permit_id,result,correlation_id,finished_at) VALUES($1,$2,1,gen_random_uuid(),'outcome_unknown',gen_random_uuid(),clock_timestamp())",c,tx);attempt.Parameters.AddWithValue(tenant);attempt.Parameters.AddWithValue(action);await attempt.ExecuteNonQueryAsync();await tx.CommitAsync();}
+        var reconcile=path+"/reconciliation";var key=Guid.NewGuid().ToString("D");
+        const string body="{\"outcome\":\"confirmed_not_applied\",\"reason\":\"Verified with receiver\"}";
+        var secondKey=Guid.NewGuid().ToString("D");
+        var racers=await Task.WhenAll(Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[key],scope:"integrations.install"),Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[secondKey],scope:"integrations.install"));
+        using var first=racers[0];using var second=racers[1];
+        Assert.Equal(1,racers.Count(r=>r.StatusCode==HttpStatusCode.OK));Assert.Equal(1,racers.Count(r=>r.StatusCode==HttpStatusCode.PreconditionFailed));
+        var resolved=first.StatusCode==HttpStatusCode.OK?first:second;if(!ReferenceEquals(resolved,first))key=secondKey;
+        Assert.Equal("\"v3\"",resolved.Headers.ETag?.ToString());
+        using var resolvedDoc=JsonDocument.Parse(await resolved.Content.ReadAsStringAsync());var reconcileCorrelation=resolvedDoc.RootElement.GetProperty("correlationId").GetString();
+        using var after=await Send(HttpMethod.Get,path,scope:"integrations.install");using var afterDoc=JsonDocument.Parse(await after.Content.ReadAsStringAsync());Assert.Equal(reconcileCorrelation,afterDoc.RootElement.GetProperty("correlationId").GetString());
+        using var duplicate=await Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[key],scope:"integrations.install");Assert.Equal(HttpStatusCode.OK,duplicate.StatusCode);Assert.Equal("\"v3\"",duplicate.Headers.ETag?.ToString());
+        using var conflict=await Send(HttpMethod.Post,reconcile,body.Replace("Verified with receiver","Changed reason"),match:["\"v2\""],idempotencyKeys:[key],scope:"integrations.install");Assert.Equal(HttpStatusCode.Conflict,conflict.StatusCode);
+        using var stale=await Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");Assert.Equal(HttpStatusCode.PreconditionFailed,stale.StatusCode);
+        using var otherTenant=await Send(HttpMethod.Post,reconcile,body,subject:"other",selected:other.ToString(),match:["\"v2\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");Assert.Equal(HttpStatusCode.NotFound,otherTenant.StatusCode);
+        Assert.Equal(1,await Count("integration.direct_action_reconciliation",tenant));
+    }
+    [Fact]
+    public async Task ReconciliationRequiresExplicitAuthorizationAndPreconditions()
+    {
+        var path=$"/api/v1/integrations/actions/{Guid.NewGuid():D}/reconciliation";
+        const string body="{\"outcome\":\"confirmed_success\",\"reason\":\"Verified independently\"}";
+        using var noScope=await Send(HttpMethod.Post,path,body);Assert.Equal(HttpStatusCode.Forbidden,noScope.StatusCode);
+        using var agent=await Send(HttpMethod.Post,path,body,subject:"agent",scope:"integrations.install");Assert.Equal(HttpStatusCode.Forbidden,agent.StatusCode);
+        using var noMatch=await Send(HttpMethod.Post,path,body,scope:"integrations.install");Assert.Equal(HttpStatusCode.PreconditionRequired,noMatch.StatusCode);
+        using var noKey=await Send(HttpMethod.Post,path,body,match:["\"v1\""],scope:"integrations.install");Assert.Equal(HttpStatusCode.BadRequest,noKey.StatusCode);
+        using var missing=await Send(HttpMethod.Post,path,body,match:["\"v1\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");Assert.Equal(HttpStatusCode.NotFound,missing.StatusCode);
     }
 }

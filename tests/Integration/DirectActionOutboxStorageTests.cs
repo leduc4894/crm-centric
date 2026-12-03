@@ -29,6 +29,8 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
     }
     [Theory]
+    [InlineData("direct_action_reconciliation", false)]
+    [InlineData("direct_action_reconciliation", true)]
     [InlineData("direct_action_outbox", false)]
     [InlineData("direct_action_outbox", true)]
     [InlineData("direct_action_attempt", false)]

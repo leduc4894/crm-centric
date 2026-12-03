@@ -21,8 +21,8 @@ internal static class DirectEventDispatchRoleGrants
                 AND to_regprocedure('platform.dispatch_direct_event_payload(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND to_regprocedure('platform.dispatch_direct_event_complete(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                  WHERE n.nspname='integration' AND c.relname IN ('direct_action_outbox','direct_action_attempt','direct_action_worker_authority','direct_action_grants','direct_action_grant_audit','direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint')
-                    AND c.relrowsecurity AND c.relforcerowsecurity)=(CASE WHEN to_regprocedure('integration.require_direct_action_worker(uuid)') IS NULL THEN 8 ELSE 11 END)
+                  WHERE n.nspname='integration' AND c.relname IN ('direct_action_outbox','direct_action_attempt','direct_action_worker_authority','direct_action_grants','direct_action_grant_audit','direct_action_reconciliation','direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint')
+                    AND c.relrowsecurity AND c.relforcerowsecurity)=(CASE WHEN to_regclass('integration.direct_action_reconciliation') IS NOT NULL THEN 12 WHEN to_regprocedure('integration.require_direct_action_worker(uuid)') IS NULL THEN 8 ELSE 11 END)
                 AND NOT EXISTS (
                   SELECT FROM (VALUES
                     ('platform.dispatch_direct_event_claim(uuid,text,integer)'),
