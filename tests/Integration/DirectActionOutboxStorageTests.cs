@@ -258,7 +258,19 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         finally {await fixture.DisposeAsync();}
     }
 
-    private async Task Seed(Guid connection)
+    [Fact]
+    public async Task EnqueuePinsVersionedCapabilityAndRejectsMutation()
+    {
+        var connection=Guid.NewGuid();await Seed(connection,idempotent:true);var action=Guid.NewGuid();
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+        Assert.Equal("created",(await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),action,new byte[32])).status);
+        await using(var query=new NpgsqlCommand("SELECT delivery_guarantee,completion_guarantee,dedup_retention_seconds FROM integration.direct_action_outbox WHERE (tenant_id,id)=($1,$2)",c,tx))
+        {query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(action);await using var r=await query.ExecuteReaderAsync();Assert.True(await r.ReadAsync());Assert.Equal("receiver_idempotent",r.GetString(0));Assert.Equal("synchronous_effect",r.GetString(1));Assert.Equal(86400,r.GetInt32(2));}
+        await using(var mutate=new NpgsqlCommand("UPDATE integration.direct_action_catalog SET delivery_guarantee='unverified',dedup_retention_seconds=NULL WHERE (tenant_id,connection_id)=($1,$2)",c,tx))
+        {mutate.Parameters.AddWithValue(tenant);mutate.Parameters.AddWithValue(connection);var ex=await Assert.ThrowsAsync<PostgresException>(()=>mutate.ExecuteNonQueryAsync());Assert.Equal("DIRECT_ACTION_CATALOG_IMMUTABLE",ex.MessageText);}
+    }
+
+    private async Task Seed(Guid connection, bool idempotent=false)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
         const string sql="""
@@ -266,7 +278,8 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
           INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}');
           INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active');
           """;
-        foreach(var part in sql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); } await tx.CommitAsync();
+        var fixtureSql=idempotent ? sql.Replace("email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "email_pointer,input_schema,output_schema,delivery_guarantee,completion_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/receive','/email','{}','{}','receiver_idempotent','synchronous_effect',86400)") : sql;
+        foreach(var part in fixtureSql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); } await tx.CommitAsync();
     }
     private static async Task SetTenant(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenantId)
     { await using var command=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx);command.Parameters.AddWithValue(tenantId.ToString());await command.ExecuteNonQueryAsync(); }

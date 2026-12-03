@@ -98,4 +98,32 @@ public sealed class DirectActionCatalogTests() : DefinitionEndpointFixture(durab
         Assert.Equal("\"v1\"", read.Headers.ETag?.ToString());
     }
 
+    [Fact]
+    public async Task V2CapabilitiesAreVersionedTenantScopedAndLegacyShapeIsPreserved()
+    {
+        using var created=await Send(HttpMethod.Post,BasePath,"{\"name\":\"Synthetic\",\"baseUrl\":\"https://example.test\"}",scope:Scope);
+        using var doc=JsonDocument.Parse(await created.Content.ReadAsStringAsync());var id=doc.RootElement.GetProperty("id").GetGuid();
+        var route=$"/api/v2/integrations/connections/{id:D}/action-catalog/1";
+        var body=Body[..^1]+",\"deliveryCapability\":{\"deliveryGuarantee\":\"receiver_idempotent\",\"dedupRetentionSeconds\":86400,\"completionGuarantee\":\"synchronous_effect\"}}";
+        using var saved=await Send(HttpMethod.Put,route,body,match:["\"v1\""],scope:Scope);Assert.Equal(HttpStatusCode.Created,saved.StatusCode);
+        using var read=await Send(HttpMethod.Get,route,scope:Scope);Assert.Equal(HttpStatusCode.OK,read.StatusCode);
+        using var parsed=JsonDocument.Parse(await read.Content.ReadAsStringAsync());var cap=parsed.RootElement.GetProperty("deliveryCapability");
+        Assert.Equal("receiver_idempotent",cap.GetProperty("deliveryGuarantee").GetString());Assert.Equal(86400,cap.GetProperty("dedupRetentionSeconds").GetInt32());
+        using var legacy=await Send(HttpMethod.Get,$"{BasePath}/{id:D}/action-catalog/1",scope:Scope);Assert.Equal(HttpStatusCode.OK,legacy.StatusCode);
+        using var legacyDoc=JsonDocument.Parse(await legacy.Content.ReadAsStringAsync());Assert.False(legacyDoc.RootElement.TryGetProperty("deliveryCapability",out _));
+        using var foreign=await Send(HttpMethod.Get,route,subject:"other",selected:other.ToString(),scope:Scope);Assert.Equal(HttpStatusCode.NotFound,foreign.StatusCode);
+    }
+    [Fact]
+    public async Task V2RejectsUnverifiedOrMalformedCapabilityAndRequiresAdmin()
+    {
+        using var created=await Send(HttpMethod.Post,BasePath,"{\"name\":\"Synthetic\",\"baseUrl\":\"https://example.test\"}",scope:Scope);
+        using var doc=JsonDocument.Parse(await created.Content.ReadAsStringAsync());var id=doc.RootElement.GetProperty("id").GetGuid();
+        var route=$"/api/v2/integrations/connections/{id:D}/action-catalog/1";
+        foreach(var cap in new[]{"{\"deliveryGuarantee\":\"receiver_idempotent\"}","{\"deliveryGuarantee\":\"unverified\",\"dedupRetentionSeconds\":86400}","{\"deliveryGuarantee\":\"unknown\"}","{\"extra\":true}"})
+        {
+            var body=Body[..^1]+",\"deliveryCapability\":"+cap+"}";
+            using var rejected=await Send(HttpMethod.Put,route,body,match:["\"v1\""],scope:Scope);Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
+        }
+        using var denied=await Send(HttpMethod.Put,route,Body,subject:"agent",match:["\"v1\""],scope:Scope);Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+    }
 }
