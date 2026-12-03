@@ -105,7 +105,10 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     public async Task OtherTenantCannotReadOrEnqueue()
     {
         var connection=Guid.NewGuid();await Seed(connection);
-        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,other);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        await using(var seedTx=await c.BeginTransactionAsync()) {await SetTenant(c,seedTx,tenant);Assert.Equal("created",(await Enqueue(c,seedTx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await seedTx.CommitAsync();}
+        await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,other);
+        await using(var read=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox",c,tx)) Assert.Equal(0L,await read.ExecuteScalarAsync());
         var denied=await Assert.ThrowsAsync<PostgresException>(()=>Enqueue(c,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32]));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
     }
@@ -128,13 +131,16 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     public async Task ConcurrentSameOperationHasOneIntent()
     {
         var connection=Guid.NewGuid();var operation=Guid.NewGuid();await Seed(connection);
+        using var gate=new SemaphoreSlim(20);
         async Task<(string status,Guid? id)> Invoke()
         {
-            await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
-            var result=await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),new byte[32]);await tx.CommitAsync();return result;
+            await gate.WaitAsync();
+            try {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+            var result=await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),new byte[32]);await tx.CommitAsync();return result;}
+            finally {gate.Release();}
         }
-        var results=await Task.WhenAll(Enumerable.Range(0,20).Select(_=>Invoke()));
-        Assert.Single(results.Where(x=>x.status=="created"));Assert.Equal(19,results.Count(x=>x.status=="duplicate"));Assert.Single(results.Select(x=>x.id).Distinct());
+        var results=await Task.WhenAll(Enumerable.Range(0,100).Select(_=>Invoke()));
+        Assert.Single(results.Where(x=>x.status=="created"));Assert.Equal(99,results.Count(x=>x.status=="duplicate"));Assert.Single(results.Select(x=>x.id).Distinct());
         Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
