@@ -302,6 +302,28 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         Assert.Equal("unverified",r.GetString(0));Assert.Equal("unverified",r.GetString(1));Assert.True(r.IsDBNull(2));
     }
 
+    [Fact]
+    public async Task CredentialRevocationCommittedBeforeEnqueueBlocksIntent()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();await using var revoke=await owner.BeginTransactionAsync();await SetTenant(owner,revoke,tenant);
+        await using(var row=new NpgsqlCommand("SELECT version FROM integration.direct_connections WHERE (tenant_id,id)=($1,$2) FOR UPDATE",owner,revoke)) {row.Parameters.AddWithValue(tenant);row.Parameters.AddWithValue(connection);await row.ExecuteScalarAsync();}
+        await using(var op=new NpgsqlCommand("INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) SELECT tenant_id,connection_id,reference_id,gen_random_uuid(),'fixture','fixture',slot,decode(repeat('00',32),'hex'),1,'published' FROM integration.direct_credential_bindings WHERE (tenant_id,connection_id,slot)=($1,$2,'outbound-api-key')",owner,revoke)) {op.Parameters.AddWithValue(tenant);op.Parameters.AddWithValue(connection);await op.ExecuteNonQueryAsync();}
+        await using(var change=new NpgsqlCommand("UPDATE integration.direct_credential_bindings SET status='revoked' WHERE (tenant_id,connection_id,slot)=($1,$2,'outbound-api-key')",owner,revoke)) {change.Parameters.AddWithValue(tenant);change.Parameters.AddWithValue(connection);await change.ExecuteNonQueryAsync();}
+        async Task<(string status,Guid? id)> Invoke()
+        {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);var result=await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32]);await tx.CommitAsync();return result;}
+        var waiting=Invoke();await using var observer=new NpgsqlConnection(db.AdminConnectionString);await observer.OpenAsync();
+        var deadline=DateTime.UtcNow.AddSeconds(20);bool blocked=false;
+        while(DateTime.UtcNow<deadline)
+        {
+            await using var cmd=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))",observer);cmd.Parameters.AddWithValue(owner.ProcessID);
+            if((await cmd.ExecuteScalarAsync()) is true) {blocked=true;break;}
+            Assert.False(waiting.IsCompleted);await Task.Delay(20);
+        }
+        Assert.True(blocked);await revoke.CommitAsync();Assert.Equal("inactive",(await waiting.WaitAsync(TimeSpan.FromSeconds(10))).status);
+        Assert.Equal(0,await Count("integration.direct_action_outbox",tenant));
+    }
+
     private async Task Seed(Guid connection, bool idempotent=false)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
