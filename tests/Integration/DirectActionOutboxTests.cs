@@ -1,5 +1,6 @@
 using System.Text;
 using Integration.Fixtures;
+using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Secrets;
 using Xunit;
 
@@ -31,5 +32,14 @@ public sealed class DirectActionOutboxTests : DirectActionTransitFixture
         await bao.SealAsync();
         var result = await transit.EncryptAsync(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, "sensitive"u8.ToArray(), default);
         Assert.False(result.Success); Assert.Null(result.Ciphertext); Assert.NotEqual(Guid.Empty,result.CorrelationId);
+    }
+    [Fact]
+    public async Task TransitOutageNoPreparedIntent()
+    {
+        var outbox = new DirectActionOutbox(new DirectActionTransit(encryptIdentity,decryptIdentity));
+        await bao.SealAsync();
+        var result=await outbox.PrepareAsync(Guid.NewGuid(),Guid.NewGuid(),1,1,Guid.NewGuid(),null,null,"synthetic-private"u8.ToArray(),default);
+        Assert.False(result.Success); Assert.Null(result.Intent); Assert.NotEqual(Guid.Empty,result.CorrelationId);
+        Assert.DoesNotContain("synthetic-private",result.ToString());
     }
 }

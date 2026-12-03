@@ -1,4 +1,7 @@
 using Npgsql;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
@@ -32,5 +35,133 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         var sql = grant ? $"GRANT SELECT ON integration.{table} TO {role}" : $"ALTER TABLE integration.{table} NO FORCE ROW LEVEL SECURITY";
         await using var change = new NpgsqlCommand(sql,owner); await change.ExecuteNonQueryAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+    [Fact]
+    public async Task ApplicationRoleCannotGainEnqueueFunction()
+    {
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        var role=new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole);
+        await using var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.enqueue_direct_action(uuid,uuid,bigint,integer,uuid,uuid,bytea,text,uuid,bigint) TO {role}",owner);
+        await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task DuplicateIntentReturnsSameIdAndChangedPayloadConflicts()
+    {
+        var connection = Guid.NewGuid(); await Seed(connection);
+        var operation = Guid.NewGuid(); var firstId = Guid.NewGuid();
+        await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var tx = await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
+        var first = await Enqueue(c,tx,tenant,connection,operation,firstId,new byte[32]);
+        Assert.Equal(("created",firstId),first);
+        var duplicate = await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),new byte[32]);
+        Assert.Equal(("duplicate",firstId),duplicate);
+        var changed = await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),Enumerable.Repeat((byte)1,32).ToArray());
+        Assert.Equal("conflict",changed.status);
+        await tx.CommitAsync();
+        Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    [Fact]
+    public async Task BusinessAndActionCommitOrRollbackTogether()
+    {
+        var connection=Guid.NewGuid(); await Seed(connection);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        var business=Guid.NewGuid();
+        await using(var tx=await c.BeginTransactionAsync())
+        {
+            await SetTenant(c,tx,tenant);
+            await using(var insert=new NpgsqlCommand("INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,$2,'synthetic')",c,tx)) {insert.Parameters.AddWithValue(tenant);insert.Parameters.AddWithValue(business);await insert.ExecuteNonQueryAsync();}
+            Assert.Equal("created",(await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);
+            await tx.RollbackAsync();
+        }
+        Assert.Equal(0,await Count("crm.contacts",tenant));
+        Assert.Equal(0,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    [Fact]
+    public async Task MissingOrStaleContactVersionNeverEnqueues()
+    {
+        var connection=Guid.NewGuid(); var contact=Guid.NewGuid(); await Seed(connection);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+        Assert.Equal("contact_stale",(await EnqueueContact(c,tx,connection,contact,1)).status);
+        await using(var insert=new NpgsqlCommand("INSERT INTO crm.contacts(tenant_id,id,display_name,version) VALUES($1,$2,'synthetic',2)",c,tx)) {insert.Parameters.AddWithValue(tenant);insert.Parameters.AddWithValue(contact);await insert.ExecuteNonQueryAsync();}
+        Assert.Equal("contact_stale",(await EnqueueContact(c,tx,connection,contact,1)).status);
+        Assert.Equal("created",(await EnqueueContact(c,tx,connection,contact,2)).status);
+        await tx.CommitAsync(); Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+    private async Task<(string status,Guid? id)> EnqueueContact(NpgsqlConnection c,NpgsqlTransaction tx,Guid connection,Guid contact,long version)
+    {
+        await using var cmd=new NpgsqlCommand("SELECT status,action_id FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj',$6,$7)",c,tx);
+        foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32],contact,version})cmd.Parameters.AddWithValue(v);
+        await using var reader=await cmd.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());return(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetGuid(1));
+    }
+
+    [Fact]
+    public async Task OtherTenantCannotReadOrEnqueue()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,other);
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>Enqueue(c,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32]));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+    }
+    [Fact]
+    public async Task DisabledOrChangedConnectionCannotEnqueue()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        await using(var tx=await c.BeginTransactionAsync())
+        {
+            await SetTenant(c,tx,tenant);
+            await using var update=new NpgsqlCommand("UPDATE integration.direct_connections SET state='disabled',version=version+1 WHERE (tenant_id,id)=($1,$2)",c,tx);
+            update.Parameters.AddWithValue(tenant);update.Parameters.AddWithValue(connection);await update.ExecuteNonQueryAsync();await tx.CommitAsync();
+        }
+        await using(var tx=await c.BeginTransactionAsync())
+        { await SetTenant(c,tx,tenant);Assert.Equal("inactive",(await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync(); }
+        Assert.Equal(0,await Count("integration.direct_action_outbox",tenant));
+    }
+    [Fact]
+    public async Task ConcurrentSameOperationHasOneIntent()
+    {
+        var connection=Guid.NewGuid();var operation=Guid.NewGuid();await Seed(connection);
+        async Task<(string status,Guid? id)> Invoke()
+        {
+            await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+            var result=await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),new byte[32]);await tx.CommitAsync();return result;
+        }
+        var results=await Task.WhenAll(Enumerable.Range(0,20).Select(_=>Invoke()));
+        Assert.Single(results.Where(x=>x.status=="created"));Assert.Equal(19,results.Count(x=>x.status=="duplicate"));Assert.Single(results.Select(x=>x.id).Distinct());
+        Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    [Fact]
+    public async Task ActiveWorkBlocksRollback()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
+        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
+        Assert.Equal("DIRECT_ACTION_OUTBOX_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    private async Task Seed(Guid connection)
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
+        const string sql="""
+          INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'synthetic','https://example.test','active');
+          INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}');
+          INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active');
+          """;
+        foreach(var part in sql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); } await tx.CommitAsync();
+    }
+    private static async Task SetTenant(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenantId)
+    { await using var command=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx);command.Parameters.AddWithValue(tenantId.ToString());await command.ExecuteNonQueryAsync(); }
+    private static async Task<(string status,Guid? id)> Enqueue(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenantId,Guid connection,Guid operation,Guid action,byte[] hash)
+    {
+        await using var command=new NpgsqlCommand("SELECT status,action_id FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')",c,tx);
+        foreach(var v in new object[]{tenantId,connection,operation,action,hash})command.Parameters.AddWithValue(v);
+        await using var reader=await command.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());return(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetGuid(1));
     }
 }
