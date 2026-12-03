@@ -71,6 +71,24 @@ public sealed class OutboundAuthorityTests : SecretStoreIntegrationFixture
         }
         Assert.Equal("OUTBOUND_ENROLLMENT_DENIED", await Register("action", issuer, "demo"));
         Assert.Equal("OUTBOUND_ENROLLMENT_DENIED", await Register("panel", Guid.NewGuid(), "demo"));
+        candidate = Guid.NewGuid();
+        await Sql("""
+            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,status,operation_id,payload_mac,revoked_at)
+            VALUES($1,$2,'outbound','retired-registration','revoked',$3,$4,clock_timestamp())
+            """, tenant, installation, candidate, key);
+        Assert.Equal("OUTBOUND_ENROLLMENT_INVALID", await Register("panel", issuer, "demo"));
+        Assert.Equal("OUTBOUND_ENROLLMENT_INVALID", await Register("panel", issuer, "demo"));
+        Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.outbound_registrations WHERE id=$1", candidate));
+        Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.outbound_retirements WHERE registration_id=$1", candidate));
+        candidate = Guid.NewGuid();
+        await Sql("""
+            INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,status,operation_id,payload_mac)
+            VALUES($1,$2,'inbound','wrong-direction','pending',$3,$4)
+            """, tenant, installation, candidate, key);
+        Assert.Equal("OUTBOUND_ENROLLMENT_INVALID", await Register("panel", issuer, "demo"));
+        Assert.Equal("OUTBOUND_ENROLLMENT_INVALID", await Register("panel", issuer, "demo"));
+        Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.outbound_registrations WHERE id=$1", candidate));
+        candidate = Guid.NewGuid();
         Assert.Equal("OUTBOUND_ENROLLED", await Register("panel", issuer, "demo"));
         Assert.Equal("OUTBOUND_ENROLLED", await Register("panel", issuer, "demo"));
         Assert.Equal("OUTBOUND_ENROLLMENT_CONFLICT", await Register("panel", issuer, "other"));

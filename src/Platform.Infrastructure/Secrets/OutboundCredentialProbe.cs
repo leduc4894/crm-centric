@@ -15,7 +15,8 @@ internal sealed record OutboundProofAttempt(Guid Tenant, Guid Installation, Guid
 
 internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
 {
-    internal async Task<(string Reason, byte[]? ReceiptDigest)> VerifyAsync(OutboundProofAttempt attempt, ReadOnlyMemory<byte> secret, CancellationToken ct)
+    internal async Task<(string Reason, byte[]? ReceiptDigest)> VerifyAsync(OutboundProofAttempt attempt, ReadOnlyMemory<byte> secret, CancellationToken ct,
+        Func<long,CancellationToken,Task<bool>>? recordObservedExpiry = null)
     {
         var remaining = DateTimeOffset.FromUnixTimeSeconds(attempt.ExpiresAt) - DateTimeOffset.UtcNow;
         if (remaining <= TimeSpan.Zero) return ("OUTBOUND_ATTEMPT_EXPIRED", null);
@@ -54,8 +55,10 @@ internal sealed class OutboundCredentialProbe(EndpointPolicy endpoints)
                 || !string.Equals(body.GetProperty("token_type").GetString(), "Bearer", StringComparison.OrdinalIgnoreCase))
                 return ("OUTBOUND_TOKEN_INVALID", null);
             var bearer = body.GetProperty("access_token").GetString();
-            if (bearer is null || !await OutboundAccessToken.VerifyAsync(bearer, keys, attempt.Issuer, attempt.Client, attempt.Audience, scopes))
+            if (bearer is null || await OutboundAccessToken.VerifiedExpiryAsync(bearer, keys, attempt.Issuer, attempt.Client, attempt.Audience, scopes) is not long exp)
                 return ("OUTBOUND_TOKEN_INVALID", null);
+            if (recordObservedExpiry != null && !await recordObservedExpiry(exp,token))
+                return ("OUTBOUND_PROOF_STALE", null);
             var target = new Uri(attempt.Receiver, "/.well-known/crm-outbound-credential/v1");
             endpoints.RequireOrigin(target, [attempt.Receiver]);
             var request = new JsonObject

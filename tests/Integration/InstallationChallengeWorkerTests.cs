@@ -110,6 +110,13 @@ public sealed partial class InstallationChallengeWorkerTests : SecretStoreIntegr
         await receiver.StartAsync();
         Assert.Equal("INSTALLATION_ACTIVATED", (await new InstallationChallengeWorker(db, receiver.Policy(privateOrigin: true))
             .ProcessAsync(tenant, default)).Reason);
+        var oldRegistration = Guid.NewGuid();
+        var oldIssuer = Guid.NewGuid();
+        await Sql("INSERT INTO integration.outbound_issuers(id,issuer) VALUES($1,'https://issuer.example/realm')",oldIssuer);
+        await Sql("""
+            INSERT INTO integration.outbound_registrations(id,tenant_id,installation_id,purpose,issuer_id,client_id,audience,scopes,receiver_key)
+            VALUES($1,$2,$3,'panel',$4,'unstaged','demo',ARRAY['demo.panel.read'],$5)
+            """,oldRegistration,tenant,installation,oldIssuer,key);
         Assert.Equal("DISABLED", await Sql("SELECT platform.disable_installation($1,$2,4,'issuer','subject','disable')", tenant, installation));
         const string reopen = "SELECT platform.request_installation_reapproval($1,$2,$3,'issuer','subject','reopen')";
         Assert.Equal("PENDING_APPROVAL", await Sql(reopen, tenant, installation, 5L));
@@ -139,6 +146,8 @@ public sealed partial class InstallationChallengeWorkerTests : SecretStoreIntegr
             .ProcessAsync(tenant, default)).Reason);
         Assert.Equal("revoked", await Sql("SELECT status FROM integration.credential_bindings WHERE tenant_id=$1 AND operation_id=$2", tenant, operation));
         Assert.Equal(next, await Sql("SELECT active_proof_operation FROM integration.installations WHERE tenant_id=$1 AND id=$2", tenant, installation));
+        Assert.Equal(true,await Sql("SELECT disabled FROM integration.outbound_registrations WHERE id=$1",oldRegistration));
+        Assert.Equal(oldRegistration,await Sql("SELECT registration_id FROM integration.outbound_retirements WHERE registration_id=$1 AND attested_at IS NULL",oldRegistration));
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(postgres.MigrationConnectionString,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var migration = new PlatformDbContext(options);

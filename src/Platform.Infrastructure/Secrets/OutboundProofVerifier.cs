@@ -40,7 +40,13 @@ public sealed class OutboundProofVerifier(NpgsqlDataSource database, EndpointPol
             if (value.Status != SecretStatus.Success || value.Version != 1 || value.OperationId != operation
                 || !CryptographicOperations.FixedTimeEquals(ownership.PayloadMac(tenant, operation, value.Value), reservation.Mac))
                 return new("pending", "OUTBOUND_STORAGE_UNCONFIRMED", correlation);
-            var evidence = await probe.VerifyAsync(reservation.Attempt, value.Value, ct);
+            var evidence = await probe.VerifyAsync(reservation.Attempt, value.Value, ct, (exp, deadline) =>
+                transactions.InTenantAsync(tenant, async (conn, tx) =>
+                {
+                    await using var cmd = Query(conn,tx,"SELECT platform.record_outbound_token_expiry($1,$2,$3,$4,$5)",
+                        tenant,installation,operation,reservation.Fence,exp);
+                    return await cmd.ExecuteScalarAsync(deadline) is true;
+                }, deadline));
             if (evidence.ReceiptDigest == null) return new("pending", evidence.Reason, correlation);
             var reason = await transactions.InTenantAsync(tenant, async (conn, tx) =>
             {

@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Integrations;
 
 public sealed partial class EndpointPolicy
 {
-    private readonly X509Certificate2? authority;
+    private readonly X509Certificate2Collection authorities = [];
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> resolve;
     private readonly Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect;
     private static readonly System.Net.IPNetwork[] Reserved = """
@@ -21,10 +21,11 @@ public sealed partial class EndpointPolicy
     public EndpointPolicy() : this(Dns.GetHostAddressesAsync, DialAsync) { }
 
     internal EndpointPolicy(Func<string, CancellationToken, Task<IPAddress[]>> resolve,
-        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect, X509Certificate2? authority = null, string? privateNetworks = null)
+        Func<IPEndPoint, CancellationToken, ValueTask<Stream>> connect, X509Certificate2? authority = null, string? privateNetworks = null, X509Certificate2? additionalAuthority = null)
     {
         privateRoutes = ParsePrivateRoutes(privateNetworks);
-        this.authority = authority;
+        if (authority is not null) authorities.Add(authority);
+        if (additionalAuthority is not null) authorities.Add(additionalAuthority);
         this.resolve = resolve;
         this.connect = connect;
     }
@@ -92,10 +93,10 @@ public sealed partial class EndpointPolicy
         {
             RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true
         };
-        if (authority is not null)
+        if (authorities.Count != 0)
         {
             policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-            policy.CustomTrustStore.Add(authority);
+            policy.CustomTrustStore.AddRange(authorities);
         }
         handler.SslOptions.CertificateChainPolicy = policy;
         return handler;

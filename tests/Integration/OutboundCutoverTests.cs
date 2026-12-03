@@ -40,6 +40,33 @@ public sealed partial class InstallationChallengeWorkerTests
         var fence = Assert.IsType<Guid>(await Call("SELECT fence FROM platform.outbound_proof_attempt($1,$2,$3,$4)",
             tenant, installation, registration, Guid.NewGuid()));
         Assert.Null(await Call("SELECT fence FROM platform.outbound_proof_attempt($1,$2,$3,$4)", tenant, installation, registration, Guid.NewGuid()));
+        const string record = "SELECT platform.record_outbound_token_expiry($1,$2,$3,$4,$5)";
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds();
+        Assert.Equal(false, await Call(record, Guid.NewGuid(), installation, registration, fence, expiry));
+        Assert.Equal(false, await Call(record, tenant, installation, registration, Guid.NewGuid(), expiry));
+        Assert.Equal(false, await Call(record, tenant, installation, registration, fence, 1L));
+        var absent = await Assert.ThrowsAsync<PostgresException>(() => Call(
+            "SELECT platform.finish_outbound_proof($1,$2,$3,$4,$5,$6)",
+            tenant, installation, registration, fence, key, Guid.NewGuid()));
+        Assert.Equal("OUTBOUND_PROOF_STALE", absent.MessageText);
+        Assert.Equal(true, await Call(record, tenant, installation, registration, fence, expiry));
+        Assert.Equal(true, await Call(record, tenant, installation, registration, fence, expiry));
+        Assert.Equal(false, await Call(record, tenant, installation, registration, fence, expiry + 1));
+        // Simulate time passing between recording the issuer token and finishing proof.
+        await Sql("UPDATE integration.outbound_proofs SET observed_token_exp=1 WHERE fence=$1", fence);
+        var expired = await Assert.ThrowsAsync<PostgresException>(() => Call(
+            "SELECT platform.finish_outbound_proof($1,$2,$3,$4,$5,$6)",
+            tenant, installation, registration, fence, key, Guid.NewGuid()));
+        Assert.Equal("OUTBOUND_PROOF_STALE", expired.MessageText);
+        Assert.Equal("pending", await Sql("SELECT status FROM integration.credential_bindings WHERE tenant_id=$1 AND operation_id=$2", tenant, registration));
+        await Sql("UPDATE integration.outbound_proofs SET observed_token_exp=$2 WHERE fence=$1", fence, expiry);
+        await using var application = new NpgsqlConnection(postgres.ApplicationConnectionString);
+        await application.OpenAsync();
+        await using var unauthorized = new NpgsqlCommand(record, application);
+        foreach (var v in new object[] { tenant, installation, registration, fence, expiry })
+            unauthorized.Parameters.Add(new NpgsqlParameter { Value = v });
+        var denial = await Assert.ThrowsAsync<PostgresException>(() => unauthorized.ExecuteScalarAsync());
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denial.SqlState);
         Assert.Equal("OUTBOUND_PROOF_STALE", await Call("SELECT platform.finish_outbound_proof($1,$2,$3,$4,$5,$6)",
             tenant, installation, registration, Guid.NewGuid(), key, Guid.NewGuid()));
         await Sql("UPDATE integration.outbound_issuers SET enabled=false WHERE id=$1", issuer);
@@ -64,6 +91,7 @@ public sealed partial class InstallationChallengeWorkerTests
             GRANT CONNECT ON DATABASE {PostgresFixture.Quote(postgres.DatabaseName)} TO {login};
             GRANT USAGE ON SCHEMA platform TO {login};
             GRANT EXECUTE ON FUNCTION platform.outbound_proof_attempt(uuid,uuid,uuid,uuid),
+                platform.record_outbound_token_expiry(uuid,uuid,uuid,uuid,bigint),
                 platform.finish_outbound_proof(uuid,uuid,uuid,uuid,bytea,uuid), platform.outbound_proof_result(uuid,uuid,uuid) TO {login};
             """);
         await Sql("""

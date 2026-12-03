@@ -19,6 +19,18 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
 
 class DirectContractReviewTests(unittest.TestCase):
+    def test_review_tracks_the_reviewed_outbound_snapshot(self):
+        updated = '7b124ed95984b168778bc94dae045acca1405e749fc6051b325708e3743e05eb'
+        old = '63ca09311050014bb48eeaf0d4bcf10341cb7f6cc282fac388f48f95f94d72b1'
+        with patch.object(gate, 'direct_contract_digest', return_value=gate.DIRECT_REVIEW_CONTRACTS), \
+             patch.object(gate, 'direct_evidence_digest', return_value=gate.DIRECT_REVIEW_EVIDENCE), \
+             patch.object(gate, 'direct_source_digest', return_value=updated):
+            self.assertTrue(gate.reviewed_direct_change(BASE, ROOT, True, BASE))
+        with patch.object(gate, 'direct_contract_digest', return_value=gate.DIRECT_REVIEW_CONTRACTS), \
+             patch.object(gate, 'direct_evidence_digest', return_value=gate.DIRECT_REVIEW_EVIDENCE), \
+             patch.object(gate, 'direct_source_digest', return_value=old):
+            self.assertFalse(gate.reviewed_direct_change(BASE, ROOT, True, BASE))
+
     def test_review_is_explicit_and_bound_to_exact_base_and_contracts(self):
         with patch.object(gate, 'direct_source_digest', return_value=gate.DIRECT_REVIEW_SOURCE), \
              patch.object(gate, 'direct_evidence_digest', return_value=gate.DIRECT_REVIEW_EVIDENCE):

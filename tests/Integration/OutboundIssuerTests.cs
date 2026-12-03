@@ -53,7 +53,7 @@ public sealed partial class InstallationChallengeWorkerTests
         });
         var builder = new ContainerBuilder(ContainerImages.Pins["KEYCLOAK_IMAGE"])
             .WithPortBinding(8080, true)
-            .WithEnvironment("KC_HOSTNAME", "https://demo.example.net")
+            .WithEnvironment("KC_HOSTNAME", "https://issuer.example.net")
             .WithResourceMapping(realm, "/opt/keycloak/data/import/outbound-realm.json")
             .WithResourceMapping(Encoding.UTF8.GetBytes(bootstrapPassword), "/tmp/test-admin-password")
             .WithEnvironment("KC_BOOTSTRAP_ADMIN_USERNAME", "test-retirement-admin")
@@ -80,12 +80,12 @@ public sealed partial class InstallationChallengeWorkerTests
         using var payload = await grant.Content.ReadFromJsonAsync<JsonDocument>();
         var token = payload!.RootElement.GetProperty("access_token").GetString()!;
         var keys = new JsonWebKeySet(await http.GetStringAsync(loopback + "/protocol/openid-connect/certs")).GetSigningKeys();
-        const string issuer = "https://demo.example.net/realms/outbound";
-        Assert.True(await OutboundAccessToken.VerifyAsync(token, keys, issuer, clientId, audience, [scope]));
-        Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer, clientId, "another", [scope]));
-        Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer, "another", audience, [scope]));
-        Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer + "/another", clientId, audience, [scope]));
-        Assert.False(await OutboundAccessToken.VerifyAsync(token, keys, issuer, clientId, audience, ["admin"]));
+        const string issuer = "https://issuer.example.net/realms/outbound";
+        Assert.NotNull(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer, clientId, audience, [scope]));
+        Assert.Null(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer, clientId, "another", [scope]));
+        Assert.Null(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer, "another", audience, [scope]));
+        Assert.Null(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer + "/another", clientId, audience, [scope]));
+        Assert.Null(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer, clientId, audience, ["admin"]));
 
         var operation = Guid.NewGuid();
         var nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -93,8 +93,13 @@ public sealed partial class InstallationChallengeWorkerTests
         using var signingKey = Key.Create(SignatureAlgorithm.Ed25519);
         var registration = new OutboundProofAttempt(tenant, installation, operation, 1, "panel", issuer, clientId,
             audience, [scope], ManifestHttpsFixture.Source, signingKey.PublicKey.Export(KeyBlobFormat.RawPublicKey), nonce, expiry);
-        await using var receiver = new ManifestHttpsFixture(async context =>
+        var issuerLeaks=0;
+        var receiverLeaks=0;
+        long authenticatedTokenExpiry=0;
+        await using var issuerServer = new ManifestHttpsFixture(async context =>
         {
+            if (context.Request.Headers.ContainsKey("Authorization") || context.Request.Path == "/.well-known/crm-outbound-credential/v1")
+            { Interlocked.Increment(ref issuerLeaks); context.Response.StatusCode=400; return; }
             if (context.Request.Path.Value!.StartsWith("/realms/outbound/", StringComparison.Ordinal))
             {
                 var path = context.Request.Path.Value["/realms/outbound".Length..];
@@ -110,6 +115,13 @@ public sealed partial class InstallationChallengeWorkerTests
                 await result.Content.CopyToAsync(context.Response.Body);
                 return;
             }
+            context.Response.StatusCode=404;
+        }, "issuer.example.net");
+        await issuerServer.StartAsync();
+        await using var receiver = new ManifestHttpsFixture(async context =>
+        {
+            if (context.Request.HasFormContentType || context.Request.Path.Value!.Contains("/protocol/",StringComparison.Ordinal))
+            { Interlocked.Increment(ref receiverLeaks); context.Response.StatusCode=400; return; }
             if (context.Request.Path != "/.well-known/crm-outbound-credential/v1") { context.Response.StatusCode = 404; return; }
             var authorization = context.Request.Headers.Authorization.ToString();
             if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal)) { context.Response.StatusCode = 401; return; }
@@ -129,9 +141,12 @@ public sealed partial class InstallationChallengeWorkerTests
             var registeredClient = verified.GetClaim("azp").Value;
             long enrolledRevision = registeredClient == clientId ? 1 : 2;
             var request = (await JsonNode.ParseAsync(context.Request.Body))!.AsObject();
+            if (request.ContainsKey("client_secret") || request.ContainsKey("grant_type"))
+            { Interlocked.Increment(ref receiverLeaks); context.Response.StatusCode=400; return; }
             if (request.Count != 5 || (int)request["version"]! != 1 || (long)request["enrollmentRevision"]! != enrolledRevision
                 || (long)request["expiresAt"]! <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             { context.Response.StatusCode = 400; return; }
+            Interlocked.Exchange(ref authenticatedTokenExpiry,verified.GetPayloadValue<long>("exp"));
             var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(bearer)));
             var unsigned = new JsonObject
             {
@@ -156,7 +171,8 @@ public sealed partial class InstallationChallengeWorkerTests
             await context.Response.WriteAsJsonAsync(unsigned);
         });
         await receiver.StartAsync();
-        var probe = new OutboundCredentialProbe(receiver.Policy());
+        var network = receiver.PolicyWith(issuerServer);
+        var probe = new OutboundCredentialProbe(network);
         Assert.Equal("OUTBOUND_PROOF_VERIFIED", (await probe.VerifyAsync(registration, Encoding.UTF8.GetBytes(secret), default)).Reason);
         Assert.Equal("OUTBOUND_RECEIPT_INVALID", (await probe.VerifyAsync(registration with { Tenant = Guid.NewGuid() }, Encoding.UTF8.GetBytes(secret), default)).Reason);
 
@@ -200,7 +216,7 @@ public sealed partial class InstallationChallengeWorkerTests
         Assert.Equal("OUTBOUND_PROOF_REQUIRED", first.State);
         var login = await OutboundProofLoginAsync();
         await using var verifierDb = NpgsqlDataSource.Create(login.ConnectionString);
-        var verifier = new OutboundProofVerifier(verifierDb, receiver.Policy(), Store, key);
+        var verifier = new OutboundProofVerifier(verifierDb, network, Store, key);
         await Sql("""
             CREATE FUNCTION integration.hold_outbound_commit() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN IF NEW.verified_at IS NOT NULL THEN PERFORM pg_advisory_xact_lock(972616); END IF; RETURN NULL; END $$;
@@ -211,9 +227,9 @@ public sealed partial class InstallationChallengeWorkerTests
         await observer.OpenAsync();
         await PostgresFixture.ExecuteAsync(observer, "SELECT pg_advisory_lock(972616)");
         await using var gate = new PostgresReplyGate(login.Port);
-        var gated = new NpgsqlConnectionStringBuilder(login.ConnectionString) { Port = gate.Port };
+        var gated = new NpgsqlConnectionStringBuilder(login.ConnectionString) { Host = "127.0.0.1", Port = gate.Port };
         await using var gatedDb = NpgsqlDataSource.Create(gated.ConnectionString);
-        var unknown = new OutboundProofVerifier(gatedDb, receiver.Policy(), Store, key).VerifyAsync(tenant, installation, operation, default);
+        var unknown = new OutboundProofVerifier(gatedDb, network, Store, key).VerifyAsync(tenant, installation, operation, default);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         await using var waiting = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
@@ -228,6 +244,8 @@ public sealed partial class InstallationChallengeWorkerTests
         Assert.Equal("OUTBOUND_ACTIVATION_RECORDED", (await unknown.WaitAsync(timeout.Token)).Reason);
         Assert.Equal(1L, await Sql("SELECT count(*) FROM integration.outbound_proofs WHERE tenant_id=$1 AND registration_id=$2 AND verified_at IS NOT NULL", tenant, operation));
         Assert.Equal("OUTBOUND_ACTIVATION_RECORDED", (await verifier.VerifyAsync(tenant, installation, operation, default)).Reason);
+        Assert.Equal(authenticatedTokenExpiry,await Sql("SELECT observed_token_exp FROM integration.outbound_proofs WHERE tenant_id=$1 AND registration_id=$2 AND verified_at IS NOT NULL",tenant,operation));
+
         await Enroll(successor, "panel-successor", 2);
         var second = await provisioner.RunAsync(tenant, installation, successor, Encoding.UTF8.GetBytes(successorSecret), true, default, SecretDirection.Outbound);
         Assert.Equal("OUTBOUND_PROOF_REQUIRED", second.State);
@@ -281,8 +299,10 @@ public sealed partial class InstallationChallengeWorkerTests
             ["client_secret"] = secret,
             ["scope"] = scope
         }));
-        Assert.False(denied.IsSuccessStatusCode);
-        Assert.True(await OutboundAccessToken.VerifyAsync(token, keys, issuer, clientId, audience, [scope]));
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized,denied.StatusCode);
+        using var deniedBody=await denied.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.Equal("invalid_client",deniedBody!.RootElement.GetProperty("error").GetString());
+        Assert.NotNull(await OutboundAccessToken.VerifiedExpiryAsync(token, keys, issuer, clientId, audience, [scope]));
         var retireSettings = new NpgsqlConnectionStringBuilder(postgres.AdminConnectionString) { Username = "outbound_retirement", Password = Guid.NewGuid().ToString("N"), Pooling = false };
         await PostgresFixture.ExecuteAsync(administrator, $"""
             CREATE ROLE outbound_retirement LOGIN PASSWORD '{retireSettings.Password}';
@@ -301,5 +321,9 @@ public sealed partial class InstallationChallengeWorkerTests
         Assert.Equal("OUTBOUND_RETIREMENT_ATTESTED", await attest.ExecuteScalarAsync());
         Assert.Equal("OUTBOUND_RETIREMENT_ATTESTED", await attest.ExecuteScalarAsync());
         Assert.Equal(1L, await Sql("SELECT count(*) FROM integration.outbound_retirements WHERE tenant_id=$1 AND attested_at IS NULL", tenant));
+        Assert.Equal(DBNull.Value,await Sql("SELECT issuer_all_tokens_expire_by FROM integration.outbound_retirements WHERE registration_id=$1",operation));
+        Assert.Equal(0,issuerLeaks);
+        Assert.Equal(0,receiverLeaks);
+
     }
 }

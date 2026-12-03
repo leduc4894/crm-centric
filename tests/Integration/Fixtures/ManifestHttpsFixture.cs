@@ -19,19 +19,22 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
     internal int Requests { get; private set; }
     internal static Uri Source => new("https://demo.example.net/manifest");
 
-    internal ManifestHttpsFixture(Func<HttpContext,Task> respond)
+    private readonly string hostname;
+
+    internal ManifestHttpsFixture(Func<HttpContext,Task> respond, string hostname = "demo.example.net")
     {
+        this.hostname = hostname;
         using var caKey = RSA.Create(2048);
         using var leafKey = RSA.Create(2048);
         var now = DateTimeOffset.UtcNow;
-        var ca = new CertificateRequest("CN=Manifest Fixture Root", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var ca = new CertificateRequest("CN=Manifest Fixture Root " + hostname, caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         ca.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         ca.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
         using var signer = ca.CreateSelfSigned(now.AddMinutes(-2), now.AddHours(1));
         authority = X509CertificateLoader.LoadCertificate(signer.RawData);
-        var request = new CertificateRequest("CN=demo.example.net", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var request = new CertificateRequest("CN=" + hostname, leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var san = new SubjectAlternativeNameBuilder();
-        san.AddDnsName("demo.example.net");
+        san.AddDnsName(hostname);
         request.CertificateExtensions.Add(san.Build());
         using var signed = request.Create(signer, now.AddMinutes(-1), now.AddMinutes(30), RandomNumberGenerator.GetBytes(16));
         leaf = signed.CopyWithPrivateKey(leafKey);
@@ -58,6 +61,20 @@ internal sealed class ManifestHttpsFixture : IAsyncDisposable
             try { await socket.ConnectAsync(listener, token); return new NetworkStream(socket, ownsSocket: true); }
             catch { socket.Dispose(); throw; }
         }, useSystemTrust ? null : authority, privateOrigin ? "https://demo.example.net 10.40.8.0/24" : null);
+
+    internal EndpointPolicy PolicyWith(ManifestHttpsFixture peer)
+    {
+        var local = IPAddress.Parse("8.8.8.8");
+        var remote = IPAddress.Parse("1.1.1.1");
+        return new EndpointPolicy((host, _) => Task.FromResult<IPAddress[]>(host == hostname ? [local] : host == peer.hostname ? [remote] : []),
+            async (endpoint, ct) =>
+            {
+                var target = endpoint.Address.Equals(local) ? this : peer;
+                var socket = new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+                try { await socket.ConnectAsync(target.listener,ct); return new NetworkStream(socket, ownsSocket:true); }
+                catch { socket.Dispose(); throw; }
+            }, authority, additionalAuthority:peer.authority);
+    }
 
     public async ValueTask DisposeAsync()
     {
