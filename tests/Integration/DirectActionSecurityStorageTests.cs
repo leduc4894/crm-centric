@@ -178,7 +178,7 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             {await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(login)}");}
             await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
-                await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,$"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)}; GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid) TO {PostgresFixture.Quote(login)}");
+                await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,$"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)}; GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid),platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid),platform.read_direct_action_contract(uuid,uuid,uuid) TO {PostgresFixture.Quote(login)}");
                 await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx,tenant);await Authorize(owner,tx,tenant,login);await tx.CommitAsync();
             }
             var cs=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString;
@@ -212,7 +212,9 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             var result=await delivery.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.NotEqual(Guid.Empty,result.CorrelationId);
             if(disable || rotate) {Assert.Equal("inactive",result.Status);Assert.Equal(0,server.Requests);Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));}
-            else {Assert.Equal("received",result.Status);Assert.Equal(200,result.HttpStatus);Assert.Equal(1,server.Requests);Assert.Equal("synthetic-key",receivedKey);Assert.Equal("{\"message\":\"payload-canary\"}",receivedBody);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));}
+            else {Assert.Equal("outcome_unknown",result.Status);Assert.Equal(200,result.HttpStatus);Assert.Equal(1,server.Requests);Assert.Equal("synthetic-key",receivedKey);Assert.Equal("{\"message\":\"payload-canary\"}",receivedBody);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));
+                await using var verify=new NpgsqlConnection(db.MigrationConnectionString);await verify.OpenAsync();await using var vtx=await verify.BeginTransactionAsync();await Tenant(verify,vtx,tenant);
+                await using var query=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",verify,vtx);query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(action);Assert.Equal("outcome_unknown",await query.ExecuteScalarAsync());await vtx.CommitAsync();}
             var observable=result.ToString()+string.Join("\n",captured.Messages);
             Assert.DoesNotContain("synthetic-key",observable);Assert.DoesNotContain("payload-canary",observable);
         }

@@ -1,6 +1,7 @@
 using Npgsql;
 using Platform.Infrastructure.Secrets;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Platform.Infrastructure.Integrations;
 
@@ -32,9 +33,12 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
         if (tenantId==Guid.Empty || actionId==Guid.Empty || leaseToken==Guid.Empty || transit is null || policy is null || resolveSecret is null)
             return Fail("unavailable","DIRECT_ACTION_ARGUMENT_INVALID");
         byte[]? key=null,body=null;
+        bool permitCommitStarted=false;
         try
         {
             LeasedAction? action;
+            byte[]? inputSchema = null, outputSchema = null;
+            string? completion = null;
             await using(var connection=await database.OpenConnectionAsync(ct))
             await using(var tx=await connection.BeginTransactionAsync(ct))
             {
@@ -45,9 +49,16 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 {
                     action=await reader.ReadAsync(ct) ? new(reader.GetGuid(0),reader.GetInt32(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetFieldValue<byte[]>(6),reader.GetGuid(7),reader.GetString(8)) : null;
                 }
+                if (action is not null)
+                {
+                    await using var schema = new NpgsqlCommand("SELECT input_schema,output_schema,completion_guarantee FROM platform.read_direct_action_contract($1,$2,$3)",connection,tx);
+                    foreach(var v in new[]{tenantId,actionId,leaseToken}) schema.Parameters.AddWithValue(v);
+                    await using var reader = await schema.ExecuteReaderAsync(ct);
+                    if (await reader.ReadAsync(ct)) {inputSchema=Encoding.UTF8.GetBytes(reader.GetString(0));outputSchema=Encoding.UTF8.GetBytes(reader.GetString(1));completion=reader.GetString(2);}
+                }
                 await tx.CommitAsync(ct);
             }
-            if(action is null) return Fail("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE");
+            if(action is null || inputSchema is null || outputSchema is null || completion is null) return Fail("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE");
             var secret=await resolveSecret(tenantId,action.Connection).ReadAsync(action.Credential,ct);
             if(secret.Status!=SecretStatus.Success || secret.OperationId!=action.Credential) return Fail("unavailable","DIRECT_ACTION_CREDENTIAL_UNAVAILABLE");
             key=secret.Value.ToArray();
@@ -55,28 +66,52 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             if(!decoded.Success || decoded.Plaintext is null) return Fail("unavailable","DIRECT_ACTION_PAYLOAD_UNAVAILABLE");
             body=decoded.Plaintext;
             if(!CryptographicOperations.FixedTimeEquals(SHA256.HashData(body),action.Hash)) return Fail("unavailable","DIRECT_ACTION_PAYLOAD_INVALID");
+            if (!DirectActionOutcome.Validate(inputSchema,body)) return Fail("unavailable","DIRECT_ACTION_INPUT_INVALID");
             string status;
+            Guid? permit = null;
             await using(var connection=await database.OpenConnectionAsync(ct))
             await using(var tx=await connection.BeginTransactionAsync(ct))
             {
                 await SetTenant(connection,tx,tenantId,ct);
-                await using var command=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",connection,tx);
+                await using var command=new NpgsqlCommand("SELECT status,permit_id FROM platform.permit_direct_action($1,$2,$3)",connection,tx);
                 foreach(var v in new[]{tenantId,actionId,leaseToken})command.Parameters.AddWithValue(v);
-                status=(string?)(await command.ExecuteScalarAsync(ct)) ?? "unavailable";
+                await using(var reader=await command.ExecuteReaderAsync(ct))
+                {status=await reader.ReadAsync(ct) ? reader.GetString(0) : "unavailable"; if(status=="permitted" && !reader.IsDBNull(1)) permit=reader.GetGuid(1);}
+                permitCommitStarted = status == "permitted";
                 await tx.CommitAsync(ct);
             }
-            if(status!="permitted") return Fail(status=="inactive"?"inactive":"unavailable",status=="inactive"?"CONNECTION_INACTIVE":"DIRECT_ACTION_LEASE_UNAVAILABLE");
+            if(status!="permitted" || permit is null) return Fail(status=="inactive"?"inactive":"unavailable",status=="inactive"?"CONNECTION_INACTIVE":"DIRECT_ACTION_LEASE_UNAVAILABLE");
+            DirectActionHttpResponse? response = null;
+            string outcome;
             try
             {
-                var response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct);
-                return new("received","OK",Guid.NewGuid(),response.StatusCode,response.Body);
+                response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct);
+                outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body);
             }
             catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or UriFormatException)
-            {return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN");}
+            {outcome="outcome_unknown";}
+            var correlation=Guid.NewGuid();
+            try
+            {
+                // Once permit is committed, cancellation must not discard a known local outcome.
+                await using var connection=await database.OpenConnectionAsync(CancellationToken.None);
+                await using var tx=await connection.BeginTransactionAsync(CancellationToken.None);
+                await SetTenant(connection,tx,tenantId,CancellationToken.None);
+                await using var command=new NpgsqlCommand("SELECT platform.complete_direct_action($1,$2,$3,$4,$5,$6)",connection,tx);
+                foreach(var value in new object[]{tenantId,actionId,leaseToken,permit.Value,outcome,correlation}) command.Parameters.AddWithValue(value);
+                var saved=(string?)(await command.ExecuteScalarAsync(CancellationToken.None)) ?? "stale";
+                await tx.CommitAsync(CancellationToken.None);
+                if(saved!=outcome) return new("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN",correlation,response?.StatusCode);
+                return new(outcome,outcome=="succeeded" ? "OK" : outcome=="terminal_failed" ? "DIRECT_ACTION_TERMINAL_FAILURE" : "DIRECT_ACTION_OUTCOME_UNKNOWN",correlation,response?.StatusCode);
+            }
+            catch(Exception ex) when(ex is NpgsqlException or IOException or TimeoutException)
+            {return new("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN",correlation,response?.StatusCode);}
+            finally {if(response is not null) CryptographicOperations.ZeroMemory(response.Body);}
         }
-        catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+        catch(OperationCanceledException) when(ct.IsCancellationRequested)
+        {if (permitCommitStarted) return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN"); throw;}
         catch(Exception ex) when(ex is NpgsqlException or IOException or TimeoutException)
-        {return Fail("unavailable","DIRECT_ACTION_STORAGE_UNAVAILABLE");}
+        {return permitCommitStarted ? Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN") : Fail("unavailable","DIRECT_ACTION_STORAGE_UNAVAILABLE");}
         finally {if(body is not null)CryptographicOperations.ZeroMemory(body);if(key is not null)CryptographicOperations.ZeroMemory(key);}
     }
 
