@@ -8,8 +8,8 @@ namespace Integration;
 
 public sealed class DirectActionSecurityTests
 {
-    private static Task<DirectActionHttpResponse> Send(EndpointPolicy policy, byte[] body, byte[] key, Guid action, CancellationToken ct = default)
-        => policy.SendDirectActionAsync(new Uri("https://demo.example.net"), "POST", "/manifest", body, key, action, ct);
+    private static Task<DirectActionHttpResponse> Send(EndpointPolicy policy, byte[] body, byte[] key, Guid action, CancellationToken ct = default, bool idempotent = true)
+        => policy.SendDirectActionAsync(new Uri("https://demo.example.net"), "POST", "/manifest", body, key, action, idempotent, ct);
 
     [Fact]
     public async Task FixedActionSendsOnlyApprovedRequest()
@@ -29,15 +29,24 @@ public sealed class DirectActionSecurityTests
     }
 
     [Fact]
+    public async Task UnverifiedReceiverDoesNotReceiveIdempotencyHeader()
+    {
+        bool hasKey=true;
+        await using var server=new ManifestHttpsFixture(ctx=>{hasKey=ctx.Request.Headers.ContainsKey("Idempotency-Key");return ctx.Response.WriteAsync("{}");});
+        await server.StartAsync();await Send(server.Policy(),"{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),idempotent:false);
+        Assert.False(hasKey);Assert.Equal(1,server.Requests);
+    }
+
+    [Fact]
     public async Task BasePathAndCatalogPathAreJoinedWithoutTraversal()
     {
         string? actual=null;
         await using var server=new ManifestHttpsFixture(ctx => { actual=ctx.Request.Path; return ctx.Response.WriteAsync("{}"); });
         await server.StartAsync();
-        await server.Policy().SendDirectActionAsync(new Uri("https://demo.example.net/api/v1/"),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),default);
+        await server.Policy().SendDirectActionAsync(new Uri("https://demo.example.net/api/v1/"),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),true,default);
         Assert.Equal("/api/v1/manifest",actual);
         foreach(var unsafeBase in new[]{"https://demo.example.net/api/%2e%2e/", "https://demo.example.net/api/../", "https://demo.example.net/api//v1"})
-            await Assert.ThrowsAsync<HttpRequestException>(()=>server.Policy().SendDirectActionAsync(new Uri(unsafeBase),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),default));
+            await Assert.ThrowsAsync<HttpRequestException>(()=>server.Policy().SendDirectActionAsync(new Uri(unsafeBase),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),true,default));
         Assert.Equal(1,server.Requests);
     }
 

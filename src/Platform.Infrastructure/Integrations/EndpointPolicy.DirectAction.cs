@@ -14,7 +14,7 @@ public sealed partial class EndpointPolicy
         !value.Contains("//", StringComparison.Ordinal) && value.Split('/').All(segment => segment is not ("." or ".."));
 
     internal async Task<DirectActionHttpResponse> SendDirectActionAsync(Uri origin, string method, string path,
-        byte[] body, byte[] credential, Guid actionId, CancellationToken ct)
+        byte[] body, byte[] credential, Guid actionId, bool receiverIdempotent, CancellationToken ct)
     {
         const int limit = 256 * 1024;
         if (origin is null || !origin.IsAbsoluteUri || origin.Scheme != Uri.UriSchemeHttps ||
@@ -39,7 +39,7 @@ public sealed partial class EndpointPolicy
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(new HttpMethod(method), target);
         request.Headers.TryAddWithoutValidation("X-API-Key", Encoding.ASCII.GetString(credential));
-        request.Headers.TryAddWithoutValidation("Idempotency-Key", actionId.ToString("D"));
+        if (receiverIdempotent) request.Headers.TryAddWithoutValidation("Idempotency-Key", actionId.ToString("D"));
         request.Content = new ByteArrayContent(body);
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
         try

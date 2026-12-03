@@ -28,9 +28,16 @@ public class DirectActionTransitFixture : IAsyncLifetime, IAsyncDisposable
     {
         using var response = await admin.PostAsJsonAsync("v1/" + path, body); response.EnsureSuccessStatusCode();
     }
-    private async Task<OpenBaoIdentity> CreateIdentity(string role, string allowedPath)
+    internal async Task<OpenBaoIdentity> CreateOutboundReaderAsync(Guid tenant, Guid connection, Guid operation, byte[] value)
     {
-        await Configure("sys/policies/acl/" + role, new { policy = $"path \"{allowedPath}\" {{ capabilities = [\"update\"] }}" });
+        await Configure("sys/mounts/secret", new { type = "kv", options = new { version = "2" } });
+        var path=$"secret/data/direct/{tenant:D}/{connection:D}/outbound-api-key/{operation:D}";
+        await Configure(path, new { data = new { operation_id=operation, value=Convert.ToBase64String(value) }, options = new { cas=0 } });
+        return await CreateIdentity("action-credential-reader",path,"read");
+    }
+    private async Task<OpenBaoIdentity> CreateIdentity(string role, string allowedPath, string capability="update")
+    {
+        await Configure("sys/policies/acl/" + role, new { policy = $"path \"{allowedPath}\" {{ capabilities = [\"{capability}\"] }}" });
         await Configure("auth/approle/role/" + role, new { token_policies = role, token_ttl = 900, token_max_ttl = 3600, secret_id_num_uses = 1, secret_id_ttl = 300 });
         var roleId = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/" + role + "/role-id");
         using var wrapRequest = new HttpRequestMessage(HttpMethod.Post, "v1/auth/approle/role/" + role + "/secret-id");
