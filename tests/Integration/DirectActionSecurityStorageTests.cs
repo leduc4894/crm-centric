@@ -154,9 +154,13 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));
     }
 
-    [Fact] public async Task WorkerPollDispatchesOnlyAuthorizedTenant()
+    [Fact] public Task WorkerPollDispatchesOnlyAuthorizedTenant() => RunWorkerPoll(0);
+    [Fact] public Task WorkerShutdownPreservesLease() => RunWorkerPoll(1);
+    [Fact] public Task ReceiverOfflineRecoveryPreservesUnknownWithoutResend() => RunWorkerPoll(2);
+    private async Task RunWorkerPoll(int scenario)
     {
-        await using var server=new ManifestHttpsFixture(async ctx=>await ctx.Response.WriteAsync("{}"));await server.StartAsync();
+        bool shutdown=scenario==1, offline=scenario==2;
+        await using var server=new ManifestHttpsFixture(async ctx=>{if(offline)ctx.Response.StatusCode=503;else await ctx.Response.WriteAsync("{}");});await server.StartAsync();
         var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
         try
         {
@@ -183,9 +187,15 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             await using var source=NpgsqlDataSource.Create(cs);
             await using(var c=await source.OpenConnectionAsync())await DirectActionWorkerRoleGrants.ValidateSelfAsync(c,default);
             var store=new OpenBaoDirectSecretStore(reader,tenant,connection,"outbound-api-key",new SecretLogger());
-            var service=new DirectActionWorker(source,()=>new DirectActionDispatcher(source,transit,server.Policy(),(t,c)=>store),Microsoft.Extensions.Logging.Abstractions.NullLogger<DirectActionWorker>.Instance);
-            await service.RunOnceAsync(default);
-            Assert.Equal(1,server.Requests);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));Assert.Equal(0,await Count("integration.direct_action_attempt",other));
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task BeforeDial(CancellationToken token) {entered.TrySetResult();await Task.Delay(Timeout.InfiniteTimeSpan,token);}
+            var service=new DirectActionWorker(source,()=>new DirectActionDispatcher(source,transit,server.Policy(beforeDial:shutdown?BeforeDial:null),(t,c)=>store),Microsoft.Extensions.Logging.Abstractions.NullLogger<DirectActionWorker>.Instance);
+            using var stop=new CancellationTokenSource();
+            var run=service.RunOnceAsync(stop.Token);
+            if(shutdown){await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));stop.Cancel();}
+            try{await run;}catch(OperationCanceledException) when(shutdown){}
+            Assert.Equal(shutdown?0:1,server.Requests);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));Assert.Equal(0,await Count("integration.direct_action_attempt",other));
+            if(scenario==2){offline=false;await service.RunOnceAsync(default);Assert.Equal(1,server.Requests);Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));}
             await using var check=new NpgsqlConnection(db.MigrationConnectionString);await check.OpenAsync();await using var checkTx=await check.BeginTransactionAsync();await Tenant(check,checkTx,tenant);
             await using var state=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",check,checkTx);state.Parameters.AddWithValue(tenant);state.Parameters.AddWithValue(prepared.Intent!.ActionId);Assert.Equal("outcome_unknown",await state.ExecuteScalarAsync());
         }

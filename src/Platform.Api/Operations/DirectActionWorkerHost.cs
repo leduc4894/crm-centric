@@ -49,6 +49,7 @@ internal sealed class DirectActionWorkerHost(IConfiguration config,ILoggerFactor
         }
         var application=new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(config.GetConnectionString("Platform")).ConnectionString);
         var worker=new NpgsqlConnectionStringBuilder(DatabaseOptions.Parse(ReadText(Setting("DatabaseFile"))).ConnectionString);
+        ValidateDatabaseTls(worker);
         if(!string.Equals(application.Host,worker.Host,StringComparison.OrdinalIgnoreCase) || application.Port!=worker.Port || application.Database!=worker.Database || string.Equals(application.Username,worker.Username,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("DIRECT_ACTION_WORKER_CONFIGURATION_INVALID");
         if(!int.TryParse(Setting("IntervalSeconds"),out var seconds) || seconds is <1 or >3600) throw new InvalidOperationException("DIRECT_ACTION_WORKER_CONFIGURATION_INVALID");
@@ -80,25 +81,36 @@ internal sealed class DirectActionWorkerHost(IConfiguration config,ILoggerFactor
                 return new DirectActionDispatcher(database,new DirectActionTransit(identity,identity),policy,
                     (tenant,connection)=>new OpenBaoDirectSecretStore(reader.Get(),tenant,connection,"outbound-api-key",logs.CreateLogger<OpenBaoDirectSecretStore>()));
             },logs.CreateLogger<DirectActionWorker>());
-            while(true)
+            await RunBatchLoopAsync(async token=>
             {
-                using(var grant=fence?.TryAcquire())
-                {
-                    if(grant is not null)
-                    {
-                        await using(var connection=await database.OpenConnectionAsync(ct))
-                            await DirectActionWorkerRoleGrants.ValidateSelfAsync(connection,ct);
-                        // Both identities authenticate and contact an unsealed OpenBao before each batch.
-                        await VerifyBaoAsync(reader.Get(),ct);await VerifyBaoAsync(transit.Get(),ct);
-                        var identity=transit.Get();
-                        await VerifyTransitAsync(new DirectActionTransit(identity,identity),probeCiphertext,ct);
-                        await service.RunOnceAsync(ct);
-                    }
-                }
-                await Task.Delay(TimeSpan.FromSeconds(seconds),ct);
-            }
+                using var grant=fence?.TryAcquire();
+                if(grant is null) return;
+                await using(var connection=await database.OpenConnectionAsync(token))
+                    await DirectActionWorkerRoleGrants.ValidateSelfAsync(connection,token);
+                // Both identities authenticate and contact an unsealed OpenBao before each batch.
+                await VerifyBaoAsync(reader.Get(),token);await VerifyBaoAsync(transit.Get(),token);
+                var identity=transit.Get();
+                await VerifyTransitAsync(new DirectActionTransit(identity,identity),probeCiphertext,token);
+                await service.RunOnceAsync(token);
+            },TimeSpan.FromSeconds(seconds),logger,ct);
         }
         finally{authority?.Dispose();}
+    }
+    internal static void ValidateDatabaseTls(NpgsqlConnectionStringBuilder database)
+    {
+        if(database.SslMode!=SslMode.VerifyFull || string.IsNullOrWhiteSpace(database.RootCertificate))
+            throw new InvalidOperationException("DIRECT_ACTION_WORKER_CONFIGURATION_INVALID");
+    }
+    internal static async Task RunBatchLoopAsync(Func<CancellationToken,Task> batch,TimeSpan interval,ILogger logger,CancellationToken ct)
+    {
+        while(!ct.IsCancellationRequested)
+        {
+            try {await batch(ct);}
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+            catch(Exception ex) when(ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            {logger.LogWarning("Direct action worker needs attention {Reason} {CorrelationId}","DIRECT_ACTION_WORKER_UNAVAILABLE",Guid.NewGuid());}
+            try {await Task.Delay(interval,ct);} catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+        }
     }
     internal static async Task VerifyTransitAsync(DirectActionTransit transit,string ciphertext,CancellationToken ct)
     {

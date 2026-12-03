@@ -15,6 +15,16 @@ namespace Integration;
 public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(durableCommits: true)
 {
     [Fact]
+    public void WorkerRequiresDatabaseTlsHostnameVerificationAndCa()
+    {
+        var database=new NpgsqlConnectionStringBuilder {Host="db.example.test",Database="crm",Username="action_worker",SslMode=SslMode.Disable};
+        Assert.Throws<InvalidOperationException>(()=>DirectActionWorkerHost.ValidateDatabaseTls(database));
+        database.SslMode=SslMode.VerifyFull;
+        Assert.Throws<InvalidOperationException>(()=>DirectActionWorkerHost.ValidateDatabaseTls(database));
+        database.RootCertificate="/operator/ca.pem";
+        DirectActionWorkerHost.ValidateDatabaseTls(database);
+    }
+    [Fact]
     public void WorkerDisabledByDefault()
     {
         var services=new ServiceCollection();
@@ -117,6 +127,56 @@ public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(
 
 public sealed class DirectActionWorkerBaoReadinessTests : DirectActionTransitFixture
 {
+    [Fact]
+    public async Task WorkerRetainsBaoIdentityAcrossDatabaseConnectionLoss()
+    {
+        var database=new PostgresFixture();await database.InitializeAsync();
+        try
+        {
+            await DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,CancellationToken.None);
+            await using var broken=new NpgsqlConnection(database.MigrationConnectionString);await broken.OpenAsync();
+            await using(var admin=new NpgsqlConnection(database.AdminConnectionString))
+            {await admin.OpenAsync();await using var terminate=new NpgsqlCommand("SELECT pg_terminate_backend($1)",admin);terminate.Parameters.AddWithValue(broken.ProcessID);Assert.Equal(true,await terminate.ExecuteScalarAsync());}
+            var attempts=0;var failed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recovered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var stop=new CancellationTokenSource();
+            async Task Batch(CancellationToken ct)
+            {
+                await DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,ct);
+                if(Interlocked.Increment(ref attempts)==1)
+                {
+                    try {await using var query=new NpgsqlCommand("SELECT 1",broken);await query.ExecuteScalarAsync(ct);}
+                    catch {failed.TrySetResult();throw;}
+                }
+                else {await using var c=new NpgsqlConnection(database.MigrationConnectionString);await c.OpenAsync(ct);await using var query=new NpgsqlCommand("SELECT 1",c);Assert.Equal(1,await query.ExecuteScalarAsync(ct));recovered.TrySetResult();}
+            }
+            var loop=DirectActionWorkerHost.RunBatchLoopAsync(Batch,TimeSpan.FromMilliseconds(50),Microsoft.Extensions.Logging.Abstractions.NullLogger<DirectActionWorkerHost>.Instance,stop.Token);
+            try {await failed.Task.WaitAsync(TimeSpan.FromSeconds(15));await recovered.Task.WaitAsync(TimeSpan.FromSeconds(15));}
+            finally {stop.Cancel();await loop;}
+        }
+        finally {await database.DisposeAsync();}
+    }
+    [Fact]
+    public async Task WorkerRetainsAuthenticatedBaoIdentityAcrossSealAndUnseal()
+    {
+        await DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,CancellationToken.None);
+        await SealForTestAsync();
+        var failed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recovered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop=new CancellationTokenSource();
+        async Task Batch(CancellationToken ct)
+        {
+            try {await DirectActionWorkerHost.VerifyBaoAsync(decryptIdentity,ct);recovered.TrySetResult();}
+            catch {failed.TrySetResult();throw;}
+        }
+        var loop=DirectActionWorkerHost.RunBatchLoopAsync(Batch,TimeSpan.FromMilliseconds(50),Microsoft.Extensions.Logging.Abstractions.NullLogger<DirectActionWorkerHost>.Instance,stop.Token);
+        try
+        {
+            await failed.Task.WaitAsync(TimeSpan.FromSeconds(15));await bao.UnsealAsync();
+            await recovered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally {stop.Cancel();await loop;}
+    }
     [Fact]
     public async Task TransitDecryptReadinessFailsClosedWithoutKey()
     {
