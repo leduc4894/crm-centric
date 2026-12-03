@@ -33,6 +33,12 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     [InlineData("direct_action_outbox", true)]
     [InlineData("direct_action_attempt", false)]
     [InlineData("direct_action_attempt", true)]
+    [InlineData("direct_action_worker_authority", false)]
+    [InlineData("direct_action_worker_authority", true)]
+    [InlineData("direct_action_grants", false)]
+    [InlineData("direct_action_grants", true)]
+    [InlineData("direct_action_grant_audit", false)]
+    [InlineData("direct_action_grant_audit", true)]
     public async Task RoleValidationRejectsMissingForcedRlsOrDirectPrivilege(string table, bool grant)
     {
         await using var owner = new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
@@ -49,6 +55,30 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.enqueue_direct_action(uuid,uuid,bigint,integer,uuid,uuid,bytea,text,uuid,bigint) TO {role}",owner);
         await grant.ExecuteNonQueryAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(()=>DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Theory]
+    [InlineData("platform.claim_direct_action(uuid,text,integer)")]
+    [InlineData("platform.read_direct_action_lease(uuid,uuid,uuid)")]
+    [InlineData("platform.permit_direct_action(uuid,uuid,uuid)")]
+    [InlineData("platform.set_direct_action_grant(uuid,uuid,integer,boolean,uuid)")]
+    [InlineData("platform.unchecked_permit_direct_action(uuid,uuid,uuid)")]
+    public async Task ApplicationRoleCannotGainActionAuthorityFunctions(string signature)
+    {
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true);
+        await using var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION {signature} TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner);await grant.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
+    }
+
+    [Fact]
+    public async Task AuthorityRollbackRefusesRemainingFunctionGrant()
+    {
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
+        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087200_DirectActionLeaseRead"));
+        Assert.Equal("DIRECT_ACTION_AUTHORITY_ROLLBACK_UNSAFE",error.MessageText);
     }
 
     [Fact]
@@ -154,7 +184,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_LEASE_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        Assert.Equal("DIRECT_ACTION_AUTHORITY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
     [Fact]
