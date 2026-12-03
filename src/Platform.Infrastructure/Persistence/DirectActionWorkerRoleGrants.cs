@@ -41,6 +41,23 @@ internal static class DirectActionWorkerRoleGrants
             AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
               WHERE n.nspname IN ('platform','integration','audit','crm','outbox') AND
               (pg_has_role(current_user,p.proowner,'MEMBER') OR (has_function_privilege(current_user,p.oid,'EXECUTE') AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL))))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p
+              CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+              JOIN pg_catalog.pg_roles r ON r.oid=acl.grantee
+              WHERE r.rolname=current_user AND acl.privilege_type='EXECUTE'
+                AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+              WHERE n.nspname='pg_catalog' AND p.proname IN ('pg_read_file','pg_read_binary_file','pg_ls_dir','pg_stat_file',
+                'lo_import','lo_export','pg_ls_logdir','pg_ls_waldir','pg_ls_archive_statusdir','pg_ls_tmpdir',
+                'pg_ls_replslotdir','pg_ls_logicalmapdir','pg_ls_logicalsnapdir') AND has_function_privilege(current_user,p.oid,'EXECUTE'))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+              WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND p.prosecdef
+                AND has_schema_privilege(current_user,n.oid,'USAGE') AND has_function_privilege(current_user,p.oid,'EXECUTE')
+                AND p.oid NOT IN (SELECT oid FROM allowed WHERE oid IS NOT NULL))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+              WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+                AND n.nspname NOT LIKE 'pg_temp_%' AND c.relkind IN ('r','p','v','m','f')
+                AND (pg_has_role(current_user,c.relowner,'MEMBER') OR has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
           """,connection);
         if(await cmd.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("DIRECT_ACTION_WORKER_ROLE_INVALID");
     }

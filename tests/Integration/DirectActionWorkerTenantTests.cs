@@ -29,6 +29,18 @@ public sealed class DirectActionWorkerTenantTests() : DefinitionEndpointFixture(
         var cs=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString;
         await using var worker=new NpgsqlConnection(cs);await worker.OpenAsync();
         await DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None);
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) TO {PostgresFixture.Quote(login)}");}
+        var fileError=await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None));
+        Assert.Equal("DIRECT_ACTION_WORKER_ROLE_INVALID",fileError.Message);
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"REVOKE EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) FROM {PostgresFixture.Quote(login)}");}
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,$"CREATE SCHEMA extra_worker_test; CREATE FUNCTION extra_worker_test.escalate() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'; GRANT USAGE ON SCHEMA extra_worker_test TO {PostgresFixture.Quote(login)}");}
+        var extraError=await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None));
+        Assert.Equal("DIRECT_ACTION_WORKER_ROLE_INVALID",extraError.Message);
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,"DROP SCHEMA extra_worker_test CASCADE");}
         await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
         {await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,$"GRANT SELECT ON integration.direct_action_outbox TO {PostgresFixture.Quote(login)}");}
         var error=await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectActionWorkerRoleGrants.ValidateSelfAsync(worker,CancellationToken.None));
