@@ -243,6 +243,21 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         finally {await fixture.DisposeAsync();}
     }
 
+    [Fact]
+    public async Task TransitOutageNoBusinessCommit()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            await fixture.SealForTestAsync();
+            var outbox=new DirectActionOutbox(new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity));
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"synthetic"u8.ToArray(),default);
+            Assert.False(prepared.Success);Assert.Null(prepared.Intent);Assert.NotEqual(Guid.Empty,prepared.CorrelationId);
+            Assert.Equal(0,await Count("crm.contacts",tenant));Assert.Equal(0,await Count("integration.direct_action_outbox",tenant));
+        }
+        finally {await fixture.DisposeAsync();}
+    }
+
     private async Task Seed(Guid connection)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);

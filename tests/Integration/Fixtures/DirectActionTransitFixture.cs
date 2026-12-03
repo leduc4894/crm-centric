@@ -22,6 +22,7 @@ public class DirectActionTransitFixture : IAsyncLifetime, IAsyncDisposable
         encryptIdentity = await CreateIdentity("action-encrypt", "action-transit/encrypt/action");
         decryptIdentity = await CreateIdentity("action-decrypt", "action-transit/decrypt/action");
     }
+    internal Task SealForTestAsync() => bao.SealAsync();
     protected Task RotateActionKeyAsync() => Configure("action-transit/keys/action/rotate", new { });
     private async Task Configure(string path, object body)
     {
