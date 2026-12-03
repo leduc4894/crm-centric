@@ -198,6 +198,45 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await tx.CommitAsync();Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
+    [Fact]
+    public async Task RestrictedSyntheticProducerCommitsBusinessAndEncryptedIntent()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);var login="action_fixture_"+Guid.NewGuid().ToString("N");var password=Guid.NewGuid().ToString("N");
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        { await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(login)}"); }
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync();
+            await PostgresFixture.ExecuteAsync(owner,$"""
+                CREATE FUNCTION platform.synthetic_action_business(p uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+                BEGIN
+                  IF nullif(current_setting('crm.tenant_id',true),'')::uuid IS DISTINCT FROM '{tenant:D}'::uuid THEN RAISE insufficient_privilege; END IF;
+                  INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES('{tenant:D}'::uuid,p,'synthetic');
+                END $f$;
+                REVOKE ALL ON FUNCTION platform.synthetic_action_business(uuid) FROM PUBLIC;
+                GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(login)};
+                GRANT EXECUTE ON FUNCTION platform.synthetic_action_business(uuid),platform.enqueue_direct_action(uuid,uuid,bigint,integer,uuid,uuid,bytea,text,uuid,bigint) TO {PostgresFixture.Quote(login)};
+                """);
+        }
+        var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            var outbox=new DirectActionOutbox(new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity));
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"synthetic-private"u8.ToArray(),default);Assert.True(prepared.Success);
+            var cs=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString;
+            await using var producer=new NpgsqlConnection(cs);await producer.OpenAsync();
+            await using(var denied=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox",producer)) {var ex=await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,ex.SqlState);}
+            await using(var tx=await producer.BeginTransactionAsync())
+            {
+                await SetTenant(producer,tx,tenant);
+                await using(var business=new NpgsqlCommand("SELECT platform.synthetic_action_business($1)",producer,tx)) {business.Parameters.AddWithValue(Guid.NewGuid());await business.ExecuteNonQueryAsync();}
+                var result=await outbox.EnqueueAsync(producer,tx,prepared.Intent!,default);Assert.Equal("created",result.Status);await tx.CommitAsync();
+            }
+            Assert.Equal(1,await Count("crm.contacts",tenant));Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        }
+        finally {await fixture.DisposeAsync();}
+    }
+
     private async Task Seed(Guid connection)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
