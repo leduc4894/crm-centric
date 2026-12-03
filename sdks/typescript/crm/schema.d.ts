@@ -938,6 +938,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DirectEventReceipt: {
+            /** Format: uuid */
+            inboxId: string;
+            /** @enum {string} */
+            status: "accepted" | "duplicate";
+        };
         DirectActionCatalogEntry: {
             /** @enum {string} */
             method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

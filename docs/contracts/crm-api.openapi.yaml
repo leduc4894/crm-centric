@@ -3106,8 +3106,100 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/direct-events:
+    post:
+      operationId: submitDirectEvent
+      tags:
+      - DirectEventIngress
+      security:
+      - directWebhookSignature: []
+      summary: Submit a signed event for a direct connection
+      description: 'Authenticate the exact request target, security headers and raw
+        body bytes using the direct-connection HMAC protocol. Tenant is derived from
+        the credential binding. A 202 receipt is returned only after durable commit;
+        it does not assert that a contact exists or that a workflow has completed. An
+        identical retry returns its original receipt; conflicting bytes or schema version
+        return 409. Generated typed SDK operations are intentionally omitted because
+        signing requires raw bytes: .NET consumers use DirectEventSender; TypeScript
+        consumers send raw signed HTTP. See DIRECT-EVENT-PROTOCOL.md.'
+      parameters:
+      - name: X-Connection-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])
+      - name: X-Webhook-Key-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+(?![\s\S])
+      - name: X-Event-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+(?![\s\S])
+      - name: X-Event-Timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)(?![\s\S])
+      - name: X-Event-Schema-Version
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]{0,8}(?![\s\S])
+      - name: X-Event-Signature
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^v1=[0-9a-f]{64}(?![\s\S])
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema:
+              $ref: direct-event.schema.json
+      responses:
+        '202':
+          description: Durably admitted or identical duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectEventReceipt'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
+    directWebhookSignature:
+      type: apiKey
+      in: header
+      name: X-Event-Signature
+      description: HMAC-SHA256 over the exact direct-event framing, security headers and raw body.
     bearerAuth:
       type: http
       scheme: bearer
@@ -3202,6 +3294,21 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    DirectEventReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - inboxId
+      - status
+      properties:
+        inboxId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - accepted
+          - duplicate
     DirectActionCatalogEntry:
       type: object
       additionalProperties: false

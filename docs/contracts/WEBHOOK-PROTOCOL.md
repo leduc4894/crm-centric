@@ -2,6 +2,8 @@
 
 Áp dụng cho `POST /api/v1/integrations/events`. HMAC là integration credential, không phải JWT của người dùng. Key trong fixture là dữ liệu test công khai; tuyệt đối không dùng trong môi trường triển khai.
 
+Direct connections use the separate [direct event ingress protocol](DIRECT-EVENT-PROTOCOL.md); this v1 framing and its installation credentials remain unchanged.
+
 ## Request và framing
 - TLS bắt buộc; `Content-Type: application/cloudevents+json`; UTF-8, không BOM; không compression (`Content-Encoding` absent/identity). Body tối đa 256 KiB; giới hạn được enforce trước JSON parse/HMAC buffering.
 - Headers bắt buộc, mỗi header đúng một giá trị: `X-Installation-Id` (UUID lowercase canonical), `X-Webhook-Key-Id` (`[A-Za-z0-9_-]{1,64}`), `X-Event-Id` (`[A-Za-z0-9._:-]{1,128}`), `X-Event-Timestamp` (Unix seconds decimal, không leading zero), `X-Event-Signature` (`v1=` + 64 lowercase hex).

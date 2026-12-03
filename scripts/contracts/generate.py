@@ -37,6 +37,47 @@ def run(command, *, cwd=None, reason='SDK_GENERATION_UNSUPPORTED'):
         raise RuntimeError(reason)
 
 
+def filter_sdk_contract(source):
+    """Exclude raw-byte signed ingress from typed clients without changing the public contract.
+
+    The pinned generators serialize typed objects and cannot preserve the exact
+    sender bytes covered by the webhook MAC.  The CRM .NET facade is the safe
+    sender.  Fail closed if the selected path's shape changes unexpectedly.
+    """
+    import yaml
+    try:
+        root = yaml.compose(source)
+        if not isinstance(root, yaml.MappingNode):
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        path_nodes = [v for k, v in root.value if k.value == 'paths']
+        if len(path_nodes) != 1 or not isinstance(path_nodes[0], yaml.MappingNode):
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        paths = path_nodes[0]
+        candidates = [(k, v) for k, v in paths.value if k.value == '/api/v1/integrations/direct-events']
+        if not candidates:
+            return source
+        if len(candidates) != 1:
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        key, node = candidates[0]
+        if not isinstance(node, yaml.MappingNode) or len(node.value) != 1 or node.value[0][0].value != 'post':
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        operation = node.value[0][1]
+        if not isinstance(operation, yaml.MappingNode) or [v.value for k, v in operation.value if k.value == 'operationId'] != ['submitDirectEvent']:
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        start = key.start_mark.index - key.start_mark.column
+        end = node.end_mark.index - node.end_mark.column
+        replacement = '  {}\n' if len(paths.value) == 1 else ''
+        filtered = source[:start] + replacement + source[end:]
+        before = yaml.safe_load(source)
+        after = yaml.safe_load(filtered)
+        del before['paths']['/api/v1/integrations/direct-events']
+        if before != after:
+            raise RuntimeError('SDK_GENERATION_UNSUPPORTED')
+        return filtered
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError):
+        raise RuntimeError('SDK_GENERATION_UNSUPPORTED') from None
+
+
 def generate(output_root):
     try:
         import yaml
@@ -52,9 +93,19 @@ def generate(output_root):
             raise RuntimeError('SDK_TOOLCHAIN_UNAVAILABLE')
     input_files = [CONTRACTS / f'{name}.openapi.yaml' for name, _, _ in CLIENTS]
     inputs = {path: ref_files(path, CONTRACTS) for path in input_files}
-    config_hash = hashlib.sha256(b''.join(p.read_bytes() for p in (TOOLCHAIN, ROOT / 'package.json', ROOT / 'package-lock.json', ROOT / '.npmrc', Path(__file__), ROOT / 'scripts/contracts/check.py', ROOT / 'tools/contracts/facades/ResponseMetadataHandler.cs', *(ROOT / 'tools/contracts/locks' / f'{namespace}.json' for _, _, namespace in CLIENTS)))).hexdigest()
+    config_hash = hashlib.sha256(b''.join(p.read_bytes() for p in (TOOLCHAIN, ROOT / 'package.json', ROOT / 'package-lock.json', ROOT / '.npmrc', Path(__file__), ROOT / 'scripts/contracts/check.py', ROOT / 'tools/contracts/facades/ResponseMetadataHandler.cs', ROOT / 'tools/contracts/facades/DirectEventSignedRequest.cs', *(ROOT / 'tools/contracts/locks' / f'{namespace}.json' for _, _, namespace in CLIENTS)))).hexdigest()
     with tempfile.TemporaryDirectory(prefix='crm-sdk-') as temporary:
         temp = Path(temporary)
+        # Isolated SDK input retains all referenced local files and removes only
+        # the direct-event typed operation; the canonical API is not modified.
+        sdk_contracts = temp / 'contracts'
+        sdk_contracts.mkdir()
+        for path in {path for closure in inputs.values() for path in closure}:
+            target = sdk_contracts / path.relative_to(CONTRACTS.resolve())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        sdk_crm = sdk_contracts / 'crm-api.openapi.yaml'
+        sdk_crm.write_text(filter_sdk_contract(sdk_crm.read_text()))
         ts_tool = temp / 'ts-tool'
         ts_tool.mkdir()
         for filename in ('package.json', 'package-lock.json', '.npmrc'):
@@ -75,14 +126,14 @@ def generate(output_root):
         for name, short, namespace in CLIENTS:
             ts = stage / 'sdks/typescript' / short
             ts.mkdir(parents=True)
-            run([str(executable), str(CONTRACTS / f'{name}.openapi.yaml'), '--empty-objects-unknown', '-o', str(ts / 'schema.d.ts')])
+            run([str(executable), str(sdk_contracts / f'{name}.openapi.yaml'), '--empty-objects-unknown', '-o', str(ts / 'schema.d.ts')])
             (ts / 'index.ts').write_text("import createClient from 'openapi-fetch';\nimport type { paths } from './schema.js';\nexport type { components, operations, paths } from './schema.js';\nexport function createApiClient(baseUrl: string) {\n  return createClient<paths>({ baseUrl, credentials: 'omit' });\n}\n")
             (ts / 'package.json').write_text(json.dumps({'name': f'@crm-centric/{short}-client', 'version': '0.3.0' if short == 'crm' else '0.1.0', 'type': 'module', 'main': 'dist/index.js', 'types': 'dist/index.d.ts', 'files': ['dist'], 'scripts': {'build': "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('schema.d.ts','dist/schema.d.ts')\""}, 'dependencies': {'openapi-fetch': config['openapiFetch']}}, indent=2) + '\n')
             (ts / 'tsconfig.json').write_text(json.dumps({'compilerOptions': {'target': 'ES2022', 'module': 'NodeNext', 'moduleResolution': 'NodeNext', 'strict': True, 'declaration': True, 'outDir': 'dist', 'skipLibCheck': False}, 'include': ['index.ts', 'schema.d.ts']}, indent=2) + '\n')
             cs = stage / 'sdks/dotnet' / namespace
             cs.parent.mkdir(parents=True, exist_ok=True)
             relative = cs.relative_to(stage).as_posix()
-            run(['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'DOTNET_CLI_HOME=/tmp', '-v', f'{CONTRACTS}:/input:ro', '-v', f'{stage}:/output', '-v', f'{tool}:/tool:ro', config['dotnetImage'], 'dotnet', '/tool/tools/net10.0/any/Corvus.Json.Cli.dll', 'openapi-client', f'/input/{name}.openapi.yaml', '--rootNamespace', namespace, '--outputPath', f'/output/{relative}'])
+            run(['docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'DOTNET_CLI_HOME=/tmp', '-v', f'{sdk_contracts}:/input:ro', '-v', f'{stage}:/output', '-v', f'{tool}:/tool:ro', config['dotnetImage'], 'dotnet', '/tool/tools/net10.0/any/Corvus.Json.Cli.dll', 'openapi-client', f'/input/{name}.openapi.yaml', '--rootNamespace', namespace, '--outputPath', f'/output/{relative}'])
             for generated_file in cs.rglob('*.cs'):
                 generated_file.write_bytes(generated_file.read_bytes().replace(b'\r\n', b'\n'))
             lock = cs / 'corvusjson-openapi.lock'
@@ -94,6 +145,8 @@ def generate(output_root):
             shutil.copyfile(ROOT / 'tools/contracts/locks' / f'{namespace}.json', cs / 'packages.lock.json')
             facade = (ROOT / 'tools/contracts/facades/ResponseMetadataHandler.cs').read_text()
             (cs / 'ResponseMetadataHandler.cs').write_text(facade.replace('__NAMESPACE__', namespace))
+            if short == 'crm':
+                shutil.copyfile(ROOT / 'tools/contracts/facades/DirectEventSignedRequest.cs', cs / 'DirectEventSignedRequest.cs')
             contract = CONTRACTS / f'{name}.openapi.yaml'
             provenance = {'contractSha256': digest(contract), 'inputHashes': {p.relative_to(CONTRACTS.resolve()).as_posix(): digest(p) for p in inputs[contract]}, 'configurationSha256': config_hash, 'corvusPackageSha256': config['corvusPackageSha256'], 'openapiTypescript': config['openapiTypescript']}
             for directory in (ts, cs):

@@ -44,7 +44,31 @@ class DirectEventEnvelopeTests(unittest.TestCase):
         self.assertIn('409', operation['responses'])
         self.assertIn('503', operation['responses'])
         published = yaml.safe_load((ROOT / 'docs/contracts/crm-api.openapi.yaml').read_text())
-        self.assertNotIn('/api/v1/integrations/direct-events', published['paths'])
+        published_operation = published['paths']['/api/v1/integrations/direct-events']['post']
+        self.assertEqual(operation['security'], published_operation['security'])
+        self.assertEqual(names, {p['name'] for p in published_operation['parameters']})
+        self.assertTrue(set(operation['responses']) <= set(published_operation['responses']))
+
+    def test_published_ingress_schema_references_validate_consumer_examples(self):
+        import yaml
+        api_file = ROOT / 'docs/contracts/crm-api.openapi.yaml'
+        api = yaml.safe_load(api_file.read_text())
+        operation = api['paths']['/api/v1/integrations/direct-events']['post']
+        request_ref = operation['requestBody']['content']['application/cloudevents+json']['schema']['$ref']
+        request_schema = json.loads((api_file.parent / request_ref).resolve(strict=True).read_text())
+        request = Draft202012Validator(request_schema, format_checker=FormatChecker())
+        event = {'specversion': '1.0', 'id': 'evt-1', 'source': 'urn:test', 'type': 'registered',
+                 'time': '2026-12-01t12:00:00z', 'data': {'email': 'person@example.test'}}
+        self.assertTrue(request.is_valid(event))
+        self.assertFalse(request.is_valid({**event, 'extension': True}))
+        response_ref = operation['responses']['202']['content']['application/json']['schema']['$ref']
+        self.assertTrue(response_ref.startswith('#/'))
+        schema = api
+        for segment in response_ref[2:].split('/'):
+            schema = schema[segment.replace('~1', '/').replace('~0', '~')]
+        receipt = Draft202012Validator(schema, format_checker=FormatChecker())
+        self.assertTrue(receipt.is_valid({'inboxId': '00000000-0000-4000-8000-000000000001', 'status': 'accepted'}))
+        self.assertFalse(receipt.is_valid({'inboxId': '00000000-0000-4000-8000-000000000001', 'status': 'pending'}))
 
     def test_catalog_contract_is_scoped_and_versioned(self):
         import yaml
