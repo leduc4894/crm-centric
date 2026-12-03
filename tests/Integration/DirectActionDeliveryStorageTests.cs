@@ -150,4 +150,35 @@ public sealed class DirectActionDeliveryStorageTests() : DefinitionEndpointFixtu
         foreach(var v in new object[]{tenant,action,lease,permitId,Guid.NewGuid()})retry.Parameters.AddWithValue(v);
         Assert.Equal("unsafe",await retry.ExecuteScalarAsync());await tx.CommitAsync();
     }
+    [Fact]
+    public async Task ClaimRejectsPendingActionWithPreviousPermit()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        var connection=Guid.NewGuid(); var action=Guid.NewGuid();
+        await using var tx=await c.BeginTransactionAsync();
+        await using(var tenantCmd=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){tenantCmd.Parameters.AddWithValue(tenant.ToString());await tenantCmd.ExecuteNonQueryAsync();}
+        await using(var auth=new NpgsqlCommand("INSERT INTO integration.direct_action_worker_authority(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",c,tx)){auth.Parameters.AddWithValue(tenant);auth.Parameters.AddWithValue(db.MigrationRole);await auth.ExecuteNonQueryAsync();}
+        foreach(var sql in new[]{
+            "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')",
+            "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,delivery_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/receive','/email','{}','{}','receiver_idempotent',86400)",
+            "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+        {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+        await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+        await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')",c,tx)) {foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+        Guid lease;
+        await using(var claim=new NpgsqlCommand("SELECT lease_token FROM platform.claim_direct_action($1,'fixture',30)",c,tx)){claim.Parameters.AddWithValue(tenant);lease=(Guid)(await claim.ExecuteScalarAsync())!;}
+        Guid permitId;
+        await using(var permit=new NpgsqlCommand("SELECT status,permit_id FROM platform.permit_direct_action($1,$2,$3)",c,tx)){foreach(var v in new[]{tenant,action,lease})permit.Parameters.AddWithValue(v);await using var reader=await permit.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal("permitted",reader.GetString(0));permitId=reader.GetGuid(1);}
+        // A pre-upgrade automatic retry can be leased with an earlier attempt already recorded.
+        await using(var legacyLease=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='leased' WHERE tenant_id=$1 AND id=$2",c,tx)){legacyLease.Parameters.AddWithValue(tenant);legacyLease.Parameters.AddWithValue(action);await legacyLease.ExecuteNonQueryAsync();}
+        await using(var release=new NpgsqlCommand("SELECT platform.finish_direct_action_before_permit($1,$2,$3,'pending',$4)",c,tx))
+        {foreach(var v in new[]{tenant,action,lease,Guid.NewGuid()})release.Parameters.AddWithValue(v);Assert.Equal(false,await release.ExecuteScalarAsync());}
+        await using(var checkUnknown=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",c,tx)){checkUnknown.Parameters.AddWithValue(tenant);checkUnknown.Parameters.AddWithValue(action);Assert.Equal("outcome_unknown",await checkUnknown.ExecuteScalarAsync());}
+        // Simulate a legacy confirmed-not-applied/pending row, and ensure claim will not resend it.
+        await using(var legacy=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='pending',lease_token=NULL,lease_until=NULL,lease_worker=NULL WHERE tenant_id=$1 AND id=$2",c,tx)){legacy.Parameters.AddWithValue(tenant);legacy.Parameters.AddWithValue(action);await legacy.ExecuteNonQueryAsync();}
+        await using(var claimAgain=new NpgsqlCommand("SELECT count(*) FROM platform.claim_direct_action($1,'fixture',30)",c,tx)){claimAgain.Parameters.AddWithValue(tenant);Assert.Equal(0L,await claimAgain.ExecuteScalarAsync());}
+        await using(var legacyPermit=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='leased',lease_token=$3,lease_until=clock_timestamp()+interval '30 seconds' WHERE tenant_id=$1 AND id=$2",c,tx)){legacyPermit.Parameters.AddWithValue(tenant);legacyPermit.Parameters.AddWithValue(action);legacyPermit.Parameters.AddWithValue(lease);await legacyPermit.ExecuteNonQueryAsync();}
+        await using(var secondPermit=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx)){foreach(var v in new[]{tenant,action,lease})secondPermit.Parameters.AddWithValue(v);Assert.Equal("fencing_required",await secondPermit.ExecuteScalarAsync());}
+        await tx.CommitAsync();
+    }
 }

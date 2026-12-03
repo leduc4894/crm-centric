@@ -96,7 +96,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 permitCommitStarted = status == "permitted";
                 await tx.CommitAsync(ct);
             }
-            if(status=="expired") return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN");
+            if(status is "expired" or "fencing_required") return Fail("outcome_unknown","DIRECT_ACTION_OUTCOME_UNKNOWN");
             if(status!="permitted" || permit is null) return Fail(status=="inactive"?"inactive":"unavailable",status=="inactive"?"CONNECTION_INACTIVE":"DIRECT_ACTION_LEASE_UNAVAILABLE");
             DateTimeOffset? latestSocketStart=null;
             if(action.Guarantee=="receiver_idempotent")

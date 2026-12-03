@@ -46,7 +46,7 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
         using var foreign=await Send(HttpMethod.Get,path,subject:"other",selected:other.ToString(),scope:"integrations.install");Assert.Equal(HttpStatusCode.NotFound,foreign.StatusCode);
         await using(var c=new NpgsqlConnection(db.MigrationConnectionString)) {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}await using var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='outcome_unknown' WHERE tenant_id=$1 AND id=$2",c,tx);mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();await using var attempt=new NpgsqlCommand("INSERT INTO integration.direct_action_attempt(tenant_id,action_id,attempt,permit_id,result,correlation_id,finished_at) VALUES($1,$2,1,gen_random_uuid(),'outcome_unknown',gen_random_uuid(),clock_timestamp())",c,tx);attempt.Parameters.AddWithValue(tenant);attempt.Parameters.AddWithValue(action);await attempt.ExecuteNonQueryAsync();await tx.CommitAsync();}
         var reconcile=path+"/reconciliation";var key=Guid.NewGuid().ToString("D");
-        const string body="{\"outcome\":\"confirmed_not_applied\",\"reason\":\"Verified with receiver\"}";
+        const string body="{\"outcome\":\"confirmed_success\",\"reason\":\"Verified with receiver\"}";
         var secondKey=Guid.NewGuid().ToString("D");
         var racers=await Task.WhenAll(Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[key],scope:"integrations.install"),Send(HttpMethod.Post,reconcile,body,match:["\"v2\""],idempotencyKeys:[secondKey],scope:"integrations.install"));
         using var first=racers[0];using var second=racers[1];
@@ -71,5 +71,29 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
         using var noMatch=await Send(HttpMethod.Post,path,body,scope:"integrations.install");Assert.Equal(HttpStatusCode.PreconditionRequired,noMatch.StatusCode);
         using var noKey=await Send(HttpMethod.Post,path,body,match:["\"v1\""],scope:"integrations.install");Assert.Equal(HttpStatusCode.BadRequest,noKey.StatusCode);
         using var missing=await Send(HttpMethod.Post,path,body,match:["\"v1\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");Assert.Equal(HttpStatusCode.NotFound,missing.StatusCode);
+    }
+    [Theory]
+    [InlineData(1,false)]
+    [InlineData(5,false)]
+    [InlineData(1,true)]
+    public async Task ConfirmedNotAppliedCannotRescheduleWithoutOldPermitFence(int attempts,bool aged)
+    {
+        var action=Guid.NewGuid();var connection=Guid.NewGuid();
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();
+            await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}
+            foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')", "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+            {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+            await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+            await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c2VjcmV0')",c,tx)){foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+            for(var i=1;i<=attempts;i++) {await using var attempt=new NpgsqlCommand("INSERT INTO integration.direct_action_attempt(tenant_id,action_id,attempt,permit_id,created_at) VALUES($1,$2,$3,gen_random_uuid(),clock_timestamp()-make_interval(hours=>$4))",c,tx);attempt.Parameters.AddWithValue(tenant);attempt.Parameters.AddWithValue(action);attempt.Parameters.AddWithValue(i);attempt.Parameters.AddWithValue(aged?25:0);await attempt.ExecuteNonQueryAsync();}
+            await using(var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='outcome_unknown' WHERE tenant_id=$1 AND id=$2",c,tx)){mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();}
+            await tx.CommitAsync();
+        }
+        var path=$"/api/v1/integrations/actions/{action:D}";const string body="{\"outcome\":\"confirmed_not_applied\",\"reason\":\"Verified with receiver\"}";
+        using var response=await Send(HttpMethod.Post,path+"/reconciliation",body,match:["\"v2\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");
+        await Problem(response,HttpStatusCode.Conflict,"ACTION_RECONCILIATION_FENCING_REQUIRED");
+        using var read=await Send(HttpMethod.Get,path,scope:"integrations.install");Assert.Equal(HttpStatusCode.OK,read.StatusCode);using var json=JsonDocument.Parse(await read.Content.ReadAsStringAsync());Assert.Equal("outcome_unknown",json.RootElement.GetProperty("state").GetString());Assert.Equal(0,await Count("integration.direct_action_reconciliation",tenant));
     }
 }
