@@ -1,0 +1,35 @@
+using System.Text;
+using Integration.Fixtures;
+using Platform.Infrastructure.Secrets;
+using Xunit;
+
+namespace Integration;
+
+public sealed class DirectActionOutboxTests : DirectActionTransitFixture
+{
+    [Fact]
+    public async Task CiphertextSwapAcrossTenantOrActionFailsAuthentication()
+    {
+        var tenant = Guid.NewGuid(); var connection = Guid.NewGuid(); var action = Guid.NewGuid();
+        var transit = new DirectActionTransit(encryptIdentity, decryptIdentity);
+        var payload = Encoding.UTF8.GetBytes("synthetic-action-payload");
+        var cipher = await transit.EncryptAsync(tenant, connection, action, 1, payload, default);
+        Assert.True(cipher.Success); Assert.NotNull(cipher.Ciphertext);
+        var decoded = await transit.DecryptAsync(tenant, connection, action, 1, cipher.Ciphertext!, default);
+        Assert.True(decoded.Success); Assert.Equal(payload, decoded.Plaintext);
+        foreach (var (t,c,a,v) in new[] { (Guid.NewGuid(),connection,action,1), (tenant,Guid.NewGuid(),action,1), (tenant,connection,Guid.NewGuid(),1), (tenant,connection,action,2) })
+        {
+            var swapped = await transit.DecryptAsync(t,c,a,v,cipher.Ciphertext!,default);
+            Assert.False(swapped.Success); Assert.Null(swapped.Plaintext); Assert.NotEqual(Guid.Empty,swapped.CorrelationId);
+        }
+    }
+
+    [Fact]
+    public async Task NoFallbackIfKeyUnavailable()
+    {
+        var transit = new DirectActionTransit(encryptIdentity, decryptIdentity);
+        await bao.SealAsync();
+        var result = await transit.EncryptAsync(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, "sensitive"u8.ToArray(), default);
+        Assert.False(result.Success); Assert.Null(result.Ciphertext); Assert.NotEqual(Guid.Empty,result.CorrelationId);
+    }
+}
