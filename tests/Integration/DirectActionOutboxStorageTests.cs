@@ -180,6 +180,24 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         finally {await fixture.DisposeAsync();}
     }
 
+    [Fact]
+    public async Task ActiveWorkBlocksPurgeAndTerminalTombstoneSurvives()
+    {
+        var connection=Guid.NewGuid();var op=Guid.NewGuid();var action=Guid.NewGuid();await Seed(connection);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+        Assert.Equal("created",(await Enqueue(c,tx,tenant,connection,op,action,new byte[32])).status);
+        async Task<string> Purge() {await using var cmd=new NpgsqlCommand("SELECT platform.purge_direct_action_payload($1,$2)",c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(action);return Assert.IsType<string>(await cmd.ExecuteScalarAsync());}
+        Assert.Equal("blocked",await Purge());
+        await using(var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='succeeded',purge_after=clock_timestamp()-interval '1 day',retention_hold=true WHERE (tenant_id,id)=($1,$2)",c,tx)) {mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();}
+        Assert.Equal("blocked",await Purge());
+        await using(var replay=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET retention_hold=false,replay_pending=true WHERE (tenant_id,id)=($1,$2)",c,tx)) {replay.Parameters.AddWithValue(tenant);replay.Parameters.AddWithValue(action);await replay.ExecuteNonQueryAsync();}
+        Assert.Equal("blocked",await Purge());
+        await using(var release=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET retention_hold=false,replay_pending=false WHERE (tenant_id,id)=($1,$2)",c,tx)) {release.Parameters.AddWithValue(tenant);release.Parameters.AddWithValue(action);await release.ExecuteNonQueryAsync();}
+        Assert.Equal("purged",await Purge());Assert.Equal("already_purged",await Purge());
+        Assert.Equal(("duplicate",action),(await Enqueue(c,tx,tenant,connection,op,Guid.NewGuid(),new byte[32])));
+        await tx.CommitAsync();Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+
     private async Task Seed(Guid connection)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
