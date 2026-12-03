@@ -30,6 +30,11 @@ internal static class TenantEndpointTransaction
             {
                 await Task.Delay(25 * (attempt + 1), context.RequestAborted);
             }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation && ex.MessageText == "DIRECT_CONNECTION_RETIRED")
+            {
+                if (!context.Response.HasStarted) await OperationalErrors.WriteProblemAsync(context, 409, "DIRECT_CONNECTION_STATE_CONFLICT", context.RequestAborted);
+                return;
+            }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidDataException)
             {
                 if (!context.Response.HasStarted) await OperationalErrors.WriteProblemAsync(context, 503, storeError, context.RequestAborted);

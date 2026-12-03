@@ -57,14 +57,17 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
     [Fact]
     public async Task ListMigrationRollbackAndUpgradePreserveConnections()
     {
-        using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
         await owner.OpenAsync();
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var context = new PlatformDbContext(options);
         var migrator = context.GetService<IMigrator>();
+        // Create the fixture before subscription revision backfill exists; later
+        // migrations deliberately refuse to roll back across retained revisions.
+        await migrator.MigrateAsync("20261201062000_DirectConnectionList");
+        using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         await migrator.MigrateAsync("20261201061000_DirectProbeRevocationFence");
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
         await migrator.MigrateAsync();
@@ -148,7 +151,26 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var connectionIndex = Array.IndexOf(applied, "20261201049000_DirectConnections");
         Assert.True(connectionIndex > 0);
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[connectionIndex - 1]));
-        Assert.Equal("DIRECT_CONNECTION_ROLLBACK_UNSAFE", rollback.MessageText);
+        Assert.Equal("DIRECT_SUBSCRIPTION_REVISION_ROLLBACK_UNSAFE", rollback.MessageText);
+        Assert.Equal(1, await Count("integration.direct_connections", tenant));
+    }
+
+    [Fact]
+    public async Task Direct_connection_migration_rejects_rollback_with_a_retained_draft()
+    {
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
+        await using var context = new PlatformDbContext(options);
+        var migrator = context.GetService<IMigrator>();
+        // Keep later revision fences out of this test so it reaches the 490 fence.
+        await migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads");
+        using var draft = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
+        var applied = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
+        var index = Array.IndexOf(applied, "20261201049000_DirectConnections"); Assert.True(index > 0);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(applied[index - 1]));
+        Assert.Equal("DIRECT_CONNECTION_ROLLBACK_UNSAFE", error.MessageText);
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }
 
@@ -167,7 +189,9 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var location = draft.Headers.Location!.ToString();
         using var before = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
         await Problem(before, HttpStatusCode.ServiceUnavailable, "DIRECT_CONNECTION_UNAVAILABLE");
-        await migrator.MigrateAsync();
+        // Exercise only the member-read migration: later subscription migrations
+        // deliberately refuse rollback once this draft has a revision row.
+        await migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads");
         using var after = await Send(HttpMethod.Get, location, subject: "agent", scope: Scope);
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
         Assert.Equal(await draft.Content.ReadAsStringAsync(), await after.Content.ReadAsStringAsync());

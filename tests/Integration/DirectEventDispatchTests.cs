@@ -194,9 +194,9 @@ public sealed class DirectEventDispatchTests() : DefinitionEndpointFixture(durab
             var pending=Run(late,lateTx,"INSERT INTO integration.direct_event_work(tenant_id,inbox_id,workflow_id,workflow_version) VALUES($1,$2,$3,1)",tenant,two,Guid.NewGuid());
             var deadline=DateTime.UtcNow.AddSeconds(10);bool blocked=false;
             while(DateTime.UtcNow<deadline){await using var q=new NpgsqlCommand("SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=$1",c,purge);q.Parameters.AddWithValue(late.ProcessID);blocked=(await q.ExecuteScalarAsync()) is true;if(blocked)break;Assert.False(pending.IsCompleted);await Task.Delay(20);}
-            Assert.True(blocked);await purge.CommitAsync();
+            Assert.True(blocked);await purge.CommitAsync();await insertion.CommitAsync();
             var blockedError=await Assert.ThrowsAsync<PostgresException>(()=>pending);Assert.Equal("EVENT_PAYLOAD_EXPIRED",blockedError.MessageText);
-            await lateTx.RollbackAsync();await insertion.CommitAsync();
+            await lateTx.RollbackAsync();
         }
         await using(var check=await c.BeginTransactionAsync())
         {

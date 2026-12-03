@@ -209,6 +209,8 @@ public sealed class DirectCredentialProvisioner(NpgsqlDataSource apiDatabase, Np
             }
         }
         catch (UnauthorizedAccessException) { return new("failed", "DIRECT_CREDENTIAL_FORBIDDEN", correlation); }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation && ex.MessageText == "DIRECT_CONNECTION_RETIRED")
+        { return new("conflict", "DIRECT_CONNECTION_STATE_CONFLICT", correlation); }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
         {
             if (commitPending && operation!=Guid.Empty)

@@ -460,6 +460,10 @@ public sealed class DirectCredentialLiveRouteTests : DefinitionEndpointFixture
                 Assert.Equal(HttpStatusCode.OK,disabled.StatusCode);
             using (var retired=await Call(HttpMethod.Delete,"/credentials/inbound-hmac","\"v10\"",Guid.NewGuid().ToString()))
                 Assert.Equal(HttpStatusCode.Accepted,retired.StatusCode);
+            using (var stopped=await Call(HttpMethod.Post,"/retire","\"v11\""))
+                Assert.Equal(HttpStatusCode.OK,stopped.StatusCode);
+            using (var deniedRetired=await Call(HttpMethod.Put,"/credentials/inbound-hmac","\"v12\"",Guid.NewGuid().ToString(),newBody))
+                await Problem(deniedRetired,HttpStatusCode.Conflict,"DIRECT_CONNECTION_STATE_CONFLICT");
             await using (var owner=new NpgsqlConnection(db.MigrationConnectionString))
             {
                 await owner.OpenAsync();

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Platform.Infrastructure.Secrets;
 using Platform.Infrastructure.Integrations;
+using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration;
@@ -168,6 +169,17 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
         }
     }
 
+    private async Task LimitMigrationsBeforeSubscriptionAsync()
+    {
+        // Reach the credential rollback fence without crossing the independent
+        // subscription revision fence that applies after a connection exists.
+        await using var setup = new NpgsqlConnection(postgres.MigrationConnectionString);
+        await setup.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(setup,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        await context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync("20261201069000_DirectInboxStorage");
+    }
+
     private async Task<(Guid Connection, OpenBaoIdentity Identity)> DirectSetupAsync()
     {
         var connection = (Guid)(await Sql("SELECT platform.create_direct_connection($1,'Trading','https://example.test','issuer','subject','test')", tenant))!;
@@ -293,6 +305,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
     [Fact]
     public async Task DowngradeWithPublishedSecretNeverDropsBinding()
     {
+        await LimitMigrationsBeforeSubscriptionAsync();
         var (connection, identity)=await DirectSetupAsync(); using(identity)
         {
             var direct=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
@@ -405,9 +418,18 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             var failed = await staleService.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),2,value,default);
             Assert.Equal("failed", failed.State);
             var op = failed.OperationId!.Value;
+            Assert.Equal("retired", await Sql("SELECT status FROM platform.retire_direct_connection($1,$2,3,'issuer','subject','test')",tenant,connection));
+            Assert.Equal(0L, await Sql("SELECT count(*) FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND status='active'",tenant,connection));
+            var deniedWrite = await service.SaveAsync("issuer","subject",tenant,connection,"inbound-hmac",Guid.NewGuid(),4,value,default);
+            Assert.Equal("conflict",deniedWrite.State); Assert.Equal("DIRECT_CONNECTION_STATE_CONFLICT",deniedWrite.Reason); Assert.Null(deniedWrite.OperationId);
+            using (var deny = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-cleaner", new { policy = $"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"deny\"] }}" })) deny.EnsureSuccessStatusCode();
+            Assert.Equal("retry_required", await cleanup.SweepAsync(tenant, connection, published.OperationId.Value, default));
+            using (var allow = await admin.PostAsJsonAsync("v1/sys/policies/acl/direct-cleaner", new { policy = $"path \"secret/destroy/direct/{tenant:D}/{connection:D}/*\" {{ capabilities = [\"update\"] }}" })) allow.EnsureSuccessStatusCode();
+            Assert.Equal("cleaned", await cleanup.SweepAsync(tenant, connection, published.OperationId.Value, default));
+            Assert.Equal(SecretStatus.NotFound, (await store.ReadAsync(published.OperationId.Value, default)).Status);
             using (var erase = await admin.DeleteAsync($"v1/secret/metadata/direct/{tenant:D}/{connection:D}/inbound-hmac/{op:D}")) erase.EnsureSuccessStatusCode();
             var page = await cleanup.SweepPageAsync(tenant, null, 10, default);
-            Assert.Equal(1, page.Processed);
+            Assert.Equal(2, page.Processed);
             Assert.Equal(SecretStatus.Success, (await store.CreateAsync(op,value,default)).Status);
             Assert.Equal("cleaned", await cleanup.SweepAsync(tenant, connection, op, default));
             Assert.Equal(SecretStatus.NotFound, (await store.ReadAsync(op,default)).Status);
@@ -553,6 +575,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
     [Fact]
     public async Task RollbackCannotDiscardRetiredCredentialHistory()
     {
+        await LimitMigrationsBeforeSubscriptionAsync();
         var (connection,identity)=await DirectSetupAsync(); using(identity)
         {
             var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);
@@ -764,6 +787,7 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
     [Fact]
     public async Task RevocationLedgerBlocksUnsafeRollback()
     {
+        await LimitMigrationsBeforeSubscriptionAsync();
         var (connection,identity)=await DirectSetupAsync(); using(identity)
         {
             var store=new OpenBaoDirectSecretStore(identity,tenant,connection,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance);

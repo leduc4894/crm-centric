@@ -145,6 +145,15 @@ public sealed class DirectConnectionLifecycleTests() : DefinitionEndpointFixture
     [Fact]
     public async Task Downgrade_refuses_to_erase_activated_connection_history()
     {
+        // Exercise the lifecycle downgrade itself before later subscription
+        // revisions introduce their own independent rollback fence.
+        await using (var setup = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await setup.OpenAsync();
+            await using var before = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(setup,
+                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            await before.GetService<IMigrator>().MigrateAsync("20261201066000_DirectActionCatalog");
+        }
         using var created = await Send(HttpMethod.Post, BasePath, "{\"name\":\"LMS\",\"baseUrl\":\"https://lms.example.test\"}", scope: Scope);
         using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var id = json.RootElement.GetProperty("id").GetGuid();
