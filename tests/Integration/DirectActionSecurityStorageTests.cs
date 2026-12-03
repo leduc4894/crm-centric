@@ -55,6 +55,20 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx);foreach(var value in new[]{tenantId,action,lease})cmd.Parameters.AddWithValue(value);
         var status=(string)(await cmd.ExecuteScalarAsync())!;await tx.CommitAsync();return status;
     }
+    [Fact] public async Task WorkerRecoversExpiredSendingWithoutIssuingAnotherPermit()
+    {
+        var (_,action)=await Seed(); var lease=await Claim(action); Assert.Equal("permitted",await Permit(action,lease,tenant));
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+        await using(var expire=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",c,tx))
+        {expire.Parameters.AddWithValue(tenant);expire.Parameters.AddWithValue(action);await expire.ExecuteNonQueryAsync();}
+        await using(var recover=new NpgsqlCommand("SELECT platform.recover_direct_action_batch($1,10)",c,tx))
+        {recover.Parameters.AddWithValue(tenant);Assert.Equal(1,await recover.ExecuteScalarAsync());}
+        await using(var state=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",c,tx))
+        {state.Parameters.AddWithValue(tenant);state.Parameters.AddWithValue(action);Assert.Equal("outcome_unknown",await state.ExecuteScalarAsync());}
+        await using(var claim=new NpgsqlCommand("SELECT count(*) FROM platform.claim_direct_action($1,'fixture',30)",c,tx))
+        {claim.Parameters.AddWithValue(tenant);Assert.Equal(0L,await claim.ExecuteScalarAsync());}
+        await tx.CommitAsync();
+    }
     [Fact] public async Task DisableBeforePermitPreventsSend()
     {
         var (connection,action)=await Seed();var lease=await Claim(action);

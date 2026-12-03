@@ -18,7 +18,8 @@ internal static class DirectActionWorkerRoleGrants
             'platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid)',
             'platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid)',
             'platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid)',
-            'platform.recover_direct_action(uuid,uuid)']::text[])),
+            'platform.recover_direct_action(uuid,uuid)',
+            'platform.recover_direct_action_batch(uuid,integer)']::text[])),
           allowed AS (SELECT pg_catalog.to_regprocedure(signature)::oid AS oid FROM required)
           SELECT current_user=session_user
             AND EXISTS(SELECT FROM pg_catalog.pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin
