@@ -1,0 +1,17 @@
+# Wave 3 direct event compatibility disposition — 2026-12-03
+
+Status: review required; not an actual-base compatibility pass, release approval or permission to retire installation v1. See [ADR-024](../architecture/14-ADR-024-DIRECT-EVENTS-DRAFT.md), [ADR-022](../architecture/12-ADR-022-INSTALLATION-PROTOCOL-DRAFT.md), [direct protocol](../contracts/DIRECT-EVENT-PROTOCOL.md) and [handoff](../handoff/2026-12-03-direct-inbox-protection-handoff.md).
+
+## Actual-base result
+
+`origin/main` was `dd5dca5720ee6ddea0dc005ccad2be6b93b151a6`. On HEAD `61b06dd`, `.venv/bin/python scripts/contracts/compatibility.py --base-ref origin/main` exited 1 with `SCHEMA_COMPATIBILITY_REVIEW_REQUIRED`. The gate stopped on seven newly added standalone JSON schemas (direct connection create, direct credential write, direct event, installation challenge request and response, outbound credential proof request and receipt), before its OpenAPI, security, SDK and consumer phases. Existing standalone schemas were not removed or modified; an added schema requires review, not an automatic breaking finding.
+
+An independent manual comparison with pinned oasdiff 1.37.0 returned exit 1 and nine ERROR findings for existing installation v1: `Idempotency-Key` became required for installation POST; its 202 receipt no longer requires six previously required fields; installation detail and list item schemas changed to `oneOf`. These changes predate direct ingress and are governed by ADR-022. Their presence means actual-base compatibility cannot be described as established. ADR-022 still requires consumer-owner coordination, cutover and rollback evidence; a local contract fixture is not that approval.
+
+The same oasdiff command comparing the immediately preceding direct-event contract at `9df114b` to the current contract returned exit 0 `[]`. This is a scoped direct-ingress result only; it does not override actual-base compatibility. The security predicate also detects the direct-only addition because `directWebhookSignature` is a new security scheme and the route does not use the old installation `webhookSignature` scheme. An independent HMAC/tenant binding security disposition is required; do not rename schemes or bypass checks to obtain a passing result.
+
+## Evidence and outstanding gates
+
+Focused `test_installation_receipt.py` passed 5/5, including frozen legacy and new receipt fixtures. The prior old packaged-consumer test passed 1/1; the new packaged .NET direct sender reached a local TLS host backed by PostgreSQL and OpenBao and returned accepted then duplicate 202. These results do not establish that deployed consumer owners approved the installation cutover, and the official actual-base gate did not reach its own SDK/consumer phases.
+
+Before release: independently review the seven schemas and the direct HMAC security model, enumerate deployed installation consumers and owners, obtain the required coordination and approval for ADR-022, demonstrate old/new consumers against the actual-base candidate, and provide concrete migration, accepted-work preservation and rollback evidence. Re-run the official compatibility gate without bypassing or reclassifying it merely to pass. Also resolve the documented static leap-second table maintenance limitation, official patched OpenBao gate, security scan disposition and all repository acceptance drills. Full restore and remote DemoModule remain separate P0/Wave 5 gates.

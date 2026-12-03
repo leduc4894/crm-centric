@@ -1,6 +1,6 @@
 # Direct inbox dedup key: candidate operator boundary
 
-Status: implementation and policy review in progress. Do not provision production or enable ingress until security review, the official patched OpenBao release, and all deployment gates are satisfied. The current implementation has no direct-event endpoint.
+Status: implementation and policy review in progress. Do not provision production or enable ingress until security review, the official patched OpenBao release, and all deployment gates are satisfied. A direct-event endpoint is implemented and conditionally enabled; production provisioning and rollout are not approved.
 
 Direct event dedup needs an independent, long-lived secret. A restricted operator provisions a cryptographically random key of at least 32 bytes once at the dedicated OpenBao KV v2 path `secret/data/platform/direct-inbox-dedup/v1`, with create-and-set protection. Only the read-only dedup workload identity should read this path; it must not write, delete, list other secrets, or administer policies. The value is base64-encoded under `value`; no credentials, key bytes, payload, or secret-bearing shell arguments may enter logs, terminal history, configuration, test artifacts or source control. The workload rejects KV versions other than 1, missing key, short key and provider failure. No worker creates or replaces keys.
 
