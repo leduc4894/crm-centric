@@ -39,7 +39,7 @@ internal static class DirectInboxAppRoleGrants
                       has_any_column_privilege(r.rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) OR
                 EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                   WHERE ((n.nspname='integration' AND p.proname IN ('probe_direct_inbox','admit_direct_inbox','lock_direct_inbox_authority','backfill_direct_projection','enqueue_direct_projection','rotate_direct_inbox_payload')) OR
-                    (n.nspname='platform' AND p.proname IN ('ingress_direct_inbox_probe','ingress_direct_inbox_admit','dispatch_direct_event_claim','dispatch_direct_event_payload','dispatch_direct_event_complete')))
+                    (n.nspname='platform' AND p.proname IN ('ingress_direct_inbox_probe','ingress_direct_inbox_admit','dispatch_direct_event_claim','dispatch_direct_event_payload','dispatch_direct_event_complete','claim_direct_projection','read_direct_projection','publish_direct_projection')))
                     AND (pg_has_role(r.rolname,p.proowner,'MEMBER') OR has_function_privilege(r.rolname,p.oid,'EXECUTE')))
               )
             ) AND NOT EXISTS (

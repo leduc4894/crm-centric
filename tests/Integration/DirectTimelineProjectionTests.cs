@@ -1,3 +1,8 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Platform.Infrastructure.Secrets;
+using Platform.Infrastructure.Integrations;
 using System.Net;
 using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
@@ -49,6 +54,135 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
     private Task<object?> Admit(NpgsqlConnection c, Guid inbox, byte identity) => Sql(c, """
         SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,'vault:v1:synthetic')
         """, tenant, connection, reference, inbox, Enumerable.Repeat(identity,32).ToArray(), new byte[32]);
+
+    [Theory]
+    [InlineData("invalid","EMAIL_INVALID")]
+    [InlineData("unknown@example.test","CONTACT_UNKNOWN")]
+    public Task UnknownOrInvalidEmailRemainsReviewWithoutContactWrite(string email,string expected) =>
+        PrepareScenario(email,expected);
+
+    [Fact]
+    public Task ExactLookupIgnoresSubstringAndOtherTenant() => PrepareScenario("person@example.test","CONTACT_UNKNOWN");
+
+    [Fact]
+    public Task CatalogRevisionUsesAdmissionSnapshot() => PrepareScenario("match@example.test","CANDIDATE_FOUND",replaceCatalog:true);
+
+    [Fact]
+    public Task TransitUnavailableLeavesLeaseRecoverable() => PrepareScenario("match@example.test","CANDIDATE_FOUND",outage:true);
+
+    [Fact]
+    public Task NoPayloadOrEmailInLogs() => PrepareScenario("match@example.test","CANDIDATE_FOUND");
+
+    private async Task PrepareScenario(string email,string expected,bool replaceCatalog=false,bool outage=false)
+    {
+        await using var c=await Open();
+        await Seed(c);
+        await using var bao=new DirectInboxTransitFixture();
+        await bao.InitializeAsync();
+        var transit=new DirectInboxTransit(bao.encryptIdentity,bao.decryptIdentity);
+        var inbox=Guid.NewGuid();
+        var candidate=Guid.NewGuid();
+        const string marker="projection-sensitive-test-marker";
+        var body=JsonSerializer.SerializeToUtf8Bytes(new {specversion="1.0",id="fixture",source="fixture",type="test",
+            time="2026-12-01T10:00:00Z",data=new {email, marker}});
+        var cipher=await transit.EncryptAsync(tenant,connection,inbox,body,default);
+        Assert.True(cipher.Success);
+        Assert.Equal("accepted",await Sql(c,"SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,$7)",
+            tenant,connection,reference,inbox,new byte[32],SHA256.HashData(body),cipher.Ciphertext!));
+        const string insert="INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'fixture',$3)";
+        await Sql(c,insert,tenant,candidate,"MATCH@example.test");
+        await Sql(c,insert,tenant,Guid.NewGuid(),"otherperson@example.test");
+        await Sql(c,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
+        await Sql(c,insert,other,Guid.NewGuid(),email);
+        await Sql(c,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        if(replaceCatalog)
+        {
+            await Sql(c,"UPDATE integration.direct_event_catalog SET active=false WHERE tenant_id=$1 AND connection_id=$2",tenant,connection);
+            await Sql(c,"INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,2,'later','later','/later','{}')",tenant,connection);
+        }
+        const string counts="SELECT jsonb_build_array((SELECT count(*) FROM crm.contacts),(SELECT count(*) FROM outbox.events),(SELECT count(*) FROM audit.entries))::text";
+        var before=await Sql(c,counts);
+        var login="projection_"+Guid.NewGuid().ToString("N");
+        var password=Guid.NewGuid().ToString("N");
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {login} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {login}");
+        }
+        await PostgresFixture.ExecuteAsync(c,$"GRANT USAGE ON SCHEMA platform TO {login}; GRANT EXECUTE ON FUNCTION platform.claim_direct_projection(uuid,text,integer),platform.read_direct_projection(uuid,uuid,uuid),platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text) TO {login}");
+        var capture=new ContactListTests.CaptureProvider();
+        using var logging=LoggerFactory.Create(builder=>builder.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
+        var builder=new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString);
+        builder.UseLoggerFactory(logging);
+        await using var database=builder.Build();
+        await using(var worker=await database.OpenConnectionAsync())
+        {
+            var denied=await Assert.ThrowsAsync<PostgresException>(()=>Sql(worker,"SELECT * FROM integration.direct_event_inbox"));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
+        }
+        var processor=new Platform.Infrastructure.Integrations.DirectTimelineProjection(database,transit.DecryptAsync);
+        Assert.Null(await processor.ClaimAsync(other,"worker",TimeSpan.FromSeconds(60),default));
+        var lease=Assert.IsType<ProjectionLease>(await processor.ClaimAsync(tenant,"worker",TimeSpan.FromSeconds(60),default));
+        Assert.Equal(inbox,lease.InboxId);
+        Assert.Equal("EVENT_REVIEW_LEASE_INVALID",(await processor.PrepareAsync(other,lease,default)).Reason);
+        if(outage)
+        {
+            var timedOut=new Platform.Infrastructure.Integrations.DirectTimelineProjection(database,
+                (_,_,_,_,_) => throw new TimeoutException());
+            var timeout=await timedOut.PrepareAsync(tenant,lease,default);
+            Assert.Equal("EVENT_REVIEW_UNAVAILABLE",timeout.Reason);
+            Assert.NotEqual(Guid.Empty,timeout.CorrelationId);
+            await bao.bao.SealAsync();
+            var fail=await processor.PrepareAsync(tenant,lease,default);
+            Assert.Equal("EVENT_REVIEW_UNAVAILABLE",fail.Reason);
+            Assert.NotEqual(Guid.Empty,fail.CorrelationId);
+            Assert.Equal("leased",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            await bao.bao.UnsealAsync();
+        }
+        var result=await processor.PrepareAsync(tenant,lease,default);
+        Assert.Equal(expected,result.Reason);
+        Assert.Equal(expected=="CANDIDATE_FOUND"?candidate:null,result.ContactId);
+        Assert.Equal(expected=="CANDIDATE_FOUND"?1L:null,result.ContactVersion);
+        Assert.Equal("fixture",result.Source);
+        Assert.Equal("test",result.Type);
+        Assert.Equal("2026-12-01T10:00:00Z",result.OccurredAt);
+        Assert.Equal("review",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+        Assert.Equal(before,await Sql(c,counts));
+        Assert.Contains(capture.Messages,line=>line.Contains("publish_direct_projection"));
+        foreach(var sensitive in new[]{email,marker,cipher.Ciphertext!})
+        {
+            Assert.DoesNotContain(capture.Messages,line=>line.Contains(sensitive,StringComparison.Ordinal));
+            Assert.DoesNotContain(sensitive,result.ToString());
+            var persisted=Assert.IsType<string>(await Sql(c,$"SELECT to_jsonb(p)::text FROM {Work} p WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            Assert.DoesNotContain(sensitive,persisted);
+        }
+    }
+
+    [Fact]
+    public async Task ExpiredLeaseCannotPublishReview()
+    {
+        await using var c = await Open();
+        await Seed(c);
+        var inbox = Guid.NewGuid();
+        await Admit(c, inbox, 1);
+        var claim = "SELECT lease_token FROM platform.claim_direct_projection($1,'projection',60)";
+        var token = Assert.IsType<Guid>(await Sql(c, claim, tenant));
+        await Sql(c, $"UPDATE {Work} SET lease_until=clock_timestamp() WHERE tenant_id=$1 AND inbox_id=$2", tenant, inbox);
+        var successor = Assert.IsType<Guid>(await Sql(c, claim, tenant));
+        Assert.NotEqual(token, successor);
+        var read = "SELECT count(*) FROM platform.read_direct_projection($1,$2,$3)";
+        Assert.Equal(0L, await Sql(c, read, tenant, inbox, token));
+        Assert.Equal(0L, await Sql(c, read, tenant, Guid.NewGuid(), successor));
+        Assert.Equal(1L, await Sql(c, read, tenant, inbox, successor));
+        const string publish="SELECT count(*) FROM platform.publish_direct_projection($1,$2,$3,sha256(convert_to('vault:v1:synthetic','UTF8')),'2026-12-01T10:00:00Z',NULL)";
+        Assert.Equal(0L,await Sql(c,publish,tenant,inbox,token));
+        Assert.Equal(1L,await Sql(c,publish,tenant,inbox,successor));
+        await Sql(c,"UPDATE integration.direct_event_inbox SET ciphertext='vault:v2:synthetic' WHERE tenant_id=$1 AND id=$2",tenant,inbox);
+        Assert.Equal("pending",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+        Assert.Equal(0L,await Sql(c,$"SELECT count(*) FROM {Work} WHERE tenant_id=$1 AND ciphertext_digest IS NOT NULL",tenant));
+        var fresh=Assert.IsType<Guid>(await Sql(c,claim,tenant));
+        Assert.Equal(0L,await Sql(c,publish,tenant,inbox,fresh));
+    }
 
     [Fact]
     public async Task AdmissionCreatesProjectionForZeroAndMultipleSubscriptions()
