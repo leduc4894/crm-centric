@@ -1,4 +1,6 @@
 using Npgsql;
+using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -152,7 +154,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_CAPABILITY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        Assert.Equal("DIRECT_ACTION_RECEIPT_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
     [Fact]
@@ -322,6 +324,81 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         }
         Assert.True(blocked);await revoke.CommitAsync();Assert.Equal("inactive",(await waiting.WaitAsync(TimeSpan.FromSeconds(10))).status);
         Assert.Equal(0,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    [Fact]
+    public async Task DuplicateReceiptSurvivesDisableAfterWaitingForConnectionLock()
+    {
+        var connection=Guid.NewGuid();var operation=Guid.NewGuid();var action=Guid.NewGuid();await Seed(connection);
+        await using var winner=new NpgsqlConnection(db.MigrationConnectionString);await winner.OpenAsync();await using var winnerTx=await winner.BeginTransactionAsync();await SetTenant(winner,winnerTx,tenant);
+        Assert.Equal("created",(await Enqueue(winner,winnerTx,tenant,connection,operation,action,new byte[32])).status);
+        await using var disabler=new NpgsqlConnection(db.MigrationConnectionString);await disabler.OpenAsync();await using var disableTx=await disabler.BeginTransactionAsync();await SetTenant(disabler,disableTx,tenant);
+        await using var observer=new NpgsqlConnection(db.AdminConnectionString);await observer.OpenAsync();
+        async Task WaitBlocked(int blocker,int minimum=1)
+        {
+            var until=DateTime.UtcNow.AddSeconds(20);
+            while(DateTime.UtcNow<until) {await using var q=new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND ($1=ANY(pg_blocking_pids(pid)) OR $2=ANY(pg_blocking_pids(pid)))",observer);q.Parameters.AddWithValue(blocker);q.Parameters.AddWithValue(disabler.ProcessID);if((long)(await q.ExecuteScalarAsync())!>=minimum)return;await Task.Delay(20);}
+            throw new Xunit.Sdk.XunitException("Expected database lock waiter");
+        }
+        await using var disable=new NpgsqlCommand("UPDATE integration.direct_connections SET state='disabled',version=version+1 WHERE (tenant_id,id)=($1,$2)",disabler,disableTx);disable.Parameters.AddWithValue(tenant);disable.Parameters.AddWithValue(connection);
+        var disabling=disable.ExecuteNonQueryAsync();await WaitBlocked(winner.ProcessID);
+        async Task<(string status,Guid? id)> Retry(byte[] hash)
+        {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);var result=await Enqueue(c,tx,tenant,connection,operation,Guid.NewGuid(),hash);await tx.CommitAsync();return result;}
+        var duplicate=Retry(new byte[32]);var conflict=Retry(Enumerable.Repeat((byte)1,32).ToArray());await WaitBlocked(winner.ProcessID,3);
+        await winnerTx.CommitAsync();await disabling;await disableTx.CommitAsync();
+        Assert.Equal(("duplicate",action),await duplicate.WaitAsync(TimeSpan.FromSeconds(20)));Assert.Equal("conflict",(await conflict.WaitAsync(TimeSpan.FromSeconds(20))).status);
+    }
+
+    [Fact]
+    public async Task EnqueueDatabaseErrorHasSafeReasonAndLeavesTransactionAborted()
+    {
+        await using var c=new NpgsqlConnection(db.ApplicationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();
+        var intent=new DirectActionIntent(tenant,Guid.NewGuid(),1,1,Guid.NewGuid(),Guid.NewGuid(),null,null,new byte[32],"vault:v1:c2VjcmV0");
+        var result=await new DirectActionOutbox(null!).EnqueueAsync(c,tx,intent,default);
+        Assert.Equal("unavailable",result.Status);Assert.Equal("ACTION_STORAGE_UNAVAILABLE",result.Reason);Assert.NotEqual(Guid.Empty,result.CorrelationId);
+        Assert.DoesNotContain("c2VjcmV0",result.ToString());
+        await using var probe=new NpgsqlCommand("SELECT 1",c,tx);var aborted=await Assert.ThrowsAsync<PostgresException>(()=>probe.ExecuteScalarAsync());Assert.Equal("25P02",aborted.SqlState);
+    }
+
+    [Fact]
+    public async Task NoPlaintextOrSecretInDatabaseOrCapturedLogs()
+    {
+        const string payloadCanary="synthetic-action-payload-canary-619";const string secretCanary="synthetic-action-secret-canary-831";
+        var connection=Guid.NewGuid();await Seed(connection);var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        using var provider=new CapturedProvider();using var loggerFactory=LoggerFactory.Create(builder=>builder.SetMinimumLevel(LogLevel.Debug).AddProvider(provider));
+        var builder=new NpgsqlDataSourceBuilder(db.MigrationConnectionString);builder.UseLoggerFactory(loggerFactory);await using var source=builder.Build();
+        try
+        {
+            var transit=new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity);var outbox=new DirectActionOutbox(transit);
+            var bytes=System.Text.Encoding.UTF8.GetBytes(payloadCanary+":"+secretCanary);
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,bytes,default);Assert.True(prepared.Success);
+            await using var c=await source.OpenConnectionAsync();await using(var tx=await c.BeginTransactionAsync())
+            {await SetTenant(c,tx,tenant);var accepted=await outbox.EnqueueAsync(c,tx,prepared.Intent!,default);Assert.Equal("created",accepted.Status);await tx.CommitAsync();}
+            await using(var tx=await c.BeginTransactionAsync())
+            {
+                await SetTenant(c,tx,tenant);
+                await using var q=new NpgsqlCommand("SELECT row_to_json(a)::text FROM integration.direct_action_outbox a WHERE (tenant_id,id)=($1,$2)",c,tx);q.Parameters.AddWithValue(tenant);q.Parameters.AddWithValue(prepared.Intent!.ActionId);
+                var persisted=Assert.IsType<string>(await q.ExecuteScalarAsync());Assert.DoesNotContain(payloadCanary,persisted);Assert.DoesNotContain(secretCanary,persisted);
+                var conflictIntent=new DirectActionIntent(tenant,connection,1,1,prepared.Intent.OperationId,Guid.NewGuid(),null,null,Enumerable.Repeat((byte)1,32).ToArray(),prepared.Intent.Ciphertext);
+                var conflict=await outbox.EnqueueAsync(c,tx,conflictIntent,default);Assert.Equal("conflict",conflict.Status);
+                Assert.DoesNotContain(payloadCanary,conflict.ToString());Assert.DoesNotContain(secretCanary,conflict.ToString());
+            }
+            Assert.NotEmpty(provider.Messages);var logs=string.Join("\n",provider.Messages);Assert.DoesNotContain(payloadCanary,logs);Assert.DoesNotContain(secretCanary,logs);
+            Assert.DoesNotContain(payloadCanary,prepared.ToString());Assert.DoesNotContain(secretCanary,prepared.Intent!.ToString());
+        }
+        finally {await fixture.DisposeAsync();}
+    }
+    private sealed class CapturedProvider : ILoggerProvider
+    {
+        internal ConcurrentQueue<string> Messages {get;}=new();
+        public ILogger CreateLogger(string categoryName)=>new CapturedLogger(Messages);
+        public void Dispose() { }
+        private sealed class CapturedLogger(ConcurrentQueue<string> messages):ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState:notnull=>null;
+            public bool IsEnabled(LogLevel level)=>true;
+            public void Log<TState>(LogLevel level,EventId id,TState state,Exception? ex,Func<TState,Exception?,string> formatter)=>messages.Enqueue(formatter(state,ex));
+        }
     }
 
     private async Task Seed(Guid connection, bool idempotent=false)

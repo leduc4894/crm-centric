@@ -51,22 +51,28 @@ internal sealed class DirectActionOutbox(DirectActionTransit transit)
     // Caller owns and commits/rolls back the transaction. A duplicate is a receipt, not authorization to repeat its business mutation.
     internal async Task<DirectActionEnqueueResult> EnqueueAsync(NpgsqlConnection db, NpgsqlTransaction tx, DirectActionIntent intent, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("SELECT status,action_id FROM platform.enqueue_direct_action($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",db,tx);
-        foreach (var value in new object[] { intent.TenantId, intent.ConnectionId, intent.ConnectionVersion, intent.CatalogVersion,
-            intent.OperationId, intent.ActionId, intent.PayloadHash, intent.Ciphertext }) command.Parameters.AddWithValue(value);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)intent.ContactId ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)intent.ContactVersion ?? DBNull.Value });
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid());
-        var status=reader.GetString(0);var id=reader.IsDBNull(1)?(Guid?)null:reader.GetGuid(1);
-        if (await reader.ReadAsync(ct)) return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid());
-        return status switch
+        try
         {
-            "created" or "duplicate" when id.HasValue => new(status,"OK",Guid.NewGuid(),id),
-            "conflict" => new(status,"ACTION_OPERATION_CONFLICT",Guid.NewGuid()),
-            "inactive" => new(status,"CONNECTION_INACTIVE",Guid.NewGuid()),
-            "contact_stale" => new(status,"CONTACT_VERSION_CONFLICT",Guid.NewGuid()),
-            _ => new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid())
-        };
+            await using var command = new NpgsqlCommand("SELECT status,action_id FROM platform.enqueue_direct_action($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",db,tx);
+            foreach (var value in new object[] { intent.TenantId, intent.ConnectionId, intent.ConnectionVersion, intent.CatalogVersion,
+                intent.OperationId, intent.ActionId, intent.PayloadHash, intent.Ciphertext }) command.Parameters.AddWithValue(value);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)intent.ContactId ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)intent.ContactVersion ?? DBNull.Value });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid());
+            var status=reader.GetString(0);var id=reader.IsDBNull(1)?(Guid?)null:reader.GetGuid(1);
+            if (await reader.ReadAsync(ct)) return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid());
+            return status switch
+            {
+                "created" or "duplicate" when id.HasValue => new(status,"OK",Guid.NewGuid(),id),
+                "conflict" => new(status,"ACTION_OPERATION_CONFLICT",Guid.NewGuid()),
+                "inactive" => new(status,"CONNECTION_INACTIVE",Guid.NewGuid()),
+                "contact_stale" => new(status,"CONTACT_VERSION_CONFLICT",Guid.NewGuid()),
+                _ => new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid())
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or IOException)
+        { return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid()); }
     }
 }
