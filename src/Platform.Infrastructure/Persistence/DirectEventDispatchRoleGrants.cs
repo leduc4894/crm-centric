@@ -21,8 +21,8 @@ internal static class DirectEventDispatchRoleGrants
                 AND to_regprocedure('platform.dispatch_direct_event_payload(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND to_regprocedure('platform.dispatch_direct_event_complete(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                  WHERE n.nspname='integration' AND c.relname IN ('direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint')
-                    AND c.relrowsecurity AND c.relforcerowsecurity)=6
+                  WHERE n.nspname='integration' AND c.relname IN ('direct_action_outbox','direct_action_attempt','direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint')
+                    AND c.relrowsecurity AND c.relforcerowsecurity)=8
                 AND NOT EXISTS (
                   SELECT FROM (VALUES
                     ('platform.dispatch_direct_event_claim(uuid,text,integer)'),

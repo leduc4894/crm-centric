@@ -37,6 +37,11 @@ public sealed class DirectEventDispatchRoleTests() : DefinitionEndpointFixture(d
         }
         await using var worker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = login, Password = password }.ConnectionString); await worker.OpenAsync();
         await DirectEventDispatchRoleGrants.ValidateSelfAsync(worker, default);
+        await using (var owner = new NpgsqlConnection(db.MigrationConnectionString))
+        { await owner.OpenAsync(); await PostgresFixture.ExecuteAsync(owner, "ALTER TABLE integration.direct_action_outbox NO FORCE ROW LEVEL SECURITY"); }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DirectEventDispatchRoleGrants.ValidateSelfAsync(worker, default));
+        await using (var owner = new NpgsqlConnection(db.MigrationConnectionString))
+        { await owner.OpenAsync(); await PostgresFixture.ExecuteAsync(owner, "ALTER TABLE integration.direct_action_outbox FORCE ROW LEVEL SECURITY"); }
         await using (var admin = new NpgsqlConnection(db.AdminConnectionString))
         { await admin.OpenAsync(); await PostgresFixture.ExecuteAsync(admin, "ALTER ROLE crm_direct_event_dispatch CREATEDB"); }
         await Assert.ThrowsAsync<InvalidOperationException>(() => DirectEventDispatchRoleGrants.ValidateSelfAsync(worker, default));
