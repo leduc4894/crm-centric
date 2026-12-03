@@ -151,6 +151,7 @@ app.MapCustomFieldEndpoints();
 app.MapDirectConnectionEndpoints();
 app.MapDirectConnectionLifecycleEndpoints();
 app.MapDirectEventCatalogEndpoints();
+app.MapDirectEventReviewEndpoints();
 app.MapDirectEventIngressEndpoints();
 app.MapDirectActionCatalogEndpoints();
 app.MapDirectCredentialEndpoints();

@@ -978,6 +978,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/event-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. */
+        get: operations["listDirectEventReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/event-reviews/{inboxId}/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirm an existing contact using its current strong ETag. A repeat for the same contact returns the original receipt. */
+        post: operations["attachDirectEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1000,6 +1034,41 @@ export interface components {
             inputSchema: Record<string, unknown>;
             /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
             outputSchema: Record<string, unknown>;
+        };
+        DirectEventReviewPage: {
+            items: components["schemas"]["DirectEventReview"][];
+            nextCursor: string | null;
+        };
+        DirectEventReview: {
+            /** Format: uuid */
+            inboxId: string;
+            /** Format: uuid */
+            connectionId: string;
+            source: string;
+            type: string;
+            /** Format: date-time */
+            occurredAt: string;
+            /** @enum {string} */
+            state: "review";
+            candidate?: components["schemas"]["DirectEventReviewCandidate"];
+        };
+        DirectEventReviewCandidate: {
+            /** Format: uuid */
+            contactId: string;
+            /** Format: int64 */
+            version: number;
+        };
+        AttachDirectEvent: {
+            /** Format: uuid */
+            contactId: string;
+        };
+        DirectEventAttachment: {
+            /** Format: uuid */
+            inboxId: string;
+            /** Format: uuid */
+            contactId: string;
+            /** Format: uuid */
+            timelineEntryId: string;
         };
         DirectEventCatalogEntry: {
             source: string;
@@ -4220,6 +4289,89 @@ export interface operations {
             409: components["responses"]["Problem"];
             412: components["responses"]["Problem"];
             428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listDirectEventReviews: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventReviewPage"];
+                };
+            };
+            /** @description REQUEST_INVALID or CURSOR_INVALID */
+            400: components["responses"]["Problem"];
+            /** @description Unauthenticated */
+            401: components["responses"]["Problem"];
+            /** @description Forbidden */
+            403: components["responses"]["Problem"];
+            /** @description EVENT_REVIEW_UNAVAILABLE */
+            503: components["responses"]["Problem"];
+        };
+    };
+    attachDirectEvent: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                inboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachDirectEvent"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventAttachment"];
+                };
+            };
+            /** @description REQUEST_INVALID or PRECONDITION_INVALID */
+            400: components["responses"]["Problem"];
+            /** @description Unauthenticated */
+            401: components["responses"]["Problem"];
+            /** @description Forbidden */
+            403: components["responses"]["Problem"];
+            /** @description NOT_FOUND */
+            404: components["responses"]["Problem"];
+            /** @description EVENT_ALREADY_ATTACHED */
+            409: components["responses"]["Problem"];
+            /** @description VERSION_CONFLICT */
+            412: components["responses"]["Problem"];
+            /** @description PRECONDITION_REQUIRED */
+            428: components["responses"]["Problem"];
+            /** @description EVENT_REVIEW_UNAVAILABLE */
             503: components["responses"]["Problem"];
         };
     };

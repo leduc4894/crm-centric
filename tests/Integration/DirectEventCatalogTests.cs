@@ -58,14 +58,15 @@ public sealed class DirectEventCatalogTests() : DefinitionEndpointFixture(durabl
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var id = json.RootElement.GetProperty("id").GetGuid();
-        var path = $"/api/v1/integrations/connections/{id:D}/event-catalog/1";
+        var catalogPath = $"/api/v1/integrations/connections/{id:D}/event-catalog";
+        var path = catalogPath + "/1";
         const string body = "{\"source\":\"lms\",\"type\":\"registered\",\"schemaVersion\":1,\"emailPointer\":\"/email\",\"dataSchema\":{\"type\":\"object\"}}";
         using var missing = await Send(HttpMethod.Put, path, body, scope: "integrations.install");
         await Problem(missing, HttpStatusCode.PreconditionRequired, "PRECONDITION_REQUIRED");
         using var admitted = await Send(HttpMethod.Put, path, body, match: ["\"v1\""], scope: "integrations.install");
         Assert.Equal(HttpStatusCode.Created, admitted.StatusCode);
         Assert.Equal("\"v2\"", admitted.Headers.ETag?.ToString());
-        using var stale = await Send(HttpMethod.Put, path.Replace("/1", "/2"), body.Replace("\"schemaVersion\":1", "\"schemaVersion\":2"), match: ["\"v1\""], scope: "integrations.install");
+        using var stale = await Send(HttpMethod.Put, catalogPath + "/2", body.Replace("\"schemaVersion\":1", "\"schemaVersion\":2"), match: ["\"v1\""], scope: "integrations.install");
         await Problem(stale, HttpStatusCode.PreconditionFailed, "VERSION_CONFLICT");
         using var read = await Send(HttpMethod.Get, path, scope: "integrations.install");
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
@@ -75,7 +76,7 @@ public sealed class DirectEventCatalogTests() : DefinitionEndpointFixture(durabl
         Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
         using var noScope = await Send(HttpMethod.Put, path, body);
         Assert.Equal(HttpStatusCode.Forbidden, noScope.StatusCode);
-        using var malformed = await Send(HttpMethod.Put, path.Replace("/1", "/2"), body.Replace("\"schemaVersion\":1", "\"schemaVersion\":2").Replace("/email", "email"), match: ["\"v2\""], scope: "integrations.install");
+        using var malformed = await Send(HttpMethod.Put, catalogPath + "/2", body.Replace("\"schemaVersion\":1", "\"schemaVersion\":2").Replace("/email", "email"), match: ["\"v2\""], scope: "integrations.install");
         Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
     }
 

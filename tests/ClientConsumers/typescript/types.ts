@@ -42,3 +42,12 @@ const incompleteRetirement: Retirement = { connectionId: id, retiredAt: null };
 void [activeRetirement, retired, extraRetirement, incompleteRetirement];
 void client.POST('/api/v1/integrations/connections/{id}/retire', { params: { path: { id }, header: headers } });
 void client.GET('/api/v1/integrations/connections/{id}/retirement', { params: { path: { id } } });
+
+void client.GET('/api/v1/integrations/event-reviews', { params: { header: headers, query: { limit: 1 } } });
+void client.POST('/api/v1/integrations/event-reviews/{inboxId}/attach', {
+  params: { path: { inboxId: id }, header: headers }, body: { contactId: id }
+});
+const eventReview: components['schemas']['DirectEventReview'] = {
+  inboxId: id, connectionId: id, source: 'fixture', type: 'registered', occurredAt: '2026-12-03T00:00:00Z', state: 'review'
+};
+void eventReview;

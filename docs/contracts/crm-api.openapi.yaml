@@ -3176,6 +3176,61 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/event-reviews:
+    get:
+      operationId: listDirectEventReviews
+      tags: [DirectEventReview]
+      security: [{bearerAuth: []}]
+      x-required-scopes: [integrations.install]
+      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success
+          headers:
+            Cache-Control: {required: true, schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventReviewPage'}
+        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or CURSOR_INVALID}
+        '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
+        '403': {$ref: '#/components/responses/Problem', description: Forbidden}
+        '503': {$ref: '#/components/responses/Problem', description: EVENT_REVIEW_UNAVAILABLE}
+  /api/v1/integrations/event-reviews/{inboxId}/attach:
+    post:
+      operationId: attachDirectEvent
+      tags: [DirectEventReview]
+      security: [{bearerAuth: []}]
+      x-required-scopes: [integrations.install]
+      description: Confirm an existing contact using its current strong ETag. A repeat for the same contact returns the original receipt.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/IfMatch'}
+      - {name: inboxId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AttachDirectEvent'}
+      responses:
+        '200':
+          description: Success
+          headers:
+            Cache-Control: {required: true, schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventAttachment'}
+        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or PRECONDITION_INVALID}
+        '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
+        '403': {$ref: '#/components/responses/Problem', description: Forbidden}
+        '404': {$ref: '#/components/responses/Problem', description: NOT_FOUND}
+        '409': {$ref: '#/components/responses/Problem', description: EVENT_ALREADY_ATTACHED}
+        '412': {$ref: '#/components/responses/Problem', description: VERSION_CONFLICT}
+        '428': {$ref: '#/components/responses/Problem', description: PRECONDITION_REQUIRED}
+        '503': {$ref: '#/components/responses/Problem', description: EVENT_REVIEW_UNAVAILABLE}
   /api/v1/integrations/direct-events:
     post:
       operationId: submitDirectEvent
@@ -3402,6 +3457,46 @@ components:
         outputSchema:
           type: object
           description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+    DirectEventReviewPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/DirectEventReview'}}
+        nextCursor: {type: [string, 'null']}
+    DirectEventReview:
+      type: object
+      additionalProperties: false
+      required: [inboxId, connectionId, source, type, occurredAt, state]
+      properties:
+        inboxId: {type: string, format: uuid}
+        connectionId: {type: string, format: uuid}
+        source: {type: string}
+        type: {type: string}
+        occurredAt: {type: string, format: date-time}
+        state: {type: string, enum: [review]}
+        candidate: {$ref: '#/components/schemas/DirectEventReviewCandidate'}
+    DirectEventReviewCandidate:
+      type: object
+      additionalProperties: false
+      required: [contactId, version]
+      properties:
+        contactId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+    AttachDirectEvent:
+      type: object
+      additionalProperties: false
+      required: [contactId]
+      properties:
+        contactId: {type: string, format: uuid}
+    DirectEventAttachment:
+      type: object
+      additionalProperties: false
+      required: [inboxId, contactId, timelineEntryId]
+      properties:
+        inboxId: {type: string, format: uuid}
+        contactId: {type: string, format: uuid}
+        timelineEntryId: {type: string, format: uuid}
     DirectEventCatalogEntry:
       type: object
       additionalProperties: false
