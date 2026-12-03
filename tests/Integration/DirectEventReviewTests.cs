@@ -73,6 +73,13 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         await Sql("INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'Fixture','match@example.test')", tenant, contact);
         await Sql("UPDATE integration.direct_event_projection_work SET state='review',candidate_id=$3,candidate_version=1,occurred_at_text=$4,ciphertext_digest=sha256(convert_to($5,'UTF8')) WHERE tenant_id=$1 AND inbox_id=$2",
             tenant, inbox, contact, occurred, encrypted.Ciphertext!);
+        using var review = await Send(HttpMethod.Get, Path, subject: "admin", scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+        var reviewJson = await review.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("match@example.test", reviewJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("private-marker", reviewJson);
+        Assert.DoesNotContain(encrypted.Ciphertext!, reviewJson);
+
         var store = new DirectEventTimelineStore(db.ApplicationConnectionString, transit.DecryptAsync);
         Task<AttachResult> Confirm(Guid id, long expected = 1) => store.AttachAsync(tenant, inbox, id, expected, Issuer, "owner", Guid.NewGuid().ToString(), default);
 
@@ -251,7 +258,10 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         seed.Parameters.AddWithValue("contact", contact);
         seed.Parameters.AddWithValue("first", first);
         await seed.ExecuteNonQueryAsync();
-        using var page = await Send(HttpMethod.Get, Path + "?limit=1", scope: Scope);
+        using var denied = await Send(HttpMethod.Get, Path, subject: "agent", scope: Scope);
+        await Problem(denied, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+        Assert.DoesNotContain("person@example.test", await denied.Content.ReadAsStringAsync());
+        using var page = await Send(HttpMethod.Get, Path + "?limit=1", subject: "admin", scope: Scope);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         Assert.True(page.Headers.CacheControl?.NoStore);
         using var doc = JsonDocument.Parse(await page.Content.ReadAsStringAsync());
@@ -261,9 +271,9 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
             item.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         var source = item.GetProperty("source").GetString();
         var type = item.GetProperty("type").GetString();
-        Assert.Matches("^source-[a-f0-9]{32}$", source!);
-        Assert.Matches("^type-[a-f0-9]{32}$", type!);
-        Assert.DoesNotContain("person@example.test", doc.RootElement.GetRawText());
+        Assert.Equal("mailto:person@example.test", source);
+        Assert.Equal("registered.person@example.test", type);
+        Assert.DoesNotContain("sensitive-fixture", doc.RootElement.GetRawText());
         var cursor = doc.RootElement.GetProperty("nextCursor").GetString();
         using var foreign = await Send(HttpMethod.Get, Path + "?cursor=" + cursor, selected: other.ToString(), subject: "other", scope: Scope);
         await Problem(foreign, HttpStatusCode.BadRequest, "CURSOR_INVALID");
@@ -281,15 +291,5 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         Assert.Equal(second, lastItem.GetProperty("inboxId").GetGuid());
         Assert.Equal(contact, lastItem.GetProperty("candidate").GetProperty("contactId").GetGuid());
         Assert.Equal(11, lastItem.GetProperty("candidate").GetProperty("version").GetInt64());
-
-        seed.Parameters["t"].Value = other;
-        seed.Parameters["c"].Value = Guid.NewGuid();
-        await seed.ExecuteNonQueryAsync();
-        using var otherPage = await Send(HttpMethod.Get, Path + "?limit=1", selected: other.ToString(), subject: "other", scope: Scope);
-        Assert.Equal(HttpStatusCode.OK, otherPage.StatusCode);
-        using var otherDoc = JsonDocument.Parse(await otherPage.Content.ReadAsStringAsync());
-        var otherItem = Assert.Single(otherDoc.RootElement.GetProperty("items").EnumerateArray());
-        Assert.NotEqual(source, otherItem.GetProperty("source").GetString());
-        Assert.NotEqual(type, otherItem.GetProperty("type").GetString());
     }
 }

@@ -52,7 +52,7 @@ public readonly partial struct DirectCredentialWriteSchema
                     /// </summary>
                     public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "/input/direct-credential-write.schema.json"u8;
 
-                    private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(356);
+                    private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(354);
 
                     internal static bool Evaluate(
                         IJsonDocument parentDocument,

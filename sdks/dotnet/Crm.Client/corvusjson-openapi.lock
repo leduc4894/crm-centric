@@ -604,15 +604,9 @@
     "Models/DirectEventReview.cs",
     "Models/DirectEventReview.Mutable.cs",
     "Models/DirectEventReview.JsonSchema.cs",
-    "Models/DirectEventReview.SourceEntity.cs",
-    "Models/DirectEventReview.SourceEntity.Mutable.cs",
-    "Models/DirectEventReview.SourceEntity.JsonSchema.cs",
     "Models/DirectEventReview.StateEntity.cs",
     "Models/DirectEventReview.StateEntity.Mutable.cs",
     "Models/DirectEventReview.StateEntity.JsonSchema.cs",
-    "Models/DirectEventReview.TypeEntity.cs",
-    "Models/DirectEventReview.TypeEntity.Mutable.cs",
-    "Models/DirectEventReview.TypeEntity.JsonSchema.cs",
     "Models/DirectEventReviewCandidate.cs",
     "Models/DirectEventReviewCandidate.Mutable.cs",
     "Models/DirectEventReviewCandidate.JsonSchema.cs",
@@ -1250,6 +1244,6 @@
   "generatorVersion": "5.8.8+ce4c7ce4cf80499e40e9690bd1261c337683194a",
   "includePaths": [],
   "rootNamespace": "Crm.Client",
-  "specFileHash": "e229bf806e5c634a34cf3f4809382f9cdd832a21cea6a6cc8ba5cc30a60b6000",
+  "specFileHash": "d8fc851834d8dbed95904087e2615c2f22136b8961bb71bf42ad4362201c09e2",
   "specVersion": "3.1"
 }

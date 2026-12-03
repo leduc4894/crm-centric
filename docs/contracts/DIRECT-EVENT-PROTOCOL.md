@@ -29,6 +29,10 @@ The body is the closed six-property event envelope, with `id` equal to `X-Event-
 
 An accepted identity is scoped by tenant, connection, source and event ID. The server commits the encrypted inbox, subscription snapshot and destination work in one PostgreSQL transaction before returning `202 {"inboxId": ..., "status": "accepted"}`. A matching retry returns the original receipt with `status: "duplicate"`, even if the catalog is later inactive or the payload has been purged; different raw bytes or schema version return `409 EVENT_ID_CONFLICT`. An unknown database commit outcome is `503 INGEST_UNAVAILABLE`; retry the original identity and bytes. A `202` does not mean a workflow has completed. Open work is retained for recovery and absence of a consumer is not completion.
 
+## Review provenance
+
+An active tenant owner or admin with the integration installation scope and contact read permission can list prepared reviews. The API displays the source and type strings exactly as configured in the catalog version pinned at admission. Catalog authors can put email addresses or other identifying text in these fields, and authorized reviewers will see that text. Event data and the email extracted for candidate matching remain private. The optional candidate contains the contact ID and version.
+
 ## Errors and operational boundary
 
 Errors use Problem Details with a safe reason token and correlation ID. Examples are `400 WEBHOOK_HEADER_INVALID`, `EVENT_SCHEMA_INVALID` or `EVENT_HEADER_ID_MISMATCH`; `401 WEBHOOK_AUTH_INVALID` or `WEBHOOK_TIMESTAMP_INVALID`; `403 CONNECTION_INACTIVE` or `EVENT_SCOPE_DENIED`; `409 EVENT_ID_CONFLICT`; `413 PAYLOAD_TOO_LARGE`; `415 CONTENT_TYPE_UNSUPPORTED`; `429 RATE_LIMITED`; and `503 INGEST_UNAVAILABLE`. Other closed application paths may return a more specific safe token. Do not log keys, signatures, raw payloads, tokens or connection strings. HTTP parsing failures rejected by the server before application middleware are outside the application response contract.

@@ -3182,7 +3182,7 @@ paths:
       tags: [DirectEventReview]
       security: [{bearerAuth: []}]
       x-required-scopes: [integrations.install]
-      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Source and type are opaque tenant-scoped grouping labels for matching catalog values. Labels change when the signing key rotates.
+      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Authorized reviewers receive the original source and type from the admitted catalog version, including any email-like text configured in those fields. Event data, extracted contact email and ciphertext are excluded.
       parameters:
       - {$ref: '#/components/parameters/TenantContext'}
       - {$ref: '#/components/parameters/Cursor'}
@@ -3471,8 +3471,8 @@ components:
       properties:
         inboxId: {type: string, format: uuid}
         connectionId: {type: string, format: uuid}
-        source: {type: string, pattern: '^source-[a-f0-9]{32}$'}
-        type: {type: string, pattern: '^type-[a-f0-9]{32}$'}
+        source: {type: string}
+        type: {type: string}
         occurredAt: {type: string, format: date-time}
         state: {type: string, enum: [review]}
         candidate: {$ref: '#/components/schemas/DirectEventReviewCandidate'}

@@ -985,7 +985,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Source and type are opaque tenant-scoped grouping labels for matching catalog values. Labels change when the signing key rotates. */
+        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Authorized reviewers receive the original source and type from the admitted catalog version, including any email-like text configured in those fields. Event data, extracted contact email and ciphertext are excluded. */
         get: operations["listDirectEventReviews"];
         put?: never;
         post?: never;

@@ -29,11 +29,9 @@ class DirectEventReviewContractTests(unittest.TestCase):
         item = schemas["DirectEventReview"]
         self.assertEqual(set(item["properties"]), {"inboxId","connectionId","source","type","occurredAt","state","candidate"})
         row = dict(inboxId="00000000-0000-4000-a000-000000000001", connectionId="00000000-0000-4000-a000-000000000002",
-                   source="source-" + "a"*32, type="type-" + "b"*32, occurredAt="2026-12-03T00:00:00Z", state="review")
+                   source="mailto:person@example.test", type="registered.person@example.test", occurredAt="2026-12-03T00:00:00Z", state="review")
         validate = Draft202012Validator(item)
         self.assertTrue(validate.is_valid(row))
-        self.assertFalse(validate.is_valid({**row, "source":"mailto:person@example.test"}))
-        self.assertFalse(validate.is_valid({**row, "type":"registered.person@example.test"}))
         for field in ["email", "payload", "credential", "tenantId"]:
             self.assertFalse(validate.is_valid({**row, field:"x"}))
         request = Draft202012Validator(schemas["AttachDirectEvent"])
