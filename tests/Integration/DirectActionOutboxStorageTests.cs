@@ -78,7 +78,17 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
         await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087200_DirectActionLeaseRead"));
-        Assert.Equal("DIRECT_ACTION_AUTHORITY_ROLLBACK_UNSAFE",error.MessageText);
+        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);
+    }
+
+    [Fact]
+    public async Task AdmissionRollbackRefusesRemainingFunctionGrant()
+    {
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
+        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087300_DirectActionAuthority"));
+        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);
     }
 
     [Fact]
@@ -184,7 +194,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_AUTHORITY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        Assert.Equal("DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
     }
 
     [Fact]
@@ -440,7 +450,10 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
           INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active');
           """;
         var fixtureSql=idempotent ? sql.Replace("email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "email_pointer,input_schema,output_schema,delivery_guarantee,completion_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/receive','/email','{}','{}','receiver_idempotent','synchronous_effect',86400)") : sql;
-        foreach(var part in fixtureSql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); } await tx.CommitAsync();
+        foreach(var part in fixtureSql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); }
+        await using(var exists=new NpgsqlCommand("SELECT to_regprocedure('platform.set_direct_action_grant(uuid,uuid,integer,boolean,uuid)') IS NOT NULL",c,tx))
+        if((bool)(await exists.ExecuteScalarAsync())!) {await using var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx);grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+        await tx.CommitAsync();
     }
     private static async Task SetTenant(NpgsqlConnection c,NpgsqlTransaction tx,Guid tenantId)
     { await using var command=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx);command.Parameters.AddWithValue(tenantId.ToString());await command.ExecuteNonQueryAsync(); }

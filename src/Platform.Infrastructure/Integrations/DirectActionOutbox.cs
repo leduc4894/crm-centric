@@ -72,6 +72,9 @@ internal sealed class DirectActionOutbox(DirectActionTransit transit)
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        // PostgreSQL has aborted the caller's transaction; it must be rolled back.
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation && ex.MessageText == "DIRECT_ACTION_GRANT_REQUIRED")
+        { return new("inactive","ACTION_GRANT_REQUIRED",Guid.NewGuid()); }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or IOException)
         { return new("unavailable","ACTION_STORAGE_UNAVAILABLE",Guid.NewGuid()); }
     }
