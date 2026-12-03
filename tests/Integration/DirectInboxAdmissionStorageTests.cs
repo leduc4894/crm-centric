@@ -72,7 +72,18 @@ public sealed class DirectInboxAdmissionStorageTests() : DefinitionEndpointFixtu
             await using (var terminal = new NpgsqlCommand("UPDATE integration.direct_event_inbox SET delivery_status='completed',terminal_at=clock_timestamp()-interval '31 days' WHERE tenant_id=$1 AND id=$2",owner,tx))
             { terminal.Parameters.AddWithValue(tenant);terminal.Parameters.AddWithValue(inbox);await terminal.ExecuteNonQueryAsync(); }
             await using (var purge = new NpgsqlCommand("SELECT integration.purge_direct_event_payloads($1,10)",owner,tx))
-            { purge.Parameters.AddWithValue(tenant);Assert.Equal(1,await purge.ExecuteScalarAsync()); }
+            {
+                purge.Parameters.AddWithValue(tenant);
+                Assert.Equal(0, await purge.ExecuteScalarAsync());
+                await using var attach = new NpgsqlCommand("""
+                    UPDATE integration.direct_event_projection_work SET state='attached'
+                    WHERE tenant_id=$1 AND inbox_id=$2 AND state='pending'
+                    """, owner, tx);
+                attach.Parameters.AddWithValue(tenant);
+                attach.Parameters.AddWithValue(inbox);
+                Assert.Equal(1, await attach.ExecuteNonQueryAsync());
+                Assert.Equal(1, await purge.ExecuteScalarAsync());
+            }
             await tx.CommitAsync();
         }
         await using (var tx = await owner.BeginTransactionAsync())

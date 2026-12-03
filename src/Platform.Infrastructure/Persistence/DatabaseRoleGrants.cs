@@ -94,10 +94,15 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.oid=to_regclass('integration.direct_event_catalog')
             ) AND (
-              SELECT (count(*)=4 OR (count(*)=0 AND NOT @require_contact_schema))
+              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
-                AND c.relname IN ('direct_event_inbox','direct_event_work','direct_event_projection_work','direct_projection_checkpoint')
+                AND c.relname IN ('direct_event_inbox','direct_event_work')
+            ) AND (
+              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
+                AND c.relname IN ('direct_event_projection_work','direct_projection_checkpoint')
             ) AND (
               SELECT (count(*)=1 OR NOT @require_contact_schema)
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)

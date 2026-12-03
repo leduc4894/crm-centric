@@ -1,4 +1,5 @@
 using System.Net;
+using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -104,7 +105,8 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
         Assert.Equal("accepted", await Admit(c,expired,1));
         Assert.Equal("accepted", await Admit(c,Guid.NewGuid(),2));
         await Sql(c,"UPDATE integration.direct_event_inbox SET ciphertext=NULL WHERE tenant_id=$1 AND id=$2",tenant,expired);
-        await migrator.MigrateAsync();
+        var upgrade = await MigratorProcess.RunAsync(db.MigrationConnectionString, db.ApplicationRole);
+        Assert.Equal(0, upgrade.ExitCode);
         Assert.Equal(0, await Sql(c,"SELECT integration.backfill_direct_projection($1,1)",tenant));
         Assert.Equal(2L, await Sql(c,$"SELECT count(*) FROM {Work} WHERE tenant_id=$1",tenant));
         Assert.Equal("payload_expired",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,expired));
