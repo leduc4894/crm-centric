@@ -23,7 +23,7 @@ internal sealed class DirectEventPostgresBindingResolver(NpgsqlDataSource databa
                 if (await reader.ReadAsync(ct)) return new(DirectBindingStatus.NotFound);
             }
             var result = await inboundSecretStore(tenant, connection).ReadAsync(reference, ct);
-            if (result.Status != SecretStatus.Success || result.OperationId != reference || result.Value.Length != 32)
+            if (result.Status != SecretStatus.Success || result.OperationId != reference || result.Version != 1 || result.Value.Length != 32)
                 return new(DirectBindingStatus.Unavailable);
             return new(DirectBindingStatus.Found, tenant, connection, reference, version, result.Value.ToArray());
         }

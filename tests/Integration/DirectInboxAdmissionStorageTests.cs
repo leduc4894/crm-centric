@@ -172,6 +172,74 @@ public sealed class DirectInboxAdmissionStorageTests() : DefinitionEndpointFixtu
         await using var count=new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_work WHERE (tenant_id,inbox_id)=($1,$2)",observer,verify);
         count.Parameters.AddWithValue(tenant);count.Parameters.AddWithValue(inbox);Assert.Equal(1L,await count.ExecuteScalarAsync());
     }
+    [Fact]
+    public async Task Admission_holding_connection_fence_prevents_identity_insert_while_waiting_for_revision()
+    {
+        var connection=Guid.NewGuid();var reference=Guid.NewGuid();var inbox=Guid.NewGuid();
+        var identity=Enumerable.Repeat((byte)31,32).ToArray();var body=Enumerable.Repeat((byte)32,32).ToArray();
+        await using var setupConnection=new NpgsqlConnection(db.MigrationConnectionString);await setupConnection.OpenAsync();
+        await using(var setup=await setupConnection.BeginTransactionAsync())
+        {
+            await Tenant(setupConnection,setup);
+            foreach(var sql in new[]{
+                "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'test','https://example.test','active')",
+                "INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),'test','test','inbound-hmac',decode(repeat('00',32),'hex'),1,'published')",
+                "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'synthetic','active')",
+                "INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'urn:test','test','/email','{}'::jsonb)"})
+            {
+                await using var cmd=new NpgsqlCommand(sql,setupConnection,setup);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);
+                if(sql.Contains("$3"))cmd.Parameters.AddWithValue(reference);await cmd.ExecuteNonQueryAsync();
+            }
+            await setup.CommitAsync();
+        }
+        await using var revisionConnection=new NpgsqlConnection(db.MigrationConnectionString);await revisionConnection.OpenAsync();
+        await using var revisionTx=await revisionConnection.BeginTransactionAsync();await Tenant(revisionConnection,revisionTx);
+        await using(var hold=new NpgsqlCommand("SELECT revision FROM integration.direct_event_subscription_revision WHERE (tenant_id,connection_id)=($1,$2) FOR UPDATE",revisionConnection,revisionTx))
+        {hold.Parameters.AddWithValue(tenant);hold.Parameters.AddWithValue(connection);Assert.Equal(1L,await hold.ExecuteScalarAsync());}
+        await using var admitting=new NpgsqlConnection(db.MigrationConnectionString);await admitting.OpenAsync();
+        await using var admission=await admitting.BeginTransactionAsync();await Tenant(admitting,admission);
+        await using(var take=new NpgsqlCommand("SELECT integration.lock_direct_inbox_authority($1,$2,$3,1)",admitting,admission))
+        {take.Parameters.AddWithValue(tenant);take.Parameters.AddWithValue(connection);take.Parameters.AddWithValue(reference);Assert.Equal(true,await take.ExecuteScalarAsync());}
+        var pending=Admit(admitting,admission,connection,reference,inbox,identity,body,1);
+        await using var observer=new NpgsqlConnection(db.MigrationConnectionString);await observer.OpenAsync();
+        await AssertBlockedBy(observer,admitting.ProcessID,revisionConnection.ProcessID,pending);
+
+        // Even a direct owner INSERT must take a FK key-share lock on the connection.
+        // It cannot commit an identity while admission holds FOR UPDATE and waits for revision.
+        await using var competing=new NpgsqlConnection(db.MigrationConnectionString);await competing.OpenAsync();
+        await using var competingTx=await competing.BeginTransactionAsync();await Tenant(competing,competingTx);
+        await using var insert=new NpgsqlCommand("INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1)",competing,competingTx);
+        foreach(var value in new object[]{tenant,Guid.NewGuid(),connection,identity,body})insert.Parameters.AddWithValue(value);
+        using var cancelInsert=new CancellationTokenSource();
+        var competingInsert=insert.ExecuteNonQueryAsync(cancelInsert.Token);
+        await AssertBlockedBy(observer,competing.ProcessID,admitting.ProcessID,competingInsert);
+        // Cancel the competing insert while the lock remains held: it cannot
+        // commit between the first identity read and the revision-fence reread.
+        cancelInsert.Cancel();
+        var cancelled=await Record.ExceptionAsync(()=>competingInsert.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(cancelled is OperationCanceledException || cancelled is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled });
+        await competingTx.RollbackAsync();
+        await revisionTx.CommitAsync();
+        Assert.Equal((inbox,"accepted"),await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        await admission.CommitAsync();
+        await using var verify=await observer.BeginTransactionAsync();await Tenant(observer,verify);
+        await using var count=new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_inbox WHERE (tenant_id,connection_id,identity_digest)=($1,$2,$3)",observer,verify);
+        count.Parameters.AddWithValue(tenant);count.Parameters.AddWithValue(connection);count.Parameters.AddWithValue(identity);
+        Assert.Equal(1L,await count.ExecuteScalarAsync());
+    }
+    private static async Task AssertBlockedBy(NpgsqlConnection observer,int blockedPid,int blockerPid,Task pending)
+    {
+        var deadline=DateTime.UtcNow.AddSeconds(10);
+        while(DateTime.UtcNow<deadline)
+        {
+            await using var cmd=new NpgsqlCommand("SELECT $2=ANY(pg_blocking_pids($1))",observer);
+            cmd.Parameters.AddWithValue(blockedPid);cmd.Parameters.AddWithValue(blockerPid);
+            if((await cmd.ExecuteScalarAsync()) is true)return;
+            Assert.False(pending.IsCompleted,"Operation completed before reaching the expected lock.");
+            await Task.Delay(20);
+        }
+        Assert.Fail("Operation did not wait for the expected PostgreSQL blocker.");
+    }
     private async Task<string> Probe(NpgsqlConnection c,NpgsqlTransaction tx,Guid connection,Guid reference,byte[] digest,byte[] hash,int schema)
     {
         await using var cmd=new NpgsqlCommand("SELECT status FROM integration.probe_direct_inbox($1,$2,$3,$4,$5,$6,$7)",c,tx);

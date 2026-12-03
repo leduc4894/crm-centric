@@ -78,7 +78,7 @@ public sealed class DirectEventBindingTests() : DefinitionEndpointFixture(durabl
         internal readonly TaskCompletionSource Entered=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<SecretResult> ReadAsync(Guid id,CancellationToken ct)
-        {Assert.Equal(operation,id);Entered.TrySetResult();await Release.Task.WaitAsync(ct);return new(SecretStatus.Success,"OK",Guid.NewGuid(),new byte[32],operation);}
+        {Assert.Equal(operation,id);Entered.TrySetResult();await Release.Task.WaitAsync(ct);return new(SecretStatus.Success,"OK",Guid.NewGuid(),new byte[32],operation,1);}
         public Task<SecretResult> CreateAsync(Guid id,ReadOnlyMemory<byte> value,CancellationToken ct)=>throw new NotSupportedException();
     }
 
@@ -88,7 +88,7 @@ public sealed class DirectEventBindingTests() : DefinitionEndpointFixture(durabl
         public Task<SecretResult> ReadAsync(Guid operation, CancellationToken ct)
         {
             Assert.Equal(expected, operation); ReadCount++;
-            return Task.FromResult(new SecretResult(SecretStatus.Success, "OK", Guid.NewGuid(), new byte[32], operation));
+            return Task.FromResult(new SecretResult(SecretStatus.Success, "OK", Guid.NewGuid(), new byte[32], operation, 1));
         }
         public Task<SecretResult> CreateAsync(Guid operation, ReadOnlyMemory<byte> value, CancellationToken ct) => throw new NotSupportedException();
     }

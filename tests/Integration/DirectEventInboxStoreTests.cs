@@ -163,6 +163,92 @@ public sealed class DirectEventInboxStoreTests() : DefinitionEndpointFixture(dur
         var retry=await store.AdmitAsync(verified,default).WaitAsync(TimeSpan.FromSeconds(20));Assert.Equal(202,retry.StatusCode);Assert.Equal("duplicate",retry.Status);Assert.NotNull(retry.InboxId);Assert.Equal(1,encryptions);Assert.Equal(persistedId,retry.InboxId.Value);
         Assert.Equal(1,await Count("integration.direct_event_inbox",tenant));Assert.Equal(1,await Count("integration.direct_event_work",tenant));
     }
+    [Fact]
+    public async Task Admission_uses_read_committed_even_when_ingress_role_defaults_to_repeatable_read()
+    {
+        var conn=Guid.NewGuid();var credential=Guid.NewGuid();var winnerInbox=Guid.NewGuid();
+        var key=Enumerable.Repeat((byte)41,32).ToArray();await Seed(conn,credential,Guid.NewGuid(),key);
+        var ingressConnectionString=await Ingress();var login=new NpgsqlConnectionStringBuilder(ingressConnectionString).Username!;
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {await admin.OpenAsync();await PostgresFixture.ExecuteAsync(admin,$"ALTER ROLE {PostgresFixture.Quote(login)} SET default_transaction_isolation = 'repeatable read'");}
+        await using var ingress=NpgsqlDataSource.Create(ingressConnectionString);await using var app=NpgsqlDataSource.Create(db.ApplicationConnectionString);
+        await using(var check=await ingress.OpenConnectionAsync())
+        {
+            await using(var show=new NpgsqlCommand("SHOW default_transaction_isolation",check))Assert.Equal("repeatable read",await show.ExecuteScalarAsync());
+            await using var tx=await check.BeginTransactionAsync();
+            await using var showTx=new NpgsqlCommand("SHOW transaction_isolation",check,tx);Assert.Equal("read committed",await showTx.ExecuteScalarAsync());
+        }
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using var winner=await owner.BeginTransactionAsync();await Tenant(owner,winner);
+        var body=Encoding.UTF8.GetBytes("{\"specversion\":\"1.0\",\"id\":\"e-1\",\"source\":\"urn:test\",\"type\":\"test\",\"time\":\"2026-12-01T12:00:00Z\",\"data\":{\"email\":\"x\"}}");
+        var candidate=new DirectVerificationResult(true,200,"OK",Guid.NewGuid(),tenant,conn,credential,1,body,"e-1",1);
+        var guard=new DirectInboxDedupGuard(app,_=>Task.FromResult<byte[]?>(key.ToArray()));
+        var prepared=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store=new DirectEventInboxStore(ingress,guard,async (t,c,i,b,ct)=>
+        {
+            var digest=await guard.ComputeAsync(tenant,conn,"urn:test","e-1",ct);
+            Assert.True(digest.Success);Assert.NotNull(digest.Digest);
+            await using var insert=new NpgsqlCommand("SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,'vault:v1:c3ludGhldGlj')",owner,winner);
+            foreach(var value in new object[]{tenant,conn,credential,winnerInbox,digest.Digest,SHA256.HashData(body)})insert.Parameters.AddWithValue(value);
+            Assert.Equal("accepted",await insert.ExecuteScalarAsync(ct));prepared.SetResult();
+            return new DirectInboxTransitResult(true,"OK",Guid.NewGuid(),Ciphertext:"vault:v1:c3ludGhldGlj");
+        });
+        var waiting=store.AdmitAsync(candidate,default);
+        await prepared.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await using var observer=new NpgsqlConnection(db.AdminConnectionString);await observer.OpenAsync();
+        var deadline=DateTime.UtcNow.AddSeconds(15);var blocked=false;
+        while(DateTime.UtcNow<deadline)
+        {
+            await using var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock' AND $2=ANY(pg_blocking_pids(pid)))",observer);
+            check.Parameters.AddWithValue(login);check.Parameters.AddWithValue(owner.ProcessID);
+            if((await check.ExecuteScalarAsync()) is true){blocked=true;break;}
+            Assert.False(waiting.IsCompleted,"Admission finished before waiting on winner's authority lock.");await Task.Delay(20);
+        }
+        Assert.True(blocked,"Admission did not wait on the expected authority lock.");await winner.CommitAsync();
+        var result=await waiting.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(202,result.StatusCode);Assert.Equal("duplicate",result.Status);Assert.Equal(winnerInbox,result.InboxId);
+        Assert.Equal(1,await Count("integration.direct_event_inbox",tenant));Assert.Equal(1,await Count("integration.direct_event_work",tenant));
+    }
+    [Fact]
+    public async Task Ingress_admission_sql_fails_closed_on_repeatable_read_before_stale_identity_can_be_accepted()
+    {
+        var conn=Guid.NewGuid();var credential=Guid.NewGuid();var key=Enumerable.Repeat((byte)43,32).ToArray();
+        await Seed(conn,credential,Guid.NewGuid(),key);
+        await using var ingress=NpgsqlDataSource.Create(await Ingress());await using var app=NpgsqlDataSource.Create(db.ApplicationConnectionString);
+        var digest=await new DirectInboxDedupGuard(app,_=>Task.FromResult<byte[]?>(key.ToArray())).ComputeAsync(tenant,conn,"urn:test","e-1",default);
+        Assert.True(digest.Success);Assert.NotNull(digest.Digest);
+        var hash=SHA256.HashData("synthetic-body"u8);var winnerInbox=Guid.NewGuid();
+        await using var stale=await ingress.OpenConnectionAsync();await using var staleTx=await stale.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        // Establish a repeatable-read snapshot before the winning admission commits.
+        await using(var snapshot=new NpgsqlCommand("SELECT count(*) FROM pg_class",stale,staleTx))await snapshot.ExecuteScalarAsync();
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx);
+            await using var admit=new NpgsqlCommand("SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,'vault:v1:c3ludGhldGlj')",owner,tx);
+            foreach(var value in new object[]{tenant,conn,credential,winnerInbox,digest.Digest,hash})admit.Parameters.AddWithValue(value);
+            Assert.Equal("accepted",await admit.ExecuteScalarAsync());await tx.CommitAsync();
+        }
+        await using var retry=new NpgsqlCommand("SELECT status FROM platform.ingress_direct_inbox_admit($1,$2,$3,1,$4,$5,$6,1,'vault:v1:c3ludGhldGlj')",stale,staleTx);
+        foreach(var value in new object[]{tenant,conn,credential,Guid.NewGuid(),digest.Digest,hash})retry.Parameters.AddWithValue(value);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>retry.ExecuteScalarAsync());
+        Assert.Equal("25001",error.SqlState);Assert.Contains("DIRECT_INGRESS_ISOLATION_UNSUPPORTED",error.MessageText);
+        await staleTx.RollbackAsync();
+        Assert.Equal(1,await Count("integration.direct_event_inbox",tenant));Assert.Equal(1,await Count("integration.direct_event_work",tenant));
+    }
+    [Fact]
+    public async Task Ingress_probe_sql_fails_closed_on_repeatable_read()
+    {
+        var conn=Guid.NewGuid();var credential=Guid.NewGuid();var key=Enumerable.Repeat((byte)44,32).ToArray();
+        await Seed(conn,credential,Guid.NewGuid(),key);
+        await using var ingress=NpgsqlDataSource.Create(await Ingress());
+        await using var c=await ingress.OpenConnectionAsync();await using var tx=await c.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        await using var probe=new NpgsqlCommand("SELECT status FROM platform.ingress_direct_inbox_probe($1,$2,$3,1,$4,$5,1)",c,tx);
+        foreach(var value in new object[]{tenant,conn,credential,new byte[32],new byte[32]})probe.Parameters.AddWithValue(value);
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>probe.ExecuteScalarAsync());
+        Assert.Equal("25001",error.SqlState);Assert.Contains("DIRECT_INGRESS_ISOLATION_UNSUPPORTED",error.MessageText);
+        await tx.RollbackAsync();
+        Assert.Equal(0,await Count("integration.direct_event_inbox",tenant));Assert.Equal(0,await Count("integration.direct_event_work",tenant));
+    }
     private async Task<string> Ingress()
     {
         var login="ingress_"+Guid.NewGuid().ToString("N");var password=Guid.NewGuid().ToString("N");

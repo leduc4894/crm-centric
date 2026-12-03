@@ -147,6 +147,13 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             var result = await resolver.ResolveAsync(connection, "key-test", default);
             Assert.Equal(DirectBindingStatus.Found, result.Status); Assert.Equal(tenant, result.TenantId);
             Assert.Equal(value, result.Key);
+            // A privileged KV overwrite must not silently replace an active HMAC key.
+            using (var admin=bao.CreateOperatorClient())
+            using (var overwrite=await admin.PostAsJsonAsync($"v1/secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{operation:D}",
+                new { data=new { operation_id=operation, value=Convert.ToBase64String(Enumerable.Repeat((byte)42,32).ToArray()) }, options=new { cas=1 } }))
+                overwrite.EnsureSuccessStatusCode();
+            var overwritten=await resolver.ResolveAsync(connection,"key-test",default);
+            Assert.Equal(DirectBindingStatus.Unavailable,overwritten.Status);Assert.Null(overwritten.Key);
             await bao.DisposeAsync();
             var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
             {
