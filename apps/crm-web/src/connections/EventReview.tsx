@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import type { components } from '@crm-centric/crm-client';
 import { contactIdPattern, createCrmClient, CrmError } from '../contacts/crmClient';
 
@@ -78,18 +79,18 @@ export function EventReview({ scope }: { scope: Scope }) {
     <button disabled={busy} onClick={() => list()}>Tải sự kiện chờ duyệt</button>
     {rows && (rows.length ? <ul>{rows.map(row => <li key={row.inboxId}>
       <span>{row.source}</span> · <span>{row.type}</span> · <time>{row.occurredAt}</time> · Kết nối {row.connectionId} · Sự kiện {row.inboxId}{' '}
-      <button disabled={busy} onClick={() => choose(row)}>Duyệt sự kiện</button>
+      <button disabled={busy} aria-label={'Duyệt sự kiện ' + row.type + ' ' + row.inboxId} onClick={() => choose(row)}>Duyệt sự kiện</button>
     </li>)}</ul> : <p>Không có sự kiện chờ duyệt.</p>)}
     {cursor && <button disabled={busy} onClick={() => list(cursor)}>Tải thêm sự kiện</button>}
     {selected && <fieldset disabled={busy}><legend>Gắn sự kiện {selected.inboxId}</legend>
-      {selected.candidate ? <p>Liên hệ gợi ý <a href={'/app/contacts/' + selected.candidate.contactId}>{selected.candidate.contactId}</a>{' '}
+      {selected.candidate ? <p>Liên hệ gợi ý <Link to="/app/contacts/$contactId" params={{ contactId: selected.candidate.contactId }}>{selected.candidate.contactId}</Link>{' '}
         <button onClick={() => { setContactId(selected.candidate!.contactId); setVerified(null); }}>Chọn liên hệ gợi ý</button></p> : <p>Chưa có liên hệ gợi ý.</p>}
       <label>ID liên hệ hiện có <input value={contactId} onChange={e => { setContactId(e.target.value); setVerified(null); }} /></label>
       <button disabled={!contactIdPattern.test(contactId)} onClick={inspect}>Kiểm tra liên hệ</button>
-      {verified && <p><a href={'/app/contacts/' + verified.id}>{verified.name}</a> · {verified.etag}</p>}
+      {verified && <p><Link to="/app/contacts/$contactId" params={{ contactId: verified.id }}>{verified.name}</Link> · {verified.etag}</p>}
       <button disabled={!verified} onClick={attach}>Xác nhận gắn sự kiện</button>
     </fieldset>}
-    {attached && <p role="status"><span>Đã gắn sự kiện.</span> <a href={'/app/contacts/' + attached}>Mở liên hệ</a></p>}
+    {attached && <p role="status"><span>Đã gắn sự kiện.</span> <Link to="/app/contacts/$contactId" params={{ contactId: attached }}>Mở liên hệ</Link></p>}
     {failure && <p role="alert">{failure.status === 403 ? 'Bạn không có quyền duyệt sự kiện.' :
       failure.status === 412 ? 'Dữ liệu đã thay đổi. Kiểm tra lại liên hệ trước khi xác nhận.' :
       failure.status === 409 ? 'Sự kiện đã được gắn. Tải lại danh sách để đối soát.' :

@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { RouterContextProvider } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
+import { createAppRouter } from '../router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConnectionEditor } from './ConnectionsPage';
 
+const router = createAppRouter();
+function wrapper({ children }: { children: ReactNode }) {
+  return <RouterContextProvider router={router}>{children}</RouterContextProvider>;
+}
 const inboxId = '11111111-1111-4111-a111-111111111111';
 const contactId = '22222222-2222-4222-a222-222222222222';
 const row = { inboxId, connectionId: contactId, state: 'review', source: 'LMS', type: 'course.finished', occurredAt: '2026-12-03T00:00:00Z', payload: 'hidden-body', email: 'hidden@example.test' };
@@ -11,9 +18,9 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 const page = () => Response.json({ items: [row], nextCursor: null });
 const snapshot = (etag?: string) => Response.json({ id: contactId, displayName: 'Minh', version: 2, createdAt: row.occurredAt, updatedAt: row.occurredAt }, { headers: etag ? { ETag: etag } : {} });
 async function open() {
-  render(<ConnectionEditor {...scope} />);
+  render(<ConnectionEditor {...scope} />, { wrapper });
   click('Tải sự kiện chờ duyệt');
-  fireEvent.click(await screen.findByRole('button', { name: 'Duyệt sự kiện' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Duyệt sự kiện/ }));
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('shows_pending_without_candidate', async () => {
@@ -64,7 +71,7 @@ it('stale_conflict_keeps_selection_and_refreshes', async () => {
 it('tenant_switch_discards_old_results', async () => {
   let resolve!: (r: Response) => void;
   vi.stubGlobal('fetch', () => new Promise<Response>(r => { resolve = r; }));
-  const view = render(<ConnectionEditor {...scope} />);
+  const view = render(<ConnectionEditor {...scope} />, { wrapper });
   click('Tải sự kiện chờ duyệt');
   await waitFor(() => expect(resolve).toBeTypeOf('function'));
   view.rerender(<ConnectionEditor {...scope} tenantId={contactId} />);
@@ -74,7 +81,7 @@ it('tenant_switch_discards_old_results', async () => {
 });
 it.each([403, 503])('denied_or_unavailable_is_explained %s', async status => {
   vi.stubGlobal('fetch', async () => Response.json({ reasonToken: status === 403 ? 'INSUFFICIENT_SCOPE' : 'EVENT_REVIEW_UNAVAILABLE', correlationId: inboxId }, {status}));
-  render(<ConnectionEditor {...scope} />);
+  render(<ConnectionEditor {...scope} />, { wrapper });
   click('Tải sự kiện chờ duyệt');
   const message = (await screen.findByRole('alert')).textContent;
   expect(message).toContain(status === 403 ? 'quyền' : 'tạm thời');
@@ -88,11 +95,11 @@ it('loads the next page and requires explicit candidate selection and contact in
     return Response.json(new URL(r.url).searchParams.get('cursor') === 'next+page'
       ? { items: [second], nextCursor: null } : { items: [row], nextCursor: 'next+page' });
   });
-  render(<ConnectionEditor {...scope} />);
+  render(<ConnectionEditor {...scope} />, { wrapper });
   click('Tải sự kiện chờ duyệt');
   fireEvent.click(await screen.findByRole('button', { name: 'Tải thêm sự kiện' }));
   await screen.findByText('next.event');
-  fireEvent.click(screen.getAllByRole('button', { name: 'Duyệt sự kiện' })[1]);
+  fireEvent.click(screen.getByRole('button', { name: 'Duyệt sự kiện next.event ' + contactId }));
   const input = screen.getByLabelText('ID liên hệ hiện có') as HTMLInputElement;
   expect(input.value).toBe('');
   click('Chọn liên hệ gợi ý');

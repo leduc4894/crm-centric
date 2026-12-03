@@ -12,3 +12,12 @@ Changed files include the two connections components, EventReview.test.tsx, the 
 - No full suite, CI, remote E2E, restore, security, OpenBao release or compatibility gate run in this UI slice. The existing PostgreSQL and timeline evidence is in the attachment handoff. The coordinator owns remaining focused exit verification and the projection worker host. Gate review on the final candidate is outstanding.
 
 Next step is independent UI review, worker host implementation and integrated Plan 4 verification. No unrelated working tree changes were included.
+
+## Task 5 independent review correction
+
+The review requested same-session navigation for all three contact links and distinguishable queue actions. On wave-3 at cb7ea958, changed EventReview.tsx to use the typed TanStack Router contact route for the candidate, inspected contact and successful attachment. Each review button includes the event type and inbox ID in its accessible name. Updated EventReview.test.tsx and added EventReviewNavigation.test.tsx. The latter exercises the application router, AuthProvider, TenantProvider and actual contact detail UI with a synthetic authenticated session and mocked API. Each ordinary link click renders the contact heading and sends a tenant-scoped authenticated detail GET.
+
+- RED — npm test --workspace @crm-centric/crm-web -- src/connections/EventReview.test.tsx src/connections/EventReviewNavigation.test.tsx failed 4/10. The second row lacked its distinct accessible name and all three link clicks failed to open the contact detail.
+- GREEN — npm test --workspace @crm-centric/crm-web -- src/connections src/contacts/crmClient.test.ts passed 69/69 across four files, zero skipped.
+- npm run typecheck --workspace @crm-centric/crm-web and npm run lint --workspace @crm-centric/crm-web both passed. Verification used the repository node_modules and .local/plan3-runtime library path.
+- The scoped correction commit is titled “Keep event review contact navigation in the authenticated session”. No other working tree changes were present. The coordinator handles remaining integrated verification, gate reporting and independent re-review.
