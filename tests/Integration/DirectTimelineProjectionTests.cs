@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using System.Net.Http.Json;
+using Microsoft.Extensions.Configuration;
+using Platform.Api.Operations;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Platform.Infrastructure.Secrets;
@@ -54,6 +57,82 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
     private Task<object?> Admit(NpgsqlConnection c, Guid inbox, byte identity) => Sql(c, """
         SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,'vault:v1:synthetic')
         """, tenant, connection, reference, inbox, Enumerable.Repeat(identity,32).ToArray(), new byte[32]);
+
+    [Fact]
+    public async Task HostedProjectionProcessesPersistedTenantWorkWithRestrictedRole()
+    {
+        await using var c=await Open();
+        await Seed(c);
+        await using var bao=new DirectInboxTransitFixture();
+        await bao.InitializeAsync();
+        var transit=new DirectInboxTransit(bao.encryptIdentity,bao.decryptIdentity);
+        var inbox=Guid.NewGuid();
+        var body=JsonSerializer.SerializeToUtf8Bytes(new {specversion="1.0",id="fixture",source="fixture",type="test",
+            time="2026-12-01T10:00:00Z",data=new {email="nobody@example.test"}});
+        var cipher=await transit.EncryptAsync(tenant,connection,inbox,body,default);
+        Assert.True(cipher.Success);
+        Assert.Equal("accepted",await Sql(c,"SELECT status FROM integration.admit_direct_inbox($1,$2,$3,1,$4,$5,$6,1,$7)",
+            tenant,connection,reference,inbox,new byte[32],SHA256.HashData(body),cipher.Ciphertext!));
+        await Sql(c,"UPDATE integration.direct_connections SET state='disabled' WHERE tenant_id=$1 AND id=$2",tenant,connection);
+        var login="projhost_"+Guid.NewGuid().ToString("N");
+        var password=Guid.NewGuid().ToString("N");
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        {
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin,$"CREATE ROLE {login} LOGIN PASSWORD '{password}'; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {login}");
+        }
+        await PostgresFixture.ExecuteAsync(c,$"GRANT USAGE ON SCHEMA platform TO {login}; GRANT EXECUTE ON FUNCTION platform.list_direct_worker_tenants(uuid,integer),platform.claim_direct_projection(uuid,text,integer),platform.read_direct_projection(uuid,uuid,uuid),platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text) TO {login}");
+        await using var data=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString);
+        await using(var worker=await data.OpenConnectionAsync()) await DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default);
+        await PostgresFixture.ExecuteAsync(c,$"GRANT SELECT ON integration.direct_event_inbox TO {login}");
+        await using(var worker=await data.OpenConnectionAsync())
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default));
+        await PostgresFixture.ExecuteAsync(c,$"REVOKE SELECT ON integration.direct_event_inbox FROM {login}");
+        var directory=Directory.CreateTempSubdirectory("projection-host-");
+        try
+        {
+            string Secret(string name,string contents)
+            {
+                var path=Path.Combine(directory.FullName,name);
+                using var file=new FileStream(path,new FileStreamOptions { Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite });
+                using var writer=new StreamWriter(file); writer.Write(contents); return path;
+            }
+            using var admin=bao.bao.CreateOperatorClient();
+            var role=await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/inbox-decrypt/role-id");
+            using var request=new HttpRequestMessage(HttpMethod.Post,"v1/auth/approle/role/inbox-decrypt/secret-id");
+            request.Headers.Add("X-Vault-Wrap-TTL","5m");
+            using var wrap=await admin.SendAsync(request); wrap.EnsureSuccessStatusCode();
+            var wrapped=await wrap.Content.ReadFromJsonAsync<JsonElement>();
+            var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
+                ["ConnectionStrings:Platform"]=db.ApplicationConnectionString,
+                ["DirectEvents:Projection:DatabaseFile"]=Secret("db",new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString),
+                ["DirectEvents:Projection:BaoOrigin"]=bao.bao.Address.AbsoluteUri,
+                ["DirectEvents:Projection:DecryptRole"]="inbox-decrypt",
+                ["DirectEvents:Projection:DecryptRoleIdFile"]=Secret("role",role.GetProperty("data").GetProperty("role_id").GetString()!),
+                ["DirectEvents:Projection:DecryptWrapperFile"]=Secret("wrapper",wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!),
+                ["DirectEvents:Projection:AuthorityFile"]=Secret("ca",bao.bao.Authority.ExportCertificatePem()),
+                ["DirectEvents:Projection:IntervalSeconds"]="1"
+            }).Build();
+            using var logs=LoggerFactory.Create(_=>{});
+            await using var host=new DirectProjectionWorkerHost(config,logs);
+            await bao.bao.SealAsync();
+            await host.StartAsync(default);
+            var leaseDeadline=DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow<leaseDeadline && (string?)await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox)!="leased")
+                await Task.Delay(250);
+            Assert.Equal("leased",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            await bao.bao.UnsealAsync();
+            // Advance the lease boundary to exercise reclaim without a 60-second wall-clock delay.
+            await Sql(c,$"UPDATE {Work} SET lease_until=clock_timestamp() WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox);
+            var deadline=DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow<deadline && (string?)await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox)!="review")
+                await Task.Delay(250);
+            Assert.Equal("review",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            Assert.Equal("CONTACT_UNKNOWN",await Sql(c,$"SELECT review_reason FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
+            await host.StopAsync(default);
+        }
+        finally { directory.Delete(true); }
+    }
 
     [Theory]
     [InlineData("leased")]
