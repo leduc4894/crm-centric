@@ -160,6 +160,7 @@ app.MapDirectEventCatalogEndpoints();
 app.MapDirectEventReviewEndpoints();
 app.MapDirectEventIngressEndpoints();
 app.MapDirectActionCatalogEndpoints();
+app.MapDirectActionDeliveryEndpoints();
 app.MapDirectCredentialEndpoints();
 app.MapInstallationEndpoints(app.Configuration["Integrations:InstallationProtocol"]);
 app.Run();
