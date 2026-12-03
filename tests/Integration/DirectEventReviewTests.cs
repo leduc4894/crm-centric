@@ -50,8 +50,8 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         const string occurred = "2026-12-03T23:59:00.123456789+23:59";
         var body = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            source = "partner",
-            type = "registered",
+            source = "mailto:catalog@example.test",
+            type = "registered.catalog@example.test",
             time = occurred,
             data = new { email = "MATCH@example.test", marker = "private-marker" }
         });
@@ -67,7 +67,7 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         }
         await Sql("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
         await Sql("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')", tenant, connection);
-        await Sql("INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'partner','registered','/email','{}')", tenant, connection);
+        await Sql("INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'mailto:catalog@example.test','registered.catalog@example.test','/email','{}')", tenant, connection);
         await Sql("INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES($1,$2,$3,$4,$5,1,$6,1)",
             tenant, inbox, connection, new byte[32], SHA256.HashData(body), encrypted.Ciphertext!);
         await Sql("INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'Fixture','match@example.test')", tenant, contact);
@@ -132,7 +132,7 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         Assert.Equal(2, await Count("outbox.events", tenant));
         Assert.Equal(true, await Sql("""
             SELECT (source,type,entry_kind,convert_from(summary,'UTF8'),occurred_at)=
-                ('partner','registered','external_event','External event',timestamptz '2026-12-03 00:00:00.123456+00')
+                ('mailto:catalog@example.test','registered.catalog@example.test','external_event','External event',timestamptz '2026-12-03 00:00:00.123456+00')
             FROM crm.timeline_entries WHERE (tenant_id,inbox_id,contact_id,id)=($1,$2,$3,$4)
             """, tenant, inbox, contact, entry));
         using var timeline = await Send(HttpMethod.Get, $"/api/v1/contacts/{contact}/timeline");
@@ -143,6 +143,25 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         Assert.Equal("External event", item.GetProperty("summary").GetString());
         Assert.DoesNotContain("match@example.test", item.GetRawText(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("private-marker", item.GetRawText());
+        foreach (var reader in new[] { "owner", "admin", "agent", "operator" })
+        {
+            using var response = await Send(HttpMethod.Get, $"/api/v1/contacts/{contact}/timeline", subject: reader);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var raw = await response.Content.ReadAsStringAsync();
+            using var document = JsonDocument.Parse(raw);
+            var visible = Assert.Single(document.RootElement.GetProperty("items").EnumerateArray());
+            Assert.Equal("mailto:catalog@example.test", visible.GetProperty("source").GetString());
+            Assert.Equal("registered.catalog@example.test", visible.GetProperty("type").GetString());
+            Assert.DoesNotContain("match@example.test", raw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("private-marker", raw);
+            Assert.DoesNotContain(encrypted.Ciphertext!, raw);
+        }
+        using var deniedReader = await Send(HttpMethod.Get, $"/api/v1/contacts/{contact}/timeline", subject: "outsider");
+        await Problem(deniedReader, HttpStatusCode.Forbidden, "TENANT_ACCESS_DENIED");
+        Assert.DoesNotContain("catalog@example.test", await deniedReader.Content.ReadAsStringAsync());
+        using var foreignReader = await Send(HttpMethod.Get, $"/api/v1/contacts/{contact}/timeline", selected: other.ToString(), subject: "other");
+        await Problem(foreignReader, HttpStatusCode.NotFound, "NOT_FOUND");
+        Assert.DoesNotContain("catalog@example.test", await foreignReader.Content.ReadAsStringAsync());
         using var retry = await Send(HttpMethod.Post, $"{Path}/{inbox}/attach", JsonSerializer.Serialize(new { contactId = contact }), match: ["\"v1\""], scope: Scope);
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         using var receipt = JsonDocument.Parse(await retry.Content.ReadAsStringAsync());

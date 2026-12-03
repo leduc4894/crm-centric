@@ -1,5 +1,6 @@
 import { createApiClient, type components, type operations } from '@crm-centric/crm-client';
 import { readField, writeField, type FieldValue } from './losslessJson';
+import { validEventTimestamp } from './eventTimestamp';
 
 type Schema = components['schemas'];
 type PageQuery = NonNullable<operations['listTimeline']['parameters']['query']>;
@@ -29,7 +30,7 @@ const field: Guard<Schema['FieldDefinition']> = (v): v is Schema['FieldDefinitio
   typeof v.key === 'string' && typeof v.displayName === 'string' && typeof v.required === 'boolean' &&
   ['string', 'boolean', 'number', 'date'].some(type => type === v.dataType) && version(v.version);
 const entry: Guard<Schema['TimelineEntry']> = (v): v is Schema['TimelineEntry'] => object(v) && id(v.id) &&
-  id(v.contactId) && (v.inboxId === null || id(v.inboxId)) && date(v.occurredAt) &&
+  id(v.contactId) && (v.inboxId === null || id(v.inboxId)) && (v.inboxId === null ? date(v.occurredAt) : validEventTimestamp(v.occurredAt)) &&
   typeof v.summary === 'string' && typeof v.source === 'string' && typeof v.type === 'string';
 function page<T>(item: Guard<T>) {
   return (v: unknown): v is { items: T[]; nextCursor: string | null } => object(v) && Array.isArray(v.items) &&

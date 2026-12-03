@@ -10,6 +10,25 @@ vi.mock('../tenant/TenantProvider', () => ({ useTenant: () => ({ selectedTenantI
 let authState = { status: 'authenticated', issuer: 'issuer', subject: 'principal' };
 vi.mock('../auth/AuthProvider', () => ({ useAuthClient: () => auth, useAuth: () => ({ state: authState }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); tenant = null; identity = 'principal'; authState = { status: 'authenticated', issuer: 'issuer', subject: 'principal' }; });
+it('renders an admitted leap-second event beside a note without changing its timestamp', async () => {
+  tenant = a; history.replaceState(null, '', '/app/contacts/' + a);
+  const time = '1990-12-31T23:59:60.123456789Z';
+  vi.stubGlobal('fetch', async (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path.endsWith('/timeline')) return Response.json({ items: [
+      { id: b, contactId: a, inboxId: b, occurredAt: time, source: 'partner', type: 'event', summary: 'External event' },
+      { id: a, contactId: a, inboxId: null, occurredAt: '1990-12-31T23:59:59Z', source: 'crm', type: 'note', summary: 'A note' }
+    ], nextCursor: null });
+    if (path.endsWith(a)) return Response.json({ id: a, displayName: 'Profile', version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' }, { headers: { ETag: '"v1"' } });
+    return Response.json({ items: [], nextCursor: null });
+  });
+  renderShell();
+  expect(await screen.findByText('External event')).toBeTruthy();
+  expect(screen.getByText('A note')).toBeTruthy();
+  const timeElement = screen.getByText(time);
+  expect(timeElement.getAttribute('datetime')).toBe(time);
+  expect(screen.queryByText('Invalid Date')).toBeNull();
+});
 it('does not display a cached list after editing a record when the new list read fails', async () => {
   const contact = { id: a, displayName: 'Old name', version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' };
   let lists = 0, finishList: ((response: Response) => void) | undefined;
