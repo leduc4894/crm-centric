@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using Npgsql;
 using NpgsqlTypes;
@@ -24,6 +26,17 @@ internal static class DirectEventReviewEndpoints
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Candidate? Candidate)
     {
         public string State => "review";
+    }
+
+    private static string PublicLabel(HMACSHA256 signer, string field, string value)
+    {
+        var input = Encoding.UTF8.GetBytes(field + "\0" + value);
+        try
+        {
+            var digest = signer.ComputeHash(input);
+            return field + "-" + Convert.ToHexStringLower(digest.AsSpan(0, 16));
+        }
+        finally { CryptographicOperations.ZeroMemory(input); }
     }
 
     private static Task Error(HttpContext ctx, int status, string reason) =>
@@ -53,6 +66,14 @@ internal static class DirectEventReviewEndpoints
                 await Error(ctx, 503, Unavailable);
                 return;
             }
+            // Catalog labels accept free text. Scope their public aliases to this tenant and purpose.
+            if (!CursorSigningKey.TryCreate(config, key => new HMACSHA256(HMACSHA256.HashData(key,
+                    Encoding.UTF8.GetBytes($"crm.direct-event-review.labels.v1/{tenant:D}"))), out var labelSigner))
+            {
+                await Error(ctx, 503, Unavailable);
+                return;
+            }
+            using var labels = labelSigner!;
             Guid? anchor = null;
             if (query.TryGetValue("cursor", out var token))
             {
@@ -74,7 +95,8 @@ internal static class DirectEventReviewEndpoints
             await using (var rows = await command.ExecuteReaderAsync(ct))
             {
                 while (await rows.ReadAsync(ct))
-                    items.Add(new(rows.GetGuid(0), rows.GetGuid(1), rows.GetString(2), rows.GetString(3),
+                    items.Add(new(rows.GetGuid(0), rows.GetGuid(1), PublicLabel(labels, "source", rows.GetString(2)),
+                        PublicLabel(labels, "type", rows.GetString(3)),
                         rows.GetString(4), rows.IsDBNull(5) ? null : new(rows.GetGuid(5), rows.GetInt64(6))));
             }
             string? nextCursor = null;

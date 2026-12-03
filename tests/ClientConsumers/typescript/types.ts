@@ -48,6 +48,6 @@ void client.POST('/api/v1/integrations/event-reviews/{inboxId}/attach', {
   params: { path: { inboxId: id }, header: headers }, body: { contactId: id }
 });
 const eventReview: components['schemas']['DirectEventReview'] = {
-  inboxId: id, connectionId: id, source: 'fixture', type: 'registered', occurredAt: '2026-12-03T00:00:00Z', state: 'review'
+  inboxId: id, connectionId: id, source: 'source-' + 'a'.repeat(32), type: 'type-' + 'b'.repeat(32), occurredAt: '2026-12-03T00:00:00Z', state: 'review'
 };
 void eventReview;

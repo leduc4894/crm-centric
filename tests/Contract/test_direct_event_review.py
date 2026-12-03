@@ -13,6 +13,7 @@ class DirectEventReviewContractTests(unittest.TestCase):
         get = self.api["paths"][self.path]["get"]
         post = self.api["paths"][self.path + "/{inboxId}/attach"]["post"]
         self.assertEqual({"Cursor", "Limit", "TenantContext"}, {p["$ref"].split("/")[-1] for p in get["parameters"]})
+        self.assertIn("TENANT_CONTEXT_INVALID", get["responses"]["400"]["description"])
         self.assertNotIn("requestBody", get)
         self.assertIn({"$ref": "#/components/parameters/IfMatch"}, post["parameters"])
         for op in [get, post]:
@@ -28,9 +29,11 @@ class DirectEventReviewContractTests(unittest.TestCase):
         item = schemas["DirectEventReview"]
         self.assertEqual(set(item["properties"]), {"inboxId","connectionId","source","type","occurredAt","state","candidate"})
         row = dict(inboxId="00000000-0000-4000-a000-000000000001", connectionId="00000000-0000-4000-a000-000000000002",
-                   source="fixture", type="registered", occurredAt="2026-12-03T00:00:00Z", state="review")
+                   source="source-" + "a"*32, type="type-" + "b"*32, occurredAt="2026-12-03T00:00:00Z", state="review")
         validate = Draft202012Validator(item)
         self.assertTrue(validate.is_valid(row))
+        self.assertFalse(validate.is_valid({**row, "source":"mailto:person@example.test"}))
+        self.assertFalse(validate.is_valid({**row, "type":"registered.person@example.test"}))
         for field in ["email", "payload", "credential", "tenantId"]:
             self.assertFalse(validate.is_valid({**row, field:"x"}))
         request = Draft202012Validator(schemas["AttachDirectEvent"])

@@ -201,11 +201,11 @@ public readonly partial struct DirectEventReview
         /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
         /// </para>
         /// </remarks>
-        public Crm.Client.Models.JsonString.Mutable SourceValue
+        public Crm.Client.Models.DirectEventReview.SourceEntity.Mutable SourceValue
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SourceValueUtf8, out Crm.Client.Models.JsonString.Mutable value))
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SourceValueUtf8, out Crm.Client.Models.DirectEventReview.SourceEntity.Mutable value))
                 {
                     return value;
                 }
@@ -243,11 +243,11 @@ public readonly partial struct DirectEventReview
         /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
         /// </para>
         /// </remarks>
-        public Crm.Client.Models.JsonString.Mutable Type
+        public Crm.Client.Models.DirectEventReview.TypeEntity.Mutable Type
         {
             get
             {
-                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.TypeUtf8, out Crm.Client.Models.JsonString.Mutable value))
+                if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.TypeUtf8, out Crm.Client.Models.DirectEventReview.TypeEntity.Mutable value))
                 {
                     return value;
                 }
@@ -456,7 +456,7 @@ public readonly partial struct DirectEventReview
         /// Set the <c>source</c> property.
         /// </summary>
         /// <param name="value">The value of the property to add.</param>
-        public void SetSourceValue(scoped in Crm.Client.Models.JsonString.Source value)
+        public void SetSourceValue(scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source value)
         {
             CheckValidInstance();
 
@@ -518,7 +518,7 @@ public readonly partial struct DirectEventReview
         /// Set the <c>type</c> property.
         /// </summary>
         /// <param name="value">The value of the property to add.</param>
-        public void SetType(scoped in Crm.Client.Models.JsonString.Source value)
+        public void SetType(scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source value)
         {
             CheckValidInstance();
 
@@ -701,9 +701,9 @@ public readonly partial struct DirectEventReview
         private readonly Crm.Client.Models.JsonUuid.Source _createArg1;
         private readonly Crm.Client.Models.JsonUuid.Source _createArg2;
         private readonly Crm.Client.Models.JsonDateTime.Source _createArg3;
-        private readonly Crm.Client.Models.JsonString.Source _createArg4;
+        private readonly Crm.Client.Models.DirectEventReview.SourceEntity.Source _createArg4;
         private readonly Crm.Client.Models.DirectEventReview.StateEntity.Source _createArg5;
-        private readonly Crm.Client.Models.JsonString.Source _createArg6;
+        private readonly Crm.Client.Models.DirectEventReview.TypeEntity.Source _createArg6;
         private readonly Crm.Client.Models.DirectEventReviewCandidate.Source _createArg7;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
@@ -717,7 +717,7 @@ public readonly partial struct DirectEventReview
 
         internal Source(Crm.Client.Models.DirectEventReview.Builder.Build value) {_objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.JsonString.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.JsonString.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source arg7)
+        internal Source(scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source arg7)
         {
             _createArg1 = arg1;
             _createArg2 = arg2;
@@ -877,9 +877,9 @@ public readonly partial struct DirectEventReview
         private readonly Crm.Client.Models.JsonUuid.Source _createArg1;
         private readonly Crm.Client.Models.JsonUuid.Source _createArg2;
         private readonly Crm.Client.Models.JsonDateTime.Source _createArg3;
-        private readonly Crm.Client.Models.JsonString.Source _createArg4;
+        private readonly Crm.Client.Models.DirectEventReview.SourceEntity.Source _createArg4;
         private readonly Crm.Client.Models.DirectEventReview.StateEntity.Source _createArg5;
-        private readonly Crm.Client.Models.JsonString.Source _createArg6;
+        private readonly Crm.Client.Models.DirectEventReview.TypeEntity.Source _createArg6;
         private readonly Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> _createArg7;
 
         /// <inheritdoc cref="global::Corvus.Text.Json.JsonElement.Source.IsUndefined"/>
@@ -891,7 +891,7 @@ public readonly partial struct DirectEventReview
 
         internal Source(scoped in TContext context, Crm.Client.Models.DirectEventReview.Builder.Build<TContext> value) {_context = context; _objectBuilder = value; _kind = Kind.Builder; }
 
-        internal Source(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.JsonString.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.JsonString.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> arg7)
+        internal Source(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> arg7)
         {
             _context = context;
             _createArg1 = arg1;
@@ -1053,9 +1053,9 @@ public readonly partial struct DirectEventReview
             in Crm.Client.Models.JsonUuid.Source connectionId,
             in Crm.Client.Models.JsonUuid.Source inboxId,
             in Crm.Client.Models.JsonDateTime.Source occurredAt,
-            in Crm.Client.Models.JsonString.Source source,
+            in Crm.Client.Models.DirectEventReview.SourceEntity.Source source,
             in Crm.Client.Models.DirectEventReview.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source type,
+            in Crm.Client.Models.DirectEventReview.TypeEntity.Source type,
             in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default)
         {
             connectionId.AddAsPrebakedProperty(JsonPropertyNamesPrebaked.ConnectionId, ref builder);
@@ -1074,9 +1074,9 @@ public readonly partial struct DirectEventReview
             in Crm.Client.Models.JsonUuid.Source connectionId,
             in Crm.Client.Models.JsonUuid.Source inboxId,
             in Crm.Client.Models.JsonDateTime.Source occurredAt,
-            in Crm.Client.Models.JsonString.Source source,
+            in Crm.Client.Models.DirectEventReview.SourceEntity.Source source,
             in Crm.Client.Models.DirectEventReview.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source type,
+            in Crm.Client.Models.DirectEventReview.TypeEntity.Source type,
             in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default)
         {
             Create(ref _builder, connectionId, inboxId, occurredAt, source, state, type, candidate);
@@ -1088,9 +1088,9 @@ public readonly partial struct DirectEventReview
             in Crm.Client.Models.JsonUuid.Source connectionId,
             in Crm.Client.Models.JsonUuid.Source inboxId,
             in Crm.Client.Models.JsonDateTime.Source occurredAt,
-            in Crm.Client.Models.JsonString.Source source,
+            in Crm.Client.Models.DirectEventReview.SourceEntity.Source source,
             in Crm.Client.Models.DirectEventReview.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source type,
+            in Crm.Client.Models.DirectEventReview.TypeEntity.Source type,
             in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
@@ -1113,9 +1113,9 @@ public readonly partial struct DirectEventReview
             in Crm.Client.Models.JsonUuid.Source connectionId,
             in Crm.Client.Models.JsonUuid.Source inboxId,
             in Crm.Client.Models.JsonDateTime.Source occurredAt,
-            in Crm.Client.Models.JsonString.Source source,
+            in Crm.Client.Models.DirectEventReview.SourceEntity.Source source,
             in Crm.Client.Models.DirectEventReview.StateEntity.Source state,
-            in Crm.Client.Models.JsonString.Source type,
+            in Crm.Client.Models.DirectEventReview.TypeEntity.Source type,
             in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
@@ -1147,14 +1147,14 @@ public readonly partial struct DirectEventReview
             o.EndObject();
         }
 
-        internal static void BuildCreateValue(scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.JsonString.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.JsonString.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source arg7, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue(scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source arg7, ref ComplexValueBuilder o)
         {
             o.StartObject();
             Create(ref o, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
             o.EndObject();
         }
 
-        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.JsonString.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.JsonString.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> arg7, ref ComplexValueBuilder o)
+        internal static void BuildCreateValue<TContext>(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source arg1, scoped in Crm.Client.Models.JsonUuid.Source arg2, scoped in Crm.Client.Models.JsonDateTime.Source arg3, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source arg4, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source arg5, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source arg6, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> arg7, ref ComplexValueBuilder o)
 #if NET9_0_OR_GREATER
             where TContext : allows ref struct
 #endif
@@ -1205,7 +1205,7 @@ public readonly partial struct DirectEventReview
     /// <param name="type">The value of the <c>"type"</c> property.</param>
     /// <param name="candidate">The value of the <c>"candidate"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source Build(scoped in Crm.Client.Models.JsonUuid.Source connectionId, scoped in Crm.Client.Models.JsonUuid.Source inboxId, scoped in Crm.Client.Models.JsonDateTime.Source occurredAt, scoped in Crm.Client.Models.JsonString.Source source, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source state, scoped in Crm.Client.Models.JsonString.Source type, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default)
+    public static Source Build(scoped in Crm.Client.Models.JsonUuid.Source connectionId, scoped in Crm.Client.Models.JsonUuid.Source inboxId, scoped in Crm.Client.Models.JsonDateTime.Source occurredAt, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source state, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default)
     {
         return new Source(connectionId, inboxId, occurredAt, source, state, type, candidate);
     }
@@ -1223,7 +1223,7 @@ public readonly partial struct DirectEventReview
     /// <param name="type">The value of the <c>"type"</c> property.</param>
     /// <param name="candidate">The value of the <c>"candidate"</c> property.</param>
     /// <returns>The source from which to build the value.</returns>
-    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source connectionId, scoped in Crm.Client.Models.JsonUuid.Source inboxId, scoped in Crm.Client.Models.JsonDateTime.Source occurredAt, scoped in Crm.Client.Models.JsonString.Source source, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source state, scoped in Crm.Client.Models.JsonString.Source type, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default)
+    public static Source<TContext> Build<TContext>(scoped in TContext context, scoped in Crm.Client.Models.JsonUuid.Source connectionId, scoped in Crm.Client.Models.JsonUuid.Source inboxId, scoped in Crm.Client.Models.JsonDateTime.Source occurredAt, scoped in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, scoped in Crm.Client.Models.DirectEventReview.StateEntity.Source state, scoped in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, scoped in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1333,7 +1333,7 @@ public readonly partial struct DirectEventReview
     /// <param name="candidate">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.JsonString.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.JsonString.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder(JsonWorkspace workspace, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default, int initialCapacity = 30)
     {
         JsonDocumentBuilder<Mutable> documentBuilder = workspace.CreateBuilder<Mutable>(-1);
         ComplexValueBuilder cvb = ComplexValueBuilder.Create(documentBuilder, initialCapacity);
@@ -1361,7 +1361,7 @@ public readonly partial struct DirectEventReview
     /// <param name="candidate">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>An instance of a mutable document initialized with the given property values.</returns>
-    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.JsonString.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.JsonString.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default, int initialCapacity = 30)
+    public static JsonDocumentBuilder<Mutable> CreateBuilder<TContext>(JsonWorkspace workspace, in TContext context, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif
@@ -1476,7 +1476,7 @@ public readonly partial struct DirectEventReview
     /// <param name="candidate">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<DirectEventReview> Create(in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.JsonString.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.JsonString.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default, int initialCapacity = 30)
+    public static ParsedJsonDocument<DirectEventReview> Create(in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source candidate = default, int initialCapacity = 30)
     {
         ParsedJsonDocumentBuilder documentBuilder = ParsedJsonDocumentBuilder.Rent();
         try
@@ -1510,7 +1510,7 @@ public readonly partial struct DirectEventReview
     /// <param name="candidate">The value of the property.</param>
     /// <param name="initialCapacity">The (optional) estimate of the capacity to reserve for the document.</param>
     /// <returns>A <see cref="ParsedJsonDocument{T}"/> containing the given property values. The caller must dispose it.</returns>
-    public static ParsedJsonDocument<DirectEventReview> Create<TContext>(in TContext context, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.JsonString.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.JsonString.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default, int initialCapacity = 30)
+    public static ParsedJsonDocument<DirectEventReview> Create<TContext>(in TContext context, in Crm.Client.Models.JsonUuid.Source connectionId, in Crm.Client.Models.JsonUuid.Source inboxId, in Crm.Client.Models.JsonDateTime.Source occurredAt, in Crm.Client.Models.DirectEventReview.SourceEntity.Source source, in Crm.Client.Models.DirectEventReview.StateEntity.Source state, in Crm.Client.Models.DirectEventReview.TypeEntity.Source type, in Crm.Client.Models.DirectEventReviewCandidate.Source<TContext> candidate = default, int initialCapacity = 30)
         #if NET9_0_OR_GREATER
         where TContext : allows ref struct
         #endif

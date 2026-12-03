@@ -3182,7 +3182,7 @@ paths:
       tags: [DirectEventReview]
       security: [{bearerAuth: []}]
       x-required-scopes: [integrations.install]
-      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions.
+      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Source and type are opaque tenant-scoped grouping labels for matching catalog values. Labels change when the signing key rotates.
       parameters:
       - {$ref: '#/components/parameters/TenantContext'}
       - {$ref: '#/components/parameters/Cursor'}
@@ -3195,7 +3195,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DirectEventReviewPage'}
-        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or CURSOR_INVALID}
+        '400': {$ref: '#/components/responses/Problem', description: "REQUEST_INVALID, CURSOR_INVALID or TENANT_CONTEXT_INVALID"}
         '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
         '403': {$ref: '#/components/responses/Problem', description: Forbidden}
         '503': {$ref: '#/components/responses/Problem', description: EVENT_REVIEW_UNAVAILABLE}
@@ -3223,7 +3223,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DirectEventAttachment'}
-        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or PRECONDITION_INVALID}
+        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or PRECONDITION_INVALID or TENANT_CONTEXT_INVALID}
         '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
         '403': {$ref: '#/components/responses/Problem', description: Forbidden}
         '404': {$ref: '#/components/responses/Problem', description: NOT_FOUND}
@@ -3471,8 +3471,8 @@ components:
       properties:
         inboxId: {type: string, format: uuid}
         connectionId: {type: string, format: uuid}
-        source: {type: string}
-        type: {type: string}
+        source: {type: string, pattern: '^source-[a-f0-9]{32}$'}
+        type: {type: string, pattern: '^type-[a-f0-9]{32}$'}
         occurredAt: {type: string, format: date-time}
         state: {type: string, enum: [review]}
         candidate: {$ref: '#/components/schemas/DirectEventReviewCandidate'}

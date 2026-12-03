@@ -985,7 +985,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. */
+        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Source and type are opaque tenant-scoped grouping labels for matching catalog values. Labels change when the signing key rotates. */
         get: operations["listDirectEventReviews"];
         put?: never;
         post?: never;
@@ -4317,7 +4317,7 @@ export interface operations {
                     "application/json": components["schemas"]["DirectEventReviewPage"];
                 };
             };
-            /** @description REQUEST_INVALID or CURSOR_INVALID */
+            /** @description REQUEST_INVALID, CURSOR_INVALID or TENANT_CONTEXT_INVALID */
             400: components["responses"]["Problem"];
             /** @description Unauthenticated */
             401: components["responses"]["Problem"];
@@ -4357,7 +4357,7 @@ export interface operations {
                     "application/json": components["schemas"]["DirectEventAttachment"];
                 };
             };
-            /** @description REQUEST_INVALID or PRECONDITION_INVALID */
+            /** @description REQUEST_INVALID or PRECONDITION_INVALID or TENANT_CONTEXT_INVALID */
             400: components["responses"]["Problem"];
             /** @description Unauthenticated */
             401: components["responses"]["Problem"];

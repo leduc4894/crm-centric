@@ -130,11 +130,11 @@ public readonly partial struct DirectEventReview
     /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
     /// </para>
     /// </remarks>
-    public Crm.Client.Models.JsonString SourceValue
+    public Crm.Client.Models.DirectEventReview.SourceEntity SourceValue
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SourceValueUtf8, out Crm.Client.Models.JsonString value))
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.SourceValueUtf8, out Crm.Client.Models.DirectEventReview.SourceEntity value))
             {
                 return value;
             }
@@ -172,11 +172,11 @@ public readonly partial struct DirectEventReview
     /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
     /// </para>
     /// </remarks>
-    public Crm.Client.Models.JsonString Type
+    public Crm.Client.Models.DirectEventReview.TypeEntity Type
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.TypeUtf8, out Crm.Client.Models.JsonString value))
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.TypeUtf8, out Crm.Client.Models.DirectEventReview.TypeEntity value))
             {
                 return value;
             }
