@@ -42,4 +42,14 @@ public sealed class DirectActionOutboxTests : DirectActionTransitFixture
         Assert.False(result.Success); Assert.Null(result.Intent); Assert.NotEqual(Guid.Empty,result.CorrelationId);
         Assert.DoesNotContain("synthetic-private",result.ToString());
     }
+    [Fact]
+    public async Task KeyRotationPreservesOpenCiphertext()
+    {
+        var tenant=Guid.NewGuid();var connection=Guid.NewGuid();var action=Guid.NewGuid();
+        var transit=new DirectActionTransit(encryptIdentity,decryptIdentity);var body="synthetic-action"u8.ToArray();
+        var before=await transit.EncryptAsync(tenant,connection,action,1,body,default);Assert.True(before.Success);
+        await RotateActionKeyAsync();
+        var after=await transit.EncryptAsync(tenant,connection,action,1,body,default);Assert.True(after.Success);Assert.NotEqual(before.Ciphertext,after.Ciphertext);
+        var restored=await transit.DecryptAsync(tenant,connection,action,1,before.Ciphertext!,default);Assert.True(restored.Success);Assert.Equal(body,restored.Plaintext);
+    }
 }
