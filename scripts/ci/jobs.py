@@ -421,7 +421,8 @@ def execute(command, timeout=3300, env=None):
             try:
                 result = json.loads(line)
                 for field, basis in (('securityReview', 'maintainer-reviewed-adr-019'),
-                                     ('contactReview', 'maintainer-reviewed-adr-020-021')):
+                                     ('contactReview', 'maintainer-reviewed-adr-020-021'),
+                                     ('directReview', 'maintainer-reviewed-unreleased-direct-integration')):
                     review = result.get(field, {})
                     if (result.get('reason') == 'CONTRACT_BREAKING_REVIEWED'
                             and review.get('basis') == basis

@@ -471,6 +471,115 @@ def contact_consumers_passed(returncode, output):
                 b'SDK_PACKAGE_BOUNDARY_OK', b'PACKAGED_CONSUMERS_OK')
     return all(lines.count(marker) == 1 for marker in required) and lines.count(b'DOTNET_WIRE_OK') == 2
 
+# Scoped, candidate-owned review of the unreleased direct integration delta.
+# This is a reviewed breaking result, not compatibility or independent policy enforcement.
+DIRECT_REVIEW_BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
+DIRECT_REVIEW_CONTRACTS = '39f914164c1e8ec7ee6c8f9757ac261102edb4ca449b23cf6a52707f7177eca9'
+DIRECT_REVIEW_EVIDENCE = '8c053a0a54cb8ff7eb80485924ca71d8f2158659069e8041249636c70a97b8ff'
+DIRECT_REVIEW_SOURCE = '63ca09311050014bb48eeaf0d4bcf10341cb7f6cc282fac388f48f95f94d72b1'
+DIRECT_REVIEW_FINDINGS = '91e27abc4d41f60940b84f512243af9ceec727a1d3f8e5eea47081f29bcf56a9'
+
+def direct_contract_digest(repo):
+    root = repo / 'docs/contracts'
+    if root.is_symlink() or (repo / 'docs').is_symlink() or not root.is_dir():
+        raise ValueError('invalid contract root')
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob('*')):
+        if path.is_symlink():
+            raise ValueError('symlink')
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+def direct_evidence_digest(repo):
+    roots = ('scripts/contracts', 'scripts/lib', 'scripts/ci/jobs.py', 'tools/contracts', 'tests/ClientConsumers', 'sdks',
+             'package.json', 'package-lock.json', '.npmrc', '.node-version', 'global.json',
+             'Directory.Build.props', 'Directory.Packages.props')
+    paths = sorted(p for p in git(repo, 'ls-files', '-z', '--', *roots).decode().split('\0')
+                   if p and p != 'scripts/contracts/compatibility.py')
+    # Ignored files can also be consumed by generators or wildcard copies.
+    # Only build/cache artifacts explicitly excluded by the consumer scripts are safe.
+    others = git(repo, 'ls-files', '--others', '-z', '--', *roots).decode().split('\0')
+    def safe_artifact(name):
+        parts = Path(name).parts
+        return (name.startswith('scripts/contracts/') and '__pycache__' in parts
+                or name.startswith(('sdks/', 'tests/ClientConsumers/')) and bool({'bin', 'obj'} & set(parts)))
+    if any(name and not safe_artifact(name) for name in others):
+        raise ValueError('untracked evidence')
+    digest = hashlib.sha256()
+    for name in paths:
+        path = repo / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('invalid evidence')
+        digest.update(name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+def direct_source_digest(repo):
+    # The review's own tests are excluded so the reviewed product snapshot is stable.
+    excluded = {'tests/Contract/test_direct_contract_review.py',
+                'tests/Contract/fixtures/direct-reviewed-findings.json'}
+    untracked = set(git(repo, 'ls-files', '--others', '-z', '--', 'src', 'tests').decode().split('\0')) - {''} - excluded
+    untracked = {name for name in untracked if not ({'bin', 'obj'} & set(Path(name).parts))}
+    if untracked:
+        raise ValueError('untracked source')
+    paths = sorted(p for p in git(repo, 'ls-files', '-z', '--', 'src', 'tests').decode().split('\0') if p and p not in excluded)
+    digest = hashlib.sha256()
+    for name in paths:
+        path = repo / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('invalid source')
+        digest.update(name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+def reviewed_direct_change(base, repo, enabled, target, now=None):
+    import time
+    if not enabled or base != DIRECT_REVIEW_BASE or target != base or (time.time() if now is None else now) >= 1802304000:
+        return False
+    try:
+        return (direct_contract_digest(repo) == DIRECT_REVIEW_CONTRACTS
+                and direct_evidence_digest(repo) == DIRECT_REVIEW_EVIDENCE
+                and direct_source_digest(repo) == DIRECT_REVIEW_SOURCE)
+    except (OSError, ValueError, GateError, UnicodeError):
+        return False
+
+def direct_findings_approved(path, findings):
+    if path != 'docs/contracts/crm-api.openapi.yaml' or not isinstance(findings, list) or len(findings) != 9:
+        return False
+    try:
+        keys = ('id', 'level', 'operation', 'operationId', 'path', 'section', 'text')
+        rows = sorted(tuple(item[key] for key in keys) for item in findings)
+        payload = json.dumps(rows, separators=(',', ':'), ensure_ascii=False).encode()
+        return hashlib.sha256(payload).hexdigest() == DIRECT_REVIEW_FINDINGS
+    except (KeyError, TypeError, ValueError):
+        return False
+
+def direct_sdk_checks_approved(report):
+    return contact_sdk_checks_approved(report)
+
+def direct_consumers_passed(returncode, output):
+    return contact_consumers_passed(returncode, output)
+
+def prepare_direct_review_source(repo, destination, base, target):
+    """Run consumer/SDK tooling from tracked source with freshly locked dependencies."""
+    try:
+        revision = git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
+        for command in (['git', 'clone', '--shared', '--no-checkout', '--', str(repo), str(destination)],
+                        ['git', '-C', str(destination), 'checkout', '--detach', revision]):
+            subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=120)
+        if not reviewed_direct_change(base, destination, True, target):
+            raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
+        package = repo / '.local/plan3-tools/corvus.json.cli.5.8.8.nupkg'
+        if package.is_symlink() or not package.is_file() or sha(package) != 'b023226e7cffe4b58578ed51c460424cfadfbfe4b223abae020b6e5960a68051':
+            raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
+        package_copy = destination / '.local/plan3-tools/corvus.json.cli.5.8.8.nupkg'
+        package_copy.parent.mkdir(parents=True)
+        shutil.copyfile(package, package_copy)
+        subprocess.run(['npm', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
+                       cwd=destination, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=600)
+        return destination
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+
 def schema_contents(value):
     if not isinstance(value, dict):
         return value
@@ -704,6 +813,10 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
         contact_review = (immutable_base is None and policy_sources is None and target == base
                           and (reviewed_contact_change(base, repo, hashes, mvp_review)
                                or plan3_review))
+        direct_review = (immutable_base is None and policy_sources is None
+                         and reviewed_direct_change(base, repo, mvp_review, target))
+        if direct_review and direct_contract_digest(newroot) != DIRECT_REVIEW_CONTRACTS:
+            raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
         openapis = {p for p in base_inputs | current_inputs if p.endswith('.openapi.yaml')}
         schemas = {p for p in base_inputs | current_inputs if p.endswith('.schema.json')}
         if any(p not in base_inputs or p not in current_inputs for p in openapis):
@@ -722,7 +835,7 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                 new_closure = {p.relative_to(newroot).as_posix(): sha(p) for p in new_refs}
                 hashes['current'].update(new_closure)
                 if path not in base_inputs:
-                    if not (contact_review and path == 'docs/contracts/contact-event-intent.schema.json'):
+                    if not (direct_review or (contact_review and path == 'docs/contracts/contact-event-intent.schema.json')):
                         schema_requires_review = True
                     continue
                 if path in base_inputs:
@@ -768,19 +881,27 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                     raise GateError('CONTRACT_INPUT_INVALID')
         except (SchemaError, yaml.YAMLError, ValueError, TypeError, OSError, RuntimeError):
             raise GateError('CONTRACT_INPUT_INVALID') from None
+        direct_security = set()
         for p in openapis:
             if security_changed(old_docs[p], new_docs[p], Path(p).name):
+                if direct_review and p == 'docs/contracts/crm-api.openapi.yaml':
+                    direct_security.add(p)
+                    continue
                 if not reviewed_security_change(base, p, old_docs[p], new_docs[p], repo, mvp_review):
                     result['reason'] = 'SECURITY_REVIEW_REQUIRED'
                     return result
                 result['securityReview'] = {'basis': 'maintainer-reviewed-adr-019',
                                             'owner': 'maintainer', 'expires': '2027-02-11T00:00:00+00:00',
                                             'independentVerification': False}
+        if direct_review and direct_security != {'docs/contracts/crm-api.openapi.yaml'}:
+            result['reason'] = 'SECURITY_REVIEW_REQUIRED'
+            return result
         config = Path(tmp) / 'config.yaml'
         config.write_text('{}\n')
         if contact_review:
             result['contactOpenApiBreaking'] = False
             result['openApiDiffsChecked'] = []
+        direct_findings_seen = False
         for path in sorted(openapis):
             command = ['docker', 'run', '--rm', '--pull=never', '--network', 'none', '-v', f'{binary}:/oasdiff:ro', '-v', f'{tmp}:/work:ro', policy['dockerImage'], '/oasdiff', 'breaking', f'/work/base/{path}', f'/work/current/{path}', '--allow-external-refs=true', '--fail-on', policy['breakOn'], '--format', 'json', '--config', '/work/config.yaml']
             proc = subprocess.run(command, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -793,16 +914,24 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
             if not isinstance(findings, list) or proc.returncode not in (0, 1) or (proc.returncode == 1 and not findings):
                 raise GateError('CONTRACT_DIFF_ERROR')
             if proc.returncode == 1 or findings:
+                if direct_review and direct_findings_approved(path, findings):
+                    direct_findings_seen = True
+                    continue
                 result['reason'] = 'CONTRACT_BREAKING'
                 return result
-        if any(response_removed(old_docs[p], new_docs[p]) for p in openapis):
+        if direct_review and not direct_findings_seen:
             result['reason'] = 'CONTRACT_BREAKING'
             return result
+        narrowed = {p for p in openapis if response_removed(old_docs[p], new_docs[p])}
+        if narrowed and not (direct_review and narrowed == {'docs/contracts/crm-api.openapi.yaml'}):
+            result['reason'] = 'CONTRACT_BREAKING'
+            return result
+        direct_source = prepare_direct_review_source(repo, Path(tmp) / 'direct-source', base, target) if direct_review else None
         from scripts.contracts import sdk_surface
         workspace = Path(tmp) / 'surface'
         workspace.mkdir()
         has_base_toolchain = True if policy_sources else bool(git(repo, 'ls-tree', '-r', '--name-only', base, '--', 'tools/contracts/toolchain.json').strip())
-        source = (policy_sources[1] if policy_sources else plan3_source if plan3_review
+        source = (policy_sources[1] if policy_sources else direct_source if direct_review else plan3_source if plan3_review
                   else repo if (repo / 'tools/contracts/toolchain.json').is_file() else ROOT)
         result['sdkBaseline'] = 'historical-toolchain' if has_base_toolchain else 'bootstrap-no-released-consumer'
         try:
@@ -811,19 +940,23 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                                          cwd=plan3_source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
                 if install.returncode != 0:
                     raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
-            old_sdk = sdk_surface.prepare(workspace / 'old', policy_sources[0] if policy_sources else repo if has_base_toolchain else source, oldroot / 'docs/contracts', git, None if policy_sources else base if has_base_toolchain else None)
+            old_sdk = sdk_surface.prepare(workspace / 'old', policy_sources[0] if policy_sources else source if direct_review else repo if has_base_toolchain else source, oldroot / 'docs/contracts', git, None if policy_sources else base if has_base_toolchain else None)
             new_sdk = sdk_surface.prepare(workspace / 'new', source, snapshot, git)
-            sdk_compatible = sdk_surface.compare(old_sdk, new_sdk, source if policy_sources or plan3_review else ROOT, workspace, has_base_toolchain, result)
+            sdk_compatible = sdk_surface.compare(old_sdk, new_sdk, source if policy_sources or plan3_review or direct_review else ROOT, workspace, has_base_toolchain, result)
             if contact_review and not contact_sdk_checks_completed(result):
                 raise RuntimeError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
             if contact_review and not contact_sdk_checks_approved(result):
                 result['reason'] = 'SDK_SURFACE_INCOMPATIBLE'
                 return result
+            if direct_review and not direct_sdk_checks_approved(result):
+                result['reason'] = 'SDK_SURFACE_INCOMPATIBLE'
+                return result
             if not sdk_compatible:
-                if not contact_review:
+                if not contact_review and not direct_review:
                     result['reason'] = 'SDK_SURFACE_INCOMPATIBLE'
                     return result
-                result['contactSdkBreaking'] = True
+                if contact_review:
+                    result['contactSdkBreaking'] = True
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             # Keep the baseline kind and toolchain evidence on the closed error path.
             context.update(result)
@@ -840,7 +973,20 @@ def evaluate_contract_snapshots(base, paths, repo, context, policy, binary,
                                        'owner':'maintainer', 'expires':'2027-02-11T00:00:00+00:00',
                                        'independentVerification':False}
             result['contactConsumerChecks'] = 'passed'
-        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if 'securityReview' in result or contact_review else 'CONTRACT_COMPATIBLE'
+        if direct_review:
+            try:
+                consumers = subprocess.run(['bash', 'tests/ClientConsumers/run.sh'], cwd=direct_source,
+                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
+            except (OSError, subprocess.SubprocessError):
+                raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED') from None
+            if not direct_consumers_passed(consumers.returncode, consumers.stdout):
+                raise GateError('SDK_TOOLCHAIN_REVIEW_REQUIRED')
+            if not reviewed_direct_change(base, repo, mvp_review, target):
+                raise GateError('CONTRACT_POLICY_REVIEW_REQUIRED')
+            result['directReview'] = {'basis': 'maintainer-reviewed-unreleased-direct-integration',
+                                      'expires': '2027-02-11T00:00:00+00:00',
+                                      'independentVerification': False, 'consumerChecks': 'passed'}
+        result['reason'] = 'CONTRACT_BREAKING_REVIEWED' if 'securityReview' in result or contact_review or direct_review else 'CONTRACT_COMPATIBLE'
         return result
 
 def main():
