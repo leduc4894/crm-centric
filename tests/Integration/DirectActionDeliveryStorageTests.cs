@@ -1,0 +1,32 @@
+using Integration.Fixtures;
+using Npgsql;
+using Xunit;
+
+namespace Integration;
+
+public sealed class DirectActionDeliveryStorageTests() : DefinitionEndpointFixture(durableCommits: true)
+{
+    [Fact]
+    public async Task CrashAfterMarkerAndBeforeSocketIsUnknownForUnverified()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        var connection=Guid.NewGuid(); var action=Guid.NewGuid();
+        await using var tx=await c.BeginTransactionAsync();
+        await using(var tenantCmd=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){tenantCmd.Parameters.AddWithValue(tenant.ToString());await tenantCmd.ExecuteNonQueryAsync();}
+        await using(var auth=new NpgsqlCommand("INSERT INTO integration.direct_action_worker_authority(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",c,tx)){auth.Parameters.AddWithValue(tenant);auth.Parameters.AddWithValue(db.MigrationRole);await auth.ExecuteNonQueryAsync();}
+        foreach(var sql in new[]{
+            "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')",
+            "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')",
+            "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+        {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+        await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+        await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')",c,tx)) {foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+        Guid lease;
+        await using(var claim=new NpgsqlCommand("SELECT lease_token FROM platform.claim_direct_action($1,'fixture',30)",c,tx)){claim.Parameters.AddWithValue(tenant);lease=(Guid)(await claim.ExecuteScalarAsync())!;}
+        await using(var permit=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx)){foreach(var v in new[]{tenant,action,lease})permit.Parameters.AddWithValue(v);Assert.Equal("permitted",await permit.ExecuteScalarAsync());}
+        await using(var expire=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",c,tx)){expire.Parameters.AddWithValue(tenant);expire.Parameters.AddWithValue(action);await expire.ExecuteNonQueryAsync();}
+        await using(var recover=new NpgsqlCommand("SELECT platform.recover_direct_action($1,$2)",c,tx)){recover.Parameters.AddWithValue(tenant);recover.Parameters.AddWithValue(action);Assert.Equal("outcome_unknown",await recover.ExecuteScalarAsync());}
+        await using(var again=new NpgsqlCommand("SELECT count(*) FROM platform.claim_direct_action($1,'fixture',30)",c,tx)){again.Parameters.AddWithValue(tenant);Assert.Equal(0L,await again.ExecuteScalarAsync());}
+        await tx.CommitAsync();
+    }
+}
