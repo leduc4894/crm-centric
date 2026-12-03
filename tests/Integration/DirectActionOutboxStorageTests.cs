@@ -3,6 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Integrations;
+using Platform.Infrastructure.Secrets;
+using Integration.Fixtures;
 using Xunit;
 
 namespace Integration;
@@ -144,6 +147,37 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
         Assert.Equal("DIRECT_ACTION_OUTBOX_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+    }
+
+    [Fact]
+    public async Task PreparedIntentCommitsEncryptedWithBusinessMutation()
+    {
+        var connection=Guid.NewGuid();await Seed(connection);
+        var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            var transit=new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity);
+            var outbox=new DirectActionOutbox(transit);var body="synthetic-private-contact@example.test"u8.ToArray();
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,body,default);
+            Assert.True(prepared.Success);var intent=Assert.IsType<DirectActionIntent>(prepared.Intent);
+            await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+            await using(var tx=await c.BeginTransactionAsync())
+            {
+                await SetTenant(c,tx,tenant);
+                await using(var business=new NpgsqlCommand("INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,$2,'synthetic')",c,tx)) { business.Parameters.AddWithValue(tenant); business.Parameters.AddWithValue(Guid.NewGuid()); await business.ExecuteNonQueryAsync(); }
+                var result=await outbox.EnqueueAsync(c,tx,intent,default);
+                Assert.Equal("created",result.Status);Assert.Equal(intent.ActionId,result.ActionId);await tx.CommitAsync();
+            }
+            Assert.Equal(1,await Count("crm.contacts",tenant));
+            await using(var tx=await c.BeginTransactionAsync())
+            {
+                await SetTenant(c,tx,tenant);await using var query=new NpgsqlCommand("SELECT ciphertext FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",c,tx);
+                query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(intent.ActionId);var cipher=Assert.IsType<string>(await query.ExecuteScalarAsync());
+                Assert.DoesNotContain("synthetic-private",cipher);var plaintext=await transit.DecryptAsync(tenant,connection,intent.ActionId,1,cipher,default);
+                Assert.True(plaintext.Success);Assert.Equal(body,plaintext.Plaintext);
+            }
+        }
+        finally {await fixture.DisposeAsync();}
     }
 
     private async Task Seed(Guid connection)
