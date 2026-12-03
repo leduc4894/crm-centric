@@ -9,19 +9,28 @@ internal sealed record DirectActionHttpResponse(int StatusCode, byte[] Body);
 
 public sealed partial class EndpointPolicy
 {
+    private static bool ValidDirectActionPath(string? value) => value is { Length: > 0 and <= 2048 } &&
+        Regex.IsMatch(value, @"^/[A-Za-z0-9._~/-]*$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)) &&
+        !value.Contains("//", StringComparison.Ordinal) && value.Split('/').All(segment => segment is not ("." or ".."));
+
     internal async Task<DirectActionHttpResponse> SendDirectActionAsync(Uri origin, string method, string path,
         byte[] body, byte[] credential, Guid actionId, CancellationToken ct)
     {
         const int limit = 256 * 1024;
         if (origin is null || !origin.IsAbsoluteUri || origin.Scheme != Uri.UriSchemeHttps ||
             origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0 ||
-            origin.AbsolutePath != "/" || method is not ("GET" or "POST" or "PUT" or "PATCH" or "DELETE") ||
-            path is null || !Regex.IsMatch(path, @"^/[A-Za-z0-9._~/-]*$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)) ||
-            path.Contains("//", StringComparison.Ordinal) || path.Split('/').Any(segment => segment is "." or "..") ||
+            origin.OriginalString.Contains('\\') || method is not ("GET" or "POST" or "PUT" or "PATCH" or "DELETE") ||
+            !ValidDirectActionPath(path) ||
             body is null || body.Length > limit || credential is null || credential.Length is < 1 or > 4096 ||
             credential.Any(value => value is < 0x20 or > 0x7e) || actionId == Guid.Empty)
             throw new HttpRequestException("DIRECT_ACTION_ARGUMENT_INVALID");
-        var target = new Uri(origin, path);
+        // Inspect the original path before Uri normalizes dot segments. A catalog path is appended
+        // to the fixed base path; percent encoding and ambiguous separators are rejected.
+        var raw = origin.OriginalString;
+        var firstSlash = raw.IndexOf('/', raw.IndexOf("://", StringComparison.Ordinal) + 3);
+        var basePath = firstSlash < 0 ? "/" : raw[firstSlash..];
+        if (!ValidDirectActionPath(basePath)) throw new HttpRequestException("DIRECT_ACTION_ARGUMENT_INVALID");
+        var target = new Uri(origin.GetLeftPart(UriPartial.Authority) + basePath.TrimEnd('/') + path);
         RequireOrigin(target, [origin]);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));

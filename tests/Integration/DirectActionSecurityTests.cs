@@ -29,6 +29,19 @@ public sealed class DirectActionSecurityTests
     }
 
     [Fact]
+    public async Task BasePathAndCatalogPathAreJoinedWithoutTraversal()
+    {
+        string? actual=null;
+        await using var server=new ManifestHttpsFixture(ctx => { actual=ctx.Request.Path; return ctx.Response.WriteAsync("{}"); });
+        await server.StartAsync();
+        await server.Policy().SendDirectActionAsync(new Uri("https://demo.example.net/api/v1/"),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),default);
+        Assert.Equal("/api/v1/manifest",actual);
+        foreach(var unsafeBase in new[]{"https://demo.example.net/api/%2e%2e/", "https://demo.example.net/api/../", "https://demo.example.net/api//v1"})
+            await Assert.ThrowsAsync<HttpRequestException>(()=>server.Policy().SendDirectActionAsync(new Uri(unsafeBase),"POST","/manifest","{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid(),default));
+        Assert.Equal(1,server.Requests);
+    }
+
+    [Fact]
     public async Task MixedDnsPrivateMetadataAndRedirectAreRejected()
     {
         await using var server=new ManifestHttpsFixture(ctx => { ctx.Response.Redirect("https://other.example.net/"); return Task.CompletedTask; });
@@ -59,4 +72,22 @@ public sealed class DirectActionSecurityTests
         var error=await Assert.ThrowsAsync<HttpRequestException>(()=>Send(server.Policy(),"{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid()));
         Assert.Equal("DIRECT_ACTION_RESPONSE_TOO_LARGE",error.Message); Assert.Equal(1,server.Requests);
     }
+    [Fact]
+    public async Task ResponseSizeAndTimeoutAreBounded()
+    {
+        await using var server=new ManifestHttpsFixture(async ctx=>{
+            ctx.Response.Headers.Append("X-Synthetic",new string('h',17*1024));
+            await ctx.Response.WriteAsync("ignored");
+        });
+        await server.StartAsync();
+        var error=await Assert.ThrowsAsync<HttpRequestException>(()=>Send(server.Policy(),"{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid()));
+        Assert.Equal("DIRECT_ACTION_TRANSPORT_FAILED",error.Message);
+        await using var slow=new ManifestHttpsFixture(async ctx=>{
+            await ctx.Response.StartAsync();await Task.Delay(TimeSpan.FromSeconds(15),ctx.RequestAborted);
+        });
+        await slow.StartAsync();var watch=System.Diagnostics.Stopwatch.StartNew();
+        var timeout=await Assert.ThrowsAsync<HttpRequestException>(()=>Send(slow.Policy(),"{}"u8.ToArray(),"key"u8.ToArray(),Guid.NewGuid()));
+        Assert.Equal("DIRECT_ACTION_TIMEOUT",timeout.Message);Assert.InRange(watch.Elapsed,TimeSpan.FromSeconds(9),TimeSpan.FromSeconds(14));
+    }
+
 }
