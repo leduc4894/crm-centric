@@ -26,6 +26,8 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
     options.UseNpgsql(database.ConnectionString, provider =>
         provider.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema));
 });
+builder.Services.AddSingleton<DirectEventIngressHost>();
+builder.Services.AddHostedService(services=>services.GetRequiredService<DirectEventIngressHost>());
 builder.Services.AddScoped<DatabaseReadiness>();
 builder.Services.AddHealthChecks().AddCheck<OpenBaoIntegrationReadiness>("openbao-integration", tags: ["integration"]);
 builder.Services.AddPlatformAuthentication(builder.Configuration);
@@ -149,6 +151,7 @@ app.MapCustomFieldEndpoints();
 app.MapDirectConnectionEndpoints();
 app.MapDirectConnectionLifecycleEndpoints();
 app.MapDirectEventCatalogEndpoints();
+app.MapDirectEventIngressEndpoints();
 app.MapDirectActionCatalogEndpoints();
 app.MapDirectCredentialEndpoints();
 app.MapInstallationEndpoints(app.Configuration["Integrations:InstallationProtocol"]);

@@ -208,7 +208,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 56);
+        await AssertHistoryCountAsync(connection, 85);
         await AssertSentinelAsync(connection);
     }
 
@@ -329,7 +329,22 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201031000_PublisherRevocationReconciliation", "20261201032000_LiveInstallationAuthority",
             "20261201033000_ProvisioningRevocationFence", "20261201034000_InitialChallengeDelivery", "20261201035000_InstallationDisable", "20261201036000_ReceiptRotation", "20261201037000_RotationChallenge", "20261201038000_ProvedInboundLineage", "20261201039000_OperatorProvisionIntent", "20261201040000_OperatorProvisionAuthority", "20261201041000_InstallationReapproval", "20261201042000_IsolatedReapproval",
             "20261201043000_OutboundAuthority", "20261201044000_OutboundOperatorEnrollment", "20261201045000_OutboundProofCutover", "20261201046000_OutboundIssuerRetirement",
-            "20261201049000_DirectConnections", "20261201050000_DirectConnectionMemberReads"
+            "20261201049000_DirectConnections", "20261201050000_DirectConnectionMemberReads",
+            "20261201051000_DirectCredentialLedger", "20261201052000_DirectCredentialLedgerHardening",
+            "20261201053000_DirectCredentialGrantAuthority", "20261201054000_DirectCredentialPublication",
+            "20261201055000_DirectCredentialRetirement", "20261201056000_DirectCredentialRevocation",
+            "20261201057000_DirectWorkerTenantSource", "20261201058000_DirectCredentialPollDetails",
+            "20261201059000_DirectCredentialTestRead", "20261201060000_DirectCredentialTestLimit",
+            "20261201061000_DirectProbeRevocationFence", "20261201062000_DirectConnectionList",
+            "20261201063000_DirectEventCatalog", "20261201064000_DirectEventCatalogAccess",
+            "20261201065000_DirectConnectionLifecycle", "20261201066000_DirectActionCatalog",
+            "20261201067000_DirectInboundBindingLookup", "20261201068000_DirectInboxDedupAuthority",
+            "20261201069000_DirectInboxStorage", "20261201070000_DirectInboxAuthorityFence",
+            "20261201071000_DirectInboxSnapshot", "20261201072000_DirectSubscriptionRevisionFence",
+            "20261201073000_DirectInboxProbe", "20261201074000_DirectInboxIngressBoundary",
+            "20261201075000_DirectEventDispatchLeases", "20261201076000_DirectEventRetention",
+            "20261201078000_DirectEventLeasePayload", "20261201079000_DirectEventDispatchBoundary",
+            "20261201080000_DirectInboxPayloadRotation"
         }, migrations);
     }
 }

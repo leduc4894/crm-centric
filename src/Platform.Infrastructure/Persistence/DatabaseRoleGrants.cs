@@ -24,6 +24,8 @@ public static class DatabaseRoleGrants
             GRANT EXECUTE ON FUNCTION platform.create_secret_binding(uuid,uuid,text,text,text,text,uuid), platform.read_secret_binding(uuid,uuid,uuid,text,text), platform.inbound_binding(uuid,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text), platform.poll_direct_credential(uuid,uuid,uuid,text,text), platform.poll_direct_credential_details(uuid,uuid,uuid,text,text), platform.list_direct_credentials(uuid,uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.read_direct_credential_test(uuid,uuid,text,bigint,text,text) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.lookup_direct_inbound_binding(uuid,text) TO {role};
+            GRANT EXECUTE ON FUNCTION platform.read_direct_inbox_dedup_authority() TO {role};
             GRANT EXECUTE ON FUNCTION platform.admit_direct_credential_test(uuid,uuid,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.revoke_direct_credential(uuid,uuid,text,uuid,bigint,text,text,text) TO {role};
             GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text), platform.read_direct_connection(uuid,uuid,text,text) TO {role};
@@ -91,6 +93,20 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.oid=to_regclass('integration.direct_event_catalog')
             ) AND (
+              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
+                AND c.relname IN ('direct_event_inbox','direct_event_work')
+            ) AND (
+              SELECT (count(*)=1 OR NOT @require_contact_schema)
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c WHERE c.oid=to_regclass('integration.direct_inbox_rotation_audit')
+            ) AND (
+              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
+                AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
+              FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
+                AND c.relname IN ('direct_event_subscription_revision','direct_event_subscriptions')
+            ) AND (
               SELECT (count(*)=1 OR NOT @require_contact_schema)
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.oid=to_regclass('integration.direct_action_catalog')
@@ -109,6 +125,8 @@ public static class DatabaseRoleGrants
               -- Evaluate the login and every role it can assume, including non-inherited grants.
               SELECT bool_and(
                   NOT has_database_privilege(rolname, current_database(), 'CREATE')
+                  AND (to_regrole('crm_direct_inbox_ingress') IS NULL OR NOT pg_has_role(rolname,to_regrole('crm_direct_inbox_ingress'),'MEMBER'))
+                  AND (to_regrole('crm_direct_event_dispatch') IS NULL OR NOT pg_has_role(rolname,to_regrole('crm_direct_event_dispatch'),'MEMBER'))
                   AND NOT has_schema_privilege(rolname, 'public', 'CREATE')
                   AND NOT EXISTS (
                     SELECT FROM pg_namespace n WHERE n.nspname IN ('platform','audit','crm','outbox','integration')
@@ -124,17 +142,17 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                    WHERE n.nspname='platform' AND p.proname IN ('consume_initial_challenge','initial_challenge_preparation','seal_initial_challenge','initial_challenge_result','restart_initial_challenge','reserve_initial_challenge','initial_challenge_evidence','finish_initial_challenge','reconcile_publisher_revocation','approval_evidence','commit_install_approval','confirm_pending_proof_key','operator_provision_intent','enroll_outbound_registration','outbound_proof_attempt','finish_outbound_proof','outbound_proof_result','operator_outbound_intent','attest_outbound_retirement','enroll_publisher','revoke_publisher','reserve_direct_credential','poll_direct_credential','poll_direct_credential_details','read_direct_credential_test','admit_direct_credential_test','list_direct_credentials','revoke_direct_credential','create_direct_connection','read_direct_connection','list_direct_connections','transition_direct_connection','put_direct_action_catalog','read_direct_action_catalog','put_direct_event_catalog','read_direct_event_catalog','admit_installation','proof_key_flow','requires_installation_proof','installation_approval_status','installation_details','installation_precondition','uninstall_with_revision','disable_installation','request_installation_reapproval','reapproval_evidence','reapproval_result','discovery_anchors','publish_install_discovery','reject_install_discovery','claim_install_discovery','fail_install_discovery','finish_install_discovery','record_verified_release','stage_verified_release','can_stage_manifest','stage_manifest_release','catalog_descriptors','approve_snapshot','quarantine_lost_predecessor','rotation_intent','manage_secret','eligible_secret','secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
+                    WHERE n.nspname='platform' AND p.proname IN ('consume_initial_challenge','initial_challenge_preparation','seal_initial_challenge','initial_challenge_result','restart_initial_challenge','reserve_initial_challenge','initial_challenge_evidence','finish_initial_challenge','reconcile_publisher_revocation','approval_evidence','commit_install_approval','confirm_pending_proof_key','operator_provision_intent','enroll_outbound_registration','outbound_proof_attempt','finish_outbound_proof','outbound_proof_result','operator_outbound_intent','attest_outbound_retirement','enroll_publisher','revoke_publisher','reserve_direct_credential','poll_direct_credential','poll_direct_credential_details','read_direct_credential_test','lookup_direct_inbound_binding','read_direct_inbox_dedup_authority','admit_direct_credential_test','list_direct_credentials','revoke_direct_credential','create_direct_connection','read_direct_connection','list_direct_connections','transition_direct_connection','put_direct_action_catalog','read_direct_action_catalog','put_direct_event_catalog','read_direct_event_catalog','admit_installation','proof_key_flow','requires_installation_proof','installation_approval_status','installation_details','installation_precondition','uninstall_with_revision','disable_installation','request_installation_reapproval','reapproval_evidence','reapproval_result','discovery_anchors','publish_install_discovery','reject_install_discovery','claim_install_discovery','fail_install_discovery','finish_install_discovery','record_verified_release','stage_verified_release','can_stage_manifest','stage_manifest_release','catalog_descriptors','approve_snapshot','quarantine_lost_predecessor','rotation_intent','manage_secret','eligible_secret','secret_intent','claim_secret_intent','finish_secret_intent','binding_manager','create_secret_binding','read_secret_binding','inbound_binding','create_tenant_with_owner','update_membership','lock_verified_staff','audit_staff_binding_change','invite_tenant_for_hash','create_invite','list_invites','list_audit_entries','revoke_invite','require_invite_manager','accept_invite','append_contact_audit','create_crm_definition','create_contact_note','mutate_contact_attribute','set_contact_tag','set_contact_field')
                     AND (has_function_privilege('public', p.oid, 'EXECUTE') OR NOT p.prosecdef OR ('search_path=pg_catalog' = ANY(p.proconfig)) IS DISTINCT FROM true)
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
-                      AND p.proname IN ('claim_direct_credential','publish_direct_credential','retry_direct_credential','direct_credential_cleanup_slot','expire_direct_credential','direct_cleanup_candidates','direct_recovery_metadata','direct_recovery_candidates','direct_recovery_terminal','list_direct_worker_tenants')
+                      AND p.proname IN ('ingress_direct_inbox_probe','ingress_direct_inbox_admit','dispatch_direct_event_claim','dispatch_direct_event_payload','dispatch_direct_event_complete','claim_direct_credential','publish_direct_credential','retry_direct_credential','direct_credential_cleanup_slot','expire_direct_credential','direct_cleanup_candidates','direct_recovery_metadata','direct_recovery_candidates','direct_recovery_terminal','list_direct_worker_tenants')
                       AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
-                      AND p.proname IN ('challenge_role_separate','finish_initial_challenge','lock_challenge_approval','challenge_key','close_challenge','live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('probe_direct_inbox','lock_direct_inbox_authority','admit_direct_inbox','rotate_direct_inbox_payload','challenge_role_separate','finish_initial_challenge','lock_challenge_approval','challenge_key','close_challenge','live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
@@ -155,7 +173,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE (n.nspname='integration' AND c.relname IN ('direct_credential_bindings','direct_credential_operations','direct_connections','direct_event_catalog','direct_action_catalog','installations','credential_bindings','outbound_issuers','outbound_registrations','outbound_operator_scopes','outbound_verifiers','outbound_proofs','outbound_retirements','operator_provision_scopes','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work','install_requests','discovery_work','installation_uninstalls','installation_challenges','challenge_remediations','challenge_attempt_commitments') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                    WHERE (n.nspname='integration' AND c.relname IN ('direct_event_subscription_revision','direct_event_subscriptions','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_inbox_dedup_authority','direct_credential_bindings','direct_credential_operations','direct_connections','direct_event_catalog','direct_action_catalog','installations','credential_bindings','outbound_issuers','outbound_registrations','outbound_operator_scopes','outbound_verifiers','outbound_proofs','outbound_retirements','operator_provision_scopes','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work','install_requests','discovery_work','installation_uninstalls','installation_challenges','challenge_remediations','challenge_attempt_commitments') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
                        OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))

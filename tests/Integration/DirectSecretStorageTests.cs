@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Platform.Infrastructure.Secrets;
+using Platform.Infrastructure.Integrations;
 using Xunit;
 
 namespace Integration;
@@ -130,6 +131,36 @@ public sealed class DirectSecretStorageTests : DirectSecretIntegrationFixture
             Assert.Equal(SecretStatus.Denied, (await readerOnly.CreateAsync(Guid.NewGuid(), value, default)).Status);
         }
     }
+    [Fact]
+    public async Task Direct_event_resolver_reads_inbound_key_from_openbao()
+    {
+        var (connection, identity) = await DirectSetupAsync();
+        using (identity)
+        {
+            var operation = Guid.NewGuid();
+            var store = new OpenBaoDirectSecretStore(identity, tenant, connection, "inbound-hmac", NullLogger<OpenBaoDirectSecretStore>.Instance);
+            Assert.Equal(SecretStatus.Success, (await store.CreateAsync(operation, value, default)).Status);
+            await Sql("UPDATE integration.direct_connections SET state='active' WHERE tenant_id=$1 AND id=$2", tenant, connection);
+            await Sql("INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),'issuer','subject','inbound-hmac',decode(repeat('00',32),'hex'),1,'published')", tenant, connection, operation);
+            await Sql("INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'key-test','active')", tenant, connection, operation);
+            var resolver = new DirectEventPostgresBindingResolver(database, (t,c) => new OpenBaoDirectSecretStore(identity,t,c,"inbound-hmac",NullLogger<OpenBaoDirectSecretStore>.Instance));
+            var result = await resolver.ResolveAsync(connection, "key-test", default);
+            Assert.Equal(DirectBindingStatus.Found, result.Status); Assert.Equal(tenant, result.TenantId);
+            Assert.Equal(value, result.Key);
+            await bao.DisposeAsync();
+            var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["X-Connection-Id"] = [connection.ToString("D")], ["X-Webhook-Key-Id"] = ["key-test"],
+                ["X-Event-Timestamp"] = ["1700000000"], ["X-Event-Id"] = ["evt-1"],
+                ["X-Event-Schema-Version"] = ["1"], ["X-Event-Signature"] = ["v1=" + new string('0', 64)]
+            };
+            var request = new DirectRequest("POST", "/api/v1/integrations/direct-events", "application/cloudevents+json", null, headers, "{}"u8.ToArray(), 1700000000);
+            var failure = await new DirectEventVerifier(resolver, new DirectEventRateLimiter(1, TimeSpan.FromMinutes(1))).VerifyAsync(request, default);
+            Assert.Equal(503, failure.StatusCode); Assert.Equal("INGEST_UNAVAILABLE", failure.Reason);
+            Assert.NotEqual(Guid.Empty, failure.CorrelationId); Assert.Null(failure.Body);
+        }
+    }
+
     private async Task<(Guid Connection, OpenBaoIdentity Identity)> DirectSetupAsync()
     {
         var connection = (Guid)(await Sql("SELECT platform.create_direct_connection($1,'Trading','https://example.test','issuer','subject','test')", tenant))!;

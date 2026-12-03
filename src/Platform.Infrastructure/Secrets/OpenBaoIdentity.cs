@@ -51,7 +51,8 @@ public sealed class OpenBaoIdentity : IDisposable
         return handler;
     }
 
-    internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct,
+        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
         lock (lifetime)
         {
@@ -62,7 +63,7 @@ public sealed class OpenBaoIdentity : IDisposable
         {
             var credential = await CredentialAsync(ct);
             request.Headers.Add("X-Vault-Token", credential);
-            return await client.SendAsync(request, ct);
+            return await client.SendAsync(request, completion, ct);
         }
         finally
         {
