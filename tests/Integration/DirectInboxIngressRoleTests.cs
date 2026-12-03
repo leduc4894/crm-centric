@@ -95,6 +95,8 @@ public sealed class DirectInboxIngressRoleTests() : DefinitionEndpointFixture(du
     [InlineData("public")]
     [InlineData("column")]
     [InlineData("force_rls")]
+    [InlineData("projection_read")]
+    [InlineData("checkpoint_rls")]
     public async Task App_self_validation_rejects_inbox_bypass_and_rls_removal(string change)
     {
         await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
@@ -107,6 +109,8 @@ public sealed class DirectInboxIngressRoleTests() : DefinitionEndpointFixture(du
             var sql=change switch {
               "direct"=>$"GRANT SELECT ON integration.direct_event_inbox TO {target}",
               "public"=>"GRANT SELECT ON integration.direct_event_inbox TO PUBLIC",
+              "projection_read"=>$"GRANT SELECT ON integration.direct_event_projection_work TO {target}",
+              "checkpoint_rls"=>"ALTER TABLE integration.direct_projection_checkpoint NO FORCE ROW LEVEL SECURITY",
               "column"=>$"GRANT SELECT (ciphertext) ON integration.direct_event_inbox TO {target}",
               _=>"ALTER TABLE integration.direct_event_inbox NO FORCE ROW LEVEL SECURITY"};
             await PostgresFixture.ExecuteAsync(owner,sql);

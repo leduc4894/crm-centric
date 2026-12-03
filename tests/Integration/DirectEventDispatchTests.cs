@@ -104,6 +104,7 @@ public sealed class DirectEventDispatchTests() : DefinitionEndpointFixture(durab
             var digest=Enumerable.Repeat((byte)++n,32).ToArray();
             await Run(c,tx,"INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision,delivery_status,terminal_at,legal_hold) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1,'completed',clock_timestamp()-make_interval(days=>$6),$7)",tenant,id,connection,digest,new byte[32],id==recent?29:31,id==held);
         }
+        await Run(c,tx,"UPDATE integration.direct_event_projection_work SET state='attached' WHERE tenant_id=$1",tenant);
         await Run(c,tx,"INSERT INTO integration.direct_event_work(tenant_id,inbox_id,workflow_id,workflow_version) VALUES($1,$2,$3,1)",tenant,open,Guid.NewGuid());
         Assert.Equal(1,await Run(c,tx,"SELECT integration.purge_direct_event_payloads($1,100)",tenant));
         Assert.Equal(1L,await Run(c,tx,"SELECT count(*) FROM integration.direct_event_inbox WHERE tenant_id=$1 AND id=$2 AND ciphertext IS NULL AND octet_length(identity_digest)=32",tenant,old));
@@ -180,6 +181,7 @@ public sealed class DirectEventDispatchTests() : DefinitionEndpointFixture(durab
         {
             await Run(c,setup,"SELECT set_config('crm.tenant_id',$1,true)",tenant.ToString());
             foreach(var pair in new[]{(one,(byte)1),(two,(byte)2)}) await Run(c,setup,"INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision,delivery_status,terminal_at) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1,'completed',clock_timestamp()-interval '31 days')",tenant,pair.Item1,connection,Enumerable.Repeat(pair.Item2,32).ToArray(),new byte[32]);
+            await Run(c,setup,"UPDATE integration.direct_event_projection_work SET state='attached' WHERE tenant_id=$1",tenant);
             await setup.CommitAsync();
         }
         await using var worker=new NpgsqlConnection(db.MigrationConnectionString);await worker.OpenAsync();
@@ -371,6 +373,7 @@ public sealed class DirectEventDispatchTests() : DefinitionEndpointFixture(durab
         await Run(owner,tx,"SELECT set_config('crm.tenant_id',$1,true)",tenant.ToString());
         await Run(owner,tx,"UPDATE integration.direct_connections SET state='disabled' WHERE tenant_id=$1 AND id=$2",tenant,connection);
         await Run(owner,tx,"INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision,delivery_status,terminal_at) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1,'completed',clock_timestamp()-interval '121 days')",tenant,inbox,connection,digest,hash);
+        await Run(owner,tx,"UPDATE integration.direct_event_projection_work SET state='attached' WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox);
         Assert.Equal(1,await Run(owner,tx,"SELECT integration.purge_direct_event_payloads($1,100)",tenant));
         Assert.Equal(1L,await Run(owner,tx,"SELECT count(*) FROM integration.direct_event_inbox WHERE tenant_id=$1 AND id=$2 AND connection_id=$3 AND identity_digest=$4 AND body_hash=$5 AND schema_version=1 AND ciphertext IS NULL",tenant,inbox,connection,digest,hash));
     }

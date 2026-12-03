@@ -21,7 +21,7 @@ internal static class DirectInboxIngressRoleGrants
                 AND NOT has_function_privilege('public','platform.ingress_direct_inbox_probe(uuid,uuid,uuid,bigint,bytea,bytea,integer)','EXECUTE')
                 AND NOT has_function_privilege('public','platform.ingress_direct_inbox_admit(uuid,uuid,uuid,bigint,uuid,bytea,bytea,integer,text)','EXECUTE')
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                  WHERE n.nspname='integration' AND c.relname='direct_inbox_rotation_audit' AND c.relrowsecurity AND c.relforcerowsecurity)=1
+                  WHERE n.nspname='integration' AND c.relname IN ('direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint') AND c.relrowsecurity AND c.relforcerowsecurity)=3
                 AND NOT EXISTS (
                   SELECT FROM pg_proc p WHERE p.oid IN (
                     'platform.ingress_direct_inbox_probe(uuid,uuid,uuid,bigint,bytea,bytea,integer)'::regprocedure,
@@ -50,7 +50,7 @@ internal static class DirectInboxIngressRoleGrants
                           has_any_column_privilege(r.rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                     OR EXISTS (
                       SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
-                        AND p.proname IN ('probe_direct_inbox','admit_direct_inbox','lock_direct_inbox_authority','rotate_direct_inbox_payload')
+                        AND p.proname IN ('probe_direct_inbox','admit_direct_inbox','lock_direct_inbox_authority','backfill_direct_projection','enqueue_direct_projection','rotate_direct_inbox_payload')
                         AND has_function_privilege(r.rolname,p.oid,'EXECUTE'))))
             )
             """,connection);

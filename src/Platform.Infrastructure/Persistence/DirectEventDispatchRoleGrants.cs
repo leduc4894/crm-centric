@@ -21,8 +21,8 @@ internal static class DirectEventDispatchRoleGrants
                 AND to_regprocedure('platform.dispatch_direct_event_payload(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND to_regprocedure('platform.dispatch_direct_event_complete(uuid,uuid,uuid,integer,uuid)') IS NOT NULL
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                  WHERE n.nspname='integration' AND c.relname IN ('direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit')
-                    AND c.relrowsecurity AND c.relforcerowsecurity)=4
+                  WHERE n.nspname='integration' AND c.relname IN ('direct_connections','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_event_projection_work','direct_projection_checkpoint')
+                    AND c.relrowsecurity AND c.relforcerowsecurity)=6
                 AND NOT EXISTS (
                   SELECT FROM (VALUES
                     ('platform.dispatch_direct_event_claim(uuid,text,integer)'),
@@ -56,7 +56,7 @@ internal static class DirectEventDispatchRoleGrants
                           has_any_column_privilege(r.rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                     OR EXISTS (
                       SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
-                        AND p.proname IN ('claim_direct_event_work','complete_direct_event_work','read_direct_event_lease_payload','purge_direct_event_payloads','rotate_direct_inbox_payload')
+                        AND p.proname IN ('claim_direct_event_work','complete_direct_event_work','read_direct_event_lease_payload','purge_direct_event_payloads','backfill_direct_projection','enqueue_direct_projection','rotate_direct_inbox_payload')
                         AND has_function_privilege(r.rolname,p.oid,'EXECUTE'))))
             )
             """, connection);

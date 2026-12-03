@@ -94,10 +94,10 @@ public static class DatabaseRoleGrants
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.oid=to_regclass('integration.direct_event_catalog')
             ) AND (
-              SELECT (count(*)=2 OR (count(*)=0 AND NOT @require_contact_schema))
+              SELECT (count(*)=4 OR (count(*)=0 AND NOT @require_contact_schema))
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
               FROM pg_class c WHERE c.relnamespace=to_regnamespace('integration')
-                AND c.relname IN ('direct_event_inbox','direct_event_work')
+                AND c.relname IN ('direct_event_inbox','direct_event_work','direct_event_projection_work','direct_projection_checkpoint')
             ) AND (
               SELECT (count(*)=1 OR NOT @require_contact_schema)
                 AND coalesce(bool_and(c.relrowsecurity AND c.relforcerowsecurity),true)
@@ -153,7 +153,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('integration')
-                      AND p.proname IN ('probe_direct_inbox','lock_direct_inbox_authority','admit_direct_inbox','rotate_direct_inbox_payload','challenge_role_separate','finish_initial_challenge','lock_challenge_approval','challenge_key','close_challenge','live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
+                      AND p.proname IN ('probe_direct_inbox','lock_direct_inbox_authority','admit_direct_inbox','backfill_direct_projection','enqueue_direct_projection','rotate_direct_inbox_payload','challenge_role_separate','finish_initial_challenge','lock_challenge_approval','challenge_key','close_challenge','live_installation_authority','lock_provisioning_installation') AND has_function_privilege(rolname,p.oid,'EXECUTE')
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_proc p WHERE p.pronamespace=to_regnamespace('platform')
@@ -174,7 +174,7 @@ public static class DatabaseRoleGrants
                   )
                   AND NOT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                    WHERE (n.nspname='integration' AND c.relname IN ('direct_event_subscription_revision','direct_event_subscriptions','direct_event_inbox','direct_event_work','direct_inbox_rotation_audit','direct_inbox_dedup_authority','direct_credential_bindings','direct_credential_operations','direct_connections','direct_event_catalog','direct_action_catalog','installations','credential_bindings','outbound_issuers','outbound_registrations','outbound_operator_scopes','outbound_verifiers','outbound_proofs','outbound_retirements','operator_provision_scopes','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work','install_requests','discovery_work','installation_uninstalls','installation_challenges','challenge_remediations','challenge_attempt_commitments') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                    WHERE (n.nspname='integration' AND c.relname IN ('direct_event_subscription_revision','direct_event_subscriptions','direct_event_inbox','direct_event_work','direct_event_projection_work','direct_projection_checkpoint','direct_inbox_rotation_audit','direct_inbox_dedup_authority','direct_credential_bindings','direct_credential_operations','direct_connections','direct_event_catalog','direct_action_catalog','installations','credential_bindings','outbound_issuers','outbound_registrations','outbound_operator_scopes','outbound_verifiers','outbound_proofs','outbound_retirements','operator_provision_scopes','credential_work_holds','manifest_snapshots','manifest_proofs','staging_rollback_roles','publisher_anchors','publisher_anchor_audit','publisher_revocation_work','install_requests','discovery_work','installation_uninstalls','installation_challenges','challenge_remediations','challenge_attempt_commitments') AND (has_table_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(rolname,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='crm' AND c.relname='contacts' AND has_table_privilege(rolname,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
                        OR (n.nspname='crm' AND c.relname IN ('tags','contact_tags','custom_field_defs','contact_field_values','timeline_entries') AND (has_table_privilege(rolname,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'INSERT,UPDATE,REFERENCES')))
                        OR (n.nspname='outbox' AND c.relname='events' AND (has_table_privilege(rolname,c.oid,'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(rolname,c.oid,'SELECT,UPDATE,REFERENCES')))
