@@ -1,5 +1,7 @@
 # Wave 3 Plan 1 — Thiết kế và đối chiếu contract
 
+> **2026-12-03 scope update:** [ADR-027](../../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) thay gate DemoModule bằng direct-connection E2E; các bước đối chiếu bên dưới phản ánh baseline lịch sử, không yêu cầu tạo DemoModule. Compatibility và security vẫn áp dụng.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: dùng `superpowers:executing-plans` theo từng task; checkbox `- [ ]` theo dõi tiến độ. Một coding agent tại một thời điểm theo AGENTS.md.
 
 **Goal:** Có thiết kế Wave 3 và bộ đối chiếu contract/acceptance đủ cụ thể để viết Plan 2–6 theo TDD, không âm thầm thay đổi cam kết P0 đang có.

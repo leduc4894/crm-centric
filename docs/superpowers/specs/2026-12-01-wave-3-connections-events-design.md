@@ -1,5 +1,7 @@
 # Wave 3 connection and event boundaries
 
+> **2026-12-03 scope update:** [ADR-027](../../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the DemoModule requirement with independent direct-connection E2E. Legacy module/panel/SSO references below record the earlier baseline, not current prerequisites; compatibility and security obligations still apply.
+
 **Proposal 0.1 · 2026-12-01 · decisions OPEN.** Scope is independent systems exchanging typed events and actions through CRM APIs. The public v1 contracts and P0 acceptance remain authoritative. Wave 3 prepares delivery and operator recovery. Wave 4 owns rule editing, evaluation, execution snapshots and trigger-to-action integration. Wave 5 owns crash/restore drills. Security FAIL/deferred and P0 OPEN.
 
 ## Connection and catalog decisions

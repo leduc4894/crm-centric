@@ -1,4 +1,6 @@
 # Contracts — P0 baseline, pre-runtime
+
+> **Phạm vi hiện hành:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) thay DemoModule acceptance bằng E2E ứng dụng độc lập qua direct connection. DemoModule và manifest dưới đây là fixture/hợp đồng v1 lịch sử; không yêu cầu chúng cho luồng mới và không ngầm xóa compatibility.
 - `crm-api.openapi.yaml`: typed P0 OpenAPI 3.1 baseline, contract revision 0.2.0. Chưa có runtime endpoints; cần check implementation parity ở từng wave.
 - `module-manifest.schema.json`: strict manifest v2 có action/panel/event descriptors; legacy v1 deliberately rejected theo ADR-018.
 - `demo-module.manifest.json`: manifest ví dụ khớp schema.
@@ -31,8 +33,8 @@
   scripts/contracts/compatibility.py --base-ref <ref>` chạy breaking/security/schema gate tại
   base Git, và `bash scripts/check-plan3.sh --base-ref <ref>` gom các bước trên. Tất cả chạy
   local, dùng tool đã pin; không publish package, không upload contract, không CI remote.
-- **Vẫn OPEN:** runtime security/reliability (tenant isolation, DR/restore), remote DemoModule
-  E2E, remote CI và toàn bộ Wave 0/P0 theo `../engineering/03-ACCEPTANCE-MATRIX.md`.
+- **Vẫn OPEN:** runtime security/reliability (tenant isolation, DR/restore), remote direct-connection
+  E2E với ứng dụng độc lập, remote CI và toàn bộ Wave 0/P0 theo `../engineering/03-ACCEPTANCE-MATRIX.md`.
 
 ## Chạy kiểm chứng
 Python 3.15.2; tạo venv, cài `requirements-contracts.lock`, chạy `python -m unittest discover -s tests/Contract -v`. Windows `.venv/Scripts/python.exe`, Linux/macOS `.venv/bin/python`. Đây là contract tooling, không phải runtime CRM.
@@ -41,7 +43,7 @@ Frontend/toolchain của Plan 3: `npm ci` ở root với Node đã pin, `npm run
 `bash tests/ClientConsumers/run.sh` cho consumer đóng gói, và `bash scripts/check-plan3.sh --base-ref <ref>`
 là aggregate gate fail-closed. Chi tiết bằng chứng: `../engineering/07-WAVE-0-PLAN-3-VERIFICATION.md`.
 
-## End-to-end example
+## Ví dụ v1 lịch sử (không phải direct-connection acceptance)
 Remote DemoModule sends `demo.activity.created.v1`, mapped to contact by explicit link, engine matches rule, add tag and invokes `demo.echo.v1`. Retry safe. No CRM Core modifications.
 
 ## Contact mutation event intent v1

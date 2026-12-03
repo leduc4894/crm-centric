@@ -1,5 +1,7 @@
 # Wave 3 Plan 1 — Đối chiếu contract và acceptance
 
+> **2026-12-03 scope update:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the DemoModule requirement with independent direct-connection E2E. Legacy module/panel/SSO references below record the earlier baseline, not current prerequisites; compatibility and security obligations still apply.
+
 ## Baseline 2026-12-01
 
 - Candidate trước Task 1: `972dea644ff4de57857fc1dd07d8f0b65831562a` (`wave-3`, `docs: plan wave 3 contract reconciliation`).

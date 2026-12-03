@@ -42,4 +42,4 @@
 
 ### Task 4: Evidence and handoff
 
-- [ ] Run relevant focused contract and PostgreSQL integration commands, Release solution build, generated SDK check and actual-base compatibility. Review migration/rollback, security and operators' recovery implications; record actual pass/fail/not-run. Update dated handoff and retain remote DemoModule/restore/P0 and user-approved OpenBao operator-policy gates. Do not claim Plan 3 or P0 complete if required evidence remains missing.
+- [ ] Run relevant focused contract and PostgreSQL integration commands, Release solution build, generated SDK check and actual-base compatibility. Review migration/rollback, security and operators' recovery implications; record actual pass/fail/not-run. Update dated handoff and retain independent direct-connection E2E/restore/P0 and user-approved OpenBao operator-policy gates. Do not claim Plan 3 or P0 complete if required evidence remains missing.

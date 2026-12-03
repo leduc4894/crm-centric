@@ -1,5 +1,7 @@
 # Wave 3 Plan 1 Task 3 — contract decision gate
 
+> **2026-12-03 scope update:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the DemoModule requirement with independent direct-connection E2E. Legacy module/panel/SSO references below record the earlier baseline, not current prerequisites; compatibility and security obligations still apply.
+
 **BLOCKED for consumer RED/GREEN; documentation complete.** No contract change is approved. [Proposal 0.1](../superpowers/specs/2026-12-01-wave-3-connections-events-design.md) recommends installation-backed connections (A) but leaves decisions OPEN; [reconciliation](18-wave-3-contract-acceptance-reconciliation.md) retains all existing P0 contracts. Acceptance and security status are not changed.
 
 ## Candidate inventory before contract edits

@@ -4,7 +4,7 @@
 
 CRM là trung tâm nhận diện khách hàng, timeline và điều phối automation; Trading, LMS và các ứng dụng vệ tinh sở hữu nghiệp vụ/dữ liệu của chúng, chạy độc lập và giao tiếp qua API/sự kiện. Người quản trị tự cấu hình trigger, điều kiện và hành động trên CRM. MVP phục vụ một tổ chức: dùng tenant mặc định, giữ tenant isolation và RBAC hiện có; chưa xây trải nghiệm onboarding đa tổ chức. Đây là hướng roadmap mới, không khẳng định các tính năng đã triển khai hoặc hệ thống đã sẵn sàng SaaS.
 
-Các mô tả Wave 3–5 bên dưới là định hướng thay thiết kế module trước đây; PRD, contract, ADR, acceptance matrix và spec cũ chưa được cập nhật. Trước khi triển khai phải thiết kế và đối chiếu chúng, ghi rõ thay đổi, ADR/migration và consumer tests khi contract breaking. AGENTS.md và các điều kiện acceptance hiện hành tiếp tục áp dụng cho tới khi được điều chỉnh hợp lệ; không dùng roadmap này làm bằng chứng đã đạt hoặc tự miễn security. Wave 3 cũ và công việc chưa commit được giữ để đánh giá tái sử dụng.
+Theo [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md), P0 dùng direct connection và E2E với ứng dụng ngoài độc lập; DemoModule/manifest không là prerequisite. Contract cũ vẫn cần compatibility và migration review trước thay đổi breaking. Không dùng roadmap làm bằng chứng acceptance hoặc miễn security; lịch sử và công việc cũ được giữ để đánh giá.
 
 ## Wave 0 — Repo / architecture runway
 

@@ -20,7 +20,7 @@ Tombstones remain indefinitely for this MVP, including at least 90 days after `r
 
 Contract-first tests cover exact new schemas, methods, strong ETags, old closed response shapes and old/new consumers. Real PostgreSQL tests cover cross-tenant denial, scope/admin checks, stale precondition and lost-response retry via GET, atomic retirement/audit, irreversible reactivation and config refusal, pending/leased work rejection and no-subscription preservation, credential publication and event admission races, holds and a tombstone at >=90 days from retired_at, unsupported key cleanup and safe downgrade. Include both race orders and key/provider outage without leaking data. A test-only historical timestamp must not create a production bypass. Use RED→GREEN and forward migration only.
 
-Independent security/contract review, actual-base compatibility disposition, old/new consumer coordination, operator documentation, patched OpenBao, full restore and remote DemoModule/P0 gates remain required. Do not deploy or claim P0 acceptance as a consequence of this design.
+Independent security/contract review, actual-base compatibility disposition, old/new consumer coordination, operator documentation, patched OpenBao, full restore and independent direct-connection E2E/P0 gates remain required. Do not deploy or claim P0 acceptance as a consequence of this design.
 
 ## CRM interface
 

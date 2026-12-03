@@ -1,5 +1,7 @@
 # Wave 3 Plan 2 — Quyết định còn thiếu cho installation
 
+> **2026-12-03 scope update:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the DemoModule requirement with independent direct-connection E2E. Legacy module/panel/SSO references below record the earlier baseline, not current prerequisites; compatibility and security obligations still apply.
+
 **Trạng thái:** Người dùng đã duyệt [ADR-022](../architecture/12-ADR-022-INSTALLATION-PROTOCOL-DRAFT.md), gồm thay thế v1 breaking và hoãn cross-origin cho flow đầu. Các phương án dưới đây là lịch sử quyết định. Cutover vẫn cần consumer owners và bằng chứng migration/rollback. Implementation nội bộ hiện không mở public installation flow; approval trả `PUBLISHER_TRUST_UNAVAILABLE` cho đến khi có operator trust source có thể phối hợp với revoke. P0/DemoModule không thay đổi. [Plan 2](../superpowers/plans/2026-12-01-wave-3-plan-2-connections-openbao.md) · [contract gate](19-wave-3-contract-decision-gate.md) · [callback v1](../contracts/MODULE-CALLBACKS.md).
 
 ## 1. Tiếp nhận installation bất đồng bộ

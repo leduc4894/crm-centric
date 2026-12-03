@@ -1,5 +1,7 @@
 # P0 traceability và evidence matrix
 
+> **Phạm vi hiện hành:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) thay yêu cầu DemoModule bằng E2E với ứng dụng ngoài độc lập qua direct connection. Các đoạn evidence lịch sử bên dưới giữ nguyên bối cảnh tại thời điểm chạy, không tạo lại prerequisite module. Các test và drill chưa chạy vẫn OPEN.
+
 > **Phạm vi CI MVP 2026-11-12:** áp dụng [quyết định Plan 4](09-WAVE-0-CI-MVP-SCOPE.md). W0P4 cũ có mục chuyển sang hardening; không suy diễn Wave 0 hoặc P0 đã pass. Các invariant và RT-* trong bảng vẫn giữ nguyên.
 
 **Contract tested** chỉ nghĩa shape/fixture đã kiểm tra. Các `RT-*` là acceptance test ID; một số phần đã có executable tests như evidence bên dưới, nhưng các ID vẫn OPEN cho tới khi đủ phạm vi. Gate chung: tenant isolation ở API+SQL/RLS+worker+replay.
@@ -11,13 +13,13 @@
 | US-03 contacts | CRUD/ETag/filter/paging; tenant+version predicate | If-Match/error/body negatives | RT-CRM-01 concurrent update/soft-delete/audit; RT-PERF-01 50k+50 users p95 | 2 / runtime OPEN |
 | US-04 tags/fields | typed values, tenant constraints | OpenAPI validation | RT-CRM-02 cross-tenant/type/normalization/concurrency | 2 / runtime OPEN |
 | US-05 timeline | unique tenant/contact/inbox/kind, provenance | data model/API shape | RT-EVT-01 duplicate/reorder/crash timeline | 2→3 / OPEN |
-| US-06 install | manifest v2, publisher trust, hash/scopes approval, SSRF | descriptors/sample/hash pins/legacy reject | RT-MOD-01 signature/challenge/approval race; RT-SSRF-01 DNS/redirect/schema/action/private allowlist | 3 / runtime OPEN |
-| US-07 ingest | bound credential, commit before ACK, raw hash conflict | HMAC known-answer/tampering, envelope/headers | RT-HOOK-01 rotation/window/mismatch; RT-EVT-02 100 concurrent duplicates; RT-EVT-03 two installs same ID; RT-EVT-04 commit/ACK failure | 3 / runtime OPEN |
+| US-06 connection | tenant-scoped connection, credentials, catalog, endpoint an toàn | direct connection contract và focused runtime tests | RT-CONN-01 authorization/lifecycle/races; RT-SSRF-01 DNS/redirect/endpoint policy | 3 / E2E OPEN |
+| US-07 ingest | credential gắn connection, commit trước ACK, raw hash conflict | HMAC known-answer/tampering, direct event contract | RT-HOOK-01 rotation/window/mismatch; RT-EVT-02 100 concurrent duplicates; RT-EVT-03 two connections same ID; RT-EVT-04 commit/ACK failure | 3 / end-to-end OPEN |
 | US-08 automation | bounded DSL, stable IDs, explicit trigger/action installations, typed external refs | DSL type/depth/binding negatives, API paths | RT-AUTO-01 semantics/quota; RT-AUTO-02 crash/revision/pause/loop; RT-ACTION-01 one receiver effect; RT-LINK-01 same ID/different entityType + two destinations + subject mismatch | 4 / runtime OPEN |
 | US-09 outage/retry | durable queues, DLQ replay same identity | replay API/protocol design | RT-REC-01 offline 30min/reconnect; RT-REC-02 two workers/lease/crash after send | 3→5 / OPEN |
-| US-10 disable | stop new sends, revoke, preserve in-flight/history | lifecycle/API design | RT-MOD-02 disable/uninstall/reactivate/cache invalidation | 3→4 / OPEN |
-| US-11 UI extension | SSO, authorized panel, tenant cache key | panel schema/hash, descriptors | RT-PANEL-01 cross-tenant/cache/revoke/XSS/timeout; RT-SSO-01 | 3→5 / runtime OPEN |
-| US-12 remote demo | independent process/DB/network, registry only | complete module fixtures | RT-E2E-01 install→SSO→link→event→tag+echo→duplicate→outage→disable without Core change | 5 / OPEN |
+| US-10 lifecycle | disable/retire connection, preserve accepted work/history | direct lifecycle and retirement tests | RT-CONN-02 disable/reactivate/retire, races and recovery | 3→4 / full E2E OPEN |
+| US-11 UI extension | phạm vi panel/SSO ngoài cần quyết định riêng; không là direct-connection prerequisite | legacy panel fixtures | test bảo mật/tenant nếu phạm vi được chọn | scope OPEN |
+| US-12 direct E2E | ứng dụng ngoài độc lập qua network/API, không shared DB/Core reference hoặc manifest bắt buộc | focused direct integration tests; chưa có remote E2E | RT-E2E-01 connect→signed event→durable receipt→downstream result; duplicate, tenant isolation, outage/recovery và lifecycle | 5 / OPEN |
 | NFR audit/errors | transaction audit, safe Problem/trace | all operation errors use Problem shape | RT-OBS-01 reason/correlation, no secret/PII, runtime audit | all / runtime OPEN |
 | NFR DR/migration | RPO≤15min/RTO≤4h, expand-contract, replay | runbook/ADR migration | RT-DR-01 restore/reconcile; RT-MIG-01 prior-fixture upgrade/rollback | 5 / OPEN |
 

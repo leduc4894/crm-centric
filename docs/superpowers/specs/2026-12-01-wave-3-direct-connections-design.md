@@ -1,5 +1,7 @@
 # Wave 3 — Kết nối ứng dụng trực tiếp kiểu n8n
 
+> **2026-12-03 scope update:** [ADR-027](../../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the DemoModule requirement with independent direct-connection E2E. Legacy module/panel/SSO references below record the earlier baseline, not current prerequisites; compatibility and security obligations still apply.
+
 **Trạng thái:** thiết kế làm việc theo hướng người dùng xác nhận ngày 2026-12-01; chưa phải contract đã phát hành hay runtime proof. Thay hướng module-first của [thiết kế trước](2026-12-01-wave-3-connections-events-design.md) cho luồng kết nối mới. [Roadmap](../../roadmap/01-BACKLOG.md) là mục tiêu; [AGENTS acceptance và contract hiện hành](../../engineering/18-wave-3-contract-acceptance-reconciliation.md) vẫn cần được đối chiếu và điều chỉnh hợp lệ trước khi công bố thay thế. Không xóa lịch sử, không tuyên bố P0 đạt.
 
 ## Trải nghiệm và phạm vi

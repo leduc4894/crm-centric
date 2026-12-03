@@ -12,7 +12,7 @@
 
 - Chỉ tạo/read draft; không dựng UI giả, không làm credential hay nói endpoint đã được kiểm tra mạng. Tenant/identity từ verified membership, không từ body; role/quyền theo chuẩn repo, audit transaction, mọi failure reason/correlation. Không log secret.
 - User muốn kết nối như n8n: không manifest/publisher/module challenge. Không xóa, overwrite hoặc commit phần thay đổi dở của task trước. Không reset hay đổi branch; OpenBao test-only đến khi image chính thức vá.
-- Public contract additive; test consumer trước contract; nếu compatibility gate báo review/FAIL phải ghi nguyên kết quả. Chỉ commit file do task này tạo/sửa; full suite/CI ở wave exit. Security FAIL/deferred, P0/DemoModule OPEN.
+- Public contract additive; test consumer trước contract; nếu compatibility gate báo review/FAIL phải ghi nguyên kết quả. Chỉ commit file do task này tạo/sửa; full suite/CI ở wave exit. Security FAIL/deferred, P0/direct-connection E2E OPEN.
 
 ## Task 1 — create request consumer contract
 
@@ -30,4 +30,4 @@ Files: bổ sung contract vào `docs/contracts/crm-api.openapi.yaml`; tạo `src
 
 ## Task 3 — tiếp theo sau foundation
 
-Viết plan riêng cho credential management và catalog, sau đó inbound durable, mapping/timeline, outbound, simulators và exit. Không suy diễn credential binding/SSRF an toàn từ create schema. Giữ accepted event/remote DemoModule và restore gates OPEN cho đến khi được điều chỉnh hợp lệ và có bằng chứng.
+Viết plan riêng cho credential management và catalog, sau đó inbound durable, mapping/timeline, outbound, simulators và exit. Không suy diễn credential binding/SSRF an toàn từ create schema. Giữ accepted event/independent direct-connection E2E và restore gates OPEN cho đến khi được điều chỉnh hợp lệ và có bằng chứng.

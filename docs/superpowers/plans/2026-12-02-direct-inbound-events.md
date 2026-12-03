@@ -77,7 +77,7 @@ The future changes below are proposed paths; follow existing project composition
 ### Task 5: Exit evidence and handoff
 
 - [ ] Run the focused contract and integration commands above, Release solution build and pinned SDK currentness. Full suite and GitHub CI are reserved for Plan 7; do not run them for this subplan. Record actual outputs and all failures; run the relevant local concurrent duplicate, A/B tenant and offline/recovery tests; record any missing infrastructure as BLOCKED. Full restore drill remains Wave 5/P0.
-- [ ] Review logs for leakage, schema/SDK/consumer diffs, migration rollback fencing, secret-provider failure, catalog activation/revocation and old webhook compatibility. Review actual-base compatibility and historical packaged consumer independently; no automatic acceptance of review-required. Update docs and dated handoff with precise commit/worktree and unresolved security, DemoModule E2E and P0 gates. No production deployment until official patched OpenBao and all deployment gates are satisfied.
+- [ ] Review logs for leakage, schema/SDK/consumer diffs, migration rollback fencing, secret-provider failure, catalog activation/revocation and old webhook compatibility. Review actual-base compatibility and historical packaged consumer independently; no automatic acceptance of review-required. Update docs and dated handoff with precise commit/worktree and unresolved security, independent direct-connection E2E and P0 gates. No production deployment until official patched OpenBao and all deployment gates are satisfied.
 
 ## Kiểm tra bổ sung trước khi kết thúc Plan 3
 
