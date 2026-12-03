@@ -1,3 +1,4 @@
+import { EventReview } from './EventReview';
 import type { components } from '@crm-centric/crm-client';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useAuth, useAuthClient } from '../auth/AuthProvider';
@@ -198,6 +199,7 @@ export function ConnectionEditor(scope: Scope) {
       {operation && <p>Thao tác: {operation.status} {operation.reasonToken && `· ${reason(operation.reasonToken)} · ${correlation(operation.correlationId)}`} <button disabled={busy} onClick={poll}>Kiểm tra tiến độ</button></p>}
       <button disabled={busy} onClick={() => void run(() => refreshConnection(connection.id))}>Tải lại credential</button>
     </div>}
+    <EventReview key={scope.tenantId} scope={scope} />
     {notice && <p role="status">{notice}</p>}{failure && <p role="alert">{failure.reason === 'DIRECT_CONNECTION_WORK_PENDING' ? 'Còn công việc đang chờ hoặc đang chạy; hãy chờ hoàn tất trước khi ngừng vĩnh viễn. Dữ liệu đã nhận vẫn được giữ lại.' : failure.reason === 'DIRECT_CONNECTION_OPERATIONS_PENDING' ? 'Còn thao tác credential chưa hoàn tất; hãy đối soát trước khi ngừng vĩnh viễn.' : failure.status === 403 ? 'Bạn không có quyền quản trị để thực hiện thao tác này.' : failure.reason === 'DIRECT_RESTORE_FENCE_REQUIRED' ? 'Credential đang tạm khóa sau khôi phục; quản trị viên vận hành cần hoàn tất đối soát.' : failure.reason === 'DIRECT_CONNECTION_INCOMPLETE' ? 'Cần lưu credential và ít nhất một sự kiện hoặc hành động phù hợp trước khi kích hoạt. HMAC đi cùng sự kiện; API key đi cùng hành động.' : failure.reason === 'DIRECT_LIFECYCLE_DISABLED' ? 'Kích hoạt đang tạm khóa để nâng cấp các ứng dụng sử dụng CRM.' : 'Không thể hoàn tất thao tác.'} {failure.reason} · Mã đối soát: {failure.correlation}</p>}{uncertain && <p role="alert">Kết quả chưa chắc chắn hoặc dữ liệu đã thay đổi. Kiểm tra lại kết nối trước khi tiếp tục; không gửi lại tự động.</p>}
   </section>;
 }

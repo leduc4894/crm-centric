@@ -6,7 +6,7 @@ type PageQuery = NonNullable<operations['listTimeline']['parameters']['query']>;
 export type ContactQuery = NonNullable<operations['listContacts']['parameters']['query']>;
 export const contactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const strongTag = /^"v[1-9]\d*"$/;
-const knownReasons = new Set(['REQUEST_INVALID', 'NOT_FOUND', 'VERSION_CONFLICT', 'PRECONDITION_REQUIRED',
+const knownReasons = new Set(['EVENT_ALREADY_ATTACHED', 'EVENT_REVIEW_UNAVAILABLE', 'REQUEST_INVALID', 'NOT_FOUND', 'VERSION_CONFLICT', 'PRECONDITION_REQUIRED',
   'PRECONDITION_INVALID', 'FIELD_VALUE_UNREPRESENTABLE', 'CRM_STORE_UNAVAILABLE', 'TENANT_FORBIDDEN',
   'TENANT_ACCESS_DENIED', 'TENANT_CONTEXT_INVALID', 'CONTACT_EMAIL_CONFLICT', 'AUTHENTICATION_REQUIRED',
   'CRM_CURSOR_UNAVAILABLE', 'CURSOR_INVALID', 'FIELD_KEY_CONFLICT', 'TAG_NAME_CONFLICT', 'INSUFFICIENT_SCOPE', 'INTERNAL_ERROR']);
@@ -94,6 +94,22 @@ export function createCrmClient(scope: Scope) {
     return ids;
   }
   const api = {
+    listEventReviews(cursor?: string) {
+      const review: Guard<Schema['DirectEventReview']> = (v): v is Schema['DirectEventReview'] =>
+        object(v) && id(v.inboxId) && id(v.connectionId) && v.state === 'review' &&
+        typeof v.source === 'string' && typeof v.type === 'string' && typeof v.occurredAt === 'string' &&
+        (v.candidate === undefined || (object(v.candidate) && id(v.candidate.contactId) && version(v.candidate.version)));
+      return run([200], o => sdk.GET('/api/v1/integrations/event-reviews', {
+        ...o, params: { header, query: cursor ? { cursor } : {} }
+      }), json(page(review)));
+    },
+    attachEvent(inboxId: string, contactId: string, etag: string) {
+      const receipt: Guard<Schema['DirectEventAttachment']> = (v): v is Schema['DirectEventAttachment'] =>
+        object(v) && v.inboxId === inboxId && v.contactId === contactId && id(v.timelineEntryId);
+      return run([200], o => sdk.POST('/api/v1/integrations/event-reviews/{inboxId}/attach', {
+        ...o, params: { header: match(etag), path: path({ inboxId }) }, body: { contactId }
+      }), json(receipt));
+    },
     listContacts(query: ContactQuery = {}, signal?: AbortSignal) {
       return run([200], o => sdk.GET('/api/v1/contacts', { ...o, params: { header, query } }), json(page(contact)), signal);
     },
@@ -151,4 +167,4 @@ export function createCrmClient(scope: Scope) {
   };
   return api;
 }
-export type CrmClient = ReturnType<typeof createCrmClient>;
+export type CrmClient = Omit<ReturnType<typeof createCrmClient>, 'attachEvent' | 'listEventReviews'>;
