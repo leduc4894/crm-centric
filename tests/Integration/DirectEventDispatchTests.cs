@@ -272,6 +272,61 @@ public sealed class DirectEventDispatchTests() : DefinitionEndpointFixture(durab
         Assert.True(result.Success);Assert.Equal("OK",result.Reason);Assert.NotEqual(Guid.Empty,result.CorrelationId);Assert.Equal(3,decrypts);
         await using(var tx=await c.BeginTransactionAsync()){await Run(c,tx,"SELECT set_config('crm.tenant_id',$1,true)",tenant.ToString());Assert.Equal("completed",await Run(c,tx,"SELECT state FROM integration.direct_event_work WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));}
     }
+    // ADR-021: a later workflow must resolve an authorized contact and retain
+    // both that contact's ID and version before attempting a conditional update.
+    [Fact]
+    public async Task Raw_trigger_does_not_bind_reused_email_to_a_contact()
+    {
+        var original=await CreateId("/api/v1/contacts","{\"displayName\":\"Original\",\"email\":\"reuse@example.test\"}");
+        using(var move=await Send(HttpMethod.Patch,$"/api/v1/contacts/{original}","{\"email\":\"moved@example.test\"}",match:new[]{"\"v1\""}))
+            Assert.Equal(HttpStatusCode.OK,move.StatusCode);
+        var replacement=await CreateId("/api/v1/contacts","{\"displayName\":\"Replacement\",\"email\":\"reuse@example.test\"}");
+        Assert.NotEqual(original,replacement);
+        var beforeContacts=await Count("crm.contacts",tenant);
+        var beforeEvents=await Count("outbox.events",tenant);
+        using var response=await Send(HttpMethod.Post,"/api/v1/integrations/connections","{\"name\":\"Synthetic\",\"baseUrl\":\"https://example.test\"}",scope:"integrations.install");
+        Assert.Equal(HttpStatusCode.Created,response.StatusCode);
+        using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var connection=json.RootElement.GetProperty("id").GetGuid();var inbox=Guid.NewGuid();var flow=Guid.NewGuid();
+        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
+        await using(var setup=await owner.BeginTransactionAsync())
+        {
+            await Run(owner,setup,"SELECT set_config('crm.tenant_id',$1,true)",tenant.ToString());
+            await Run(owner,setup,"UPDATE integration.direct_connections SET state='active' WHERE tenant_id=$1 AND id=$2",tenant,connection);
+            await Run(owner,setup,"INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1)",tenant,inbox,connection,new byte[32],new byte[32]);
+            await Run(owner,setup,"INSERT INTO integration.direct_event_work(tenant_id,inbox_id,workflow_id,workflow_version) VALUES($1,$2,$3,1)",tenant,inbox,flow);
+            await setup.CommitAsync();
+        }
+        await using(var create=new NpgsqlCommand("CREATE TABLE integration.test_dispatch_receipt(tenant_id uuid NOT NULL,inbox_id uuid NOT NULL,workflow_id uuid NOT NULL,version integer NOT NULL,PRIMARY KEY(tenant_id,inbox_id,workflow_id,version))",owner))await create.ExecuteNonQueryAsync();
+        await using var source=NpgsqlDataSource.Create(db.MigrationConnectionString);
+        var payload=Encoding.UTF8.GetBytes("{\"specversion\":\"1.0\",\"id\":\"event-1\",\"source\":\"urn:test\",\"type\":\"test\",\"time\":\"2026-12-01T00:00:00Z\",\"data\":{\"email\":\"reuse@example.test\"}}");
+        Task<DirectInboxTransitResult> Decrypt(Guid t,Guid c,Guid i,string ciphertext,CancellationToken ct)
+        {Assert.Equal((tenant,connection,inbox),(t,c,i));return Task.FromResult(new DirectInboxTransitResult(true,"OK",Guid.NewGuid(),Plaintext:payload.ToArray()));}
+        var adapter=new RawBoundaryAdapter(source,payload,tenant,inbox,flow);
+        var result=await new DirectEventTriggerProcessor(new DirectEventDispatch(source),Decrypt,adapter).ProcessAsync(tenant,"worker",TimeSpan.FromSeconds(30),default);
+        Assert.True(result.Success);Assert.True(adapter.Called);
+        Assert.Equal(beforeContacts,await Count("crm.contacts",tenant));Assert.Equal(beforeEvents,await Count("outbox.events",tenant));
+        using var current=await Send(HttpMethod.Get,$"/api/v1/contacts/{replacement}");
+        Assert.Equal(HttpStatusCode.OK,current.StatusCode);Assert.Equal("\"v1\"",current.Headers.ETag!.ToString());
+        using var state=JsonDocument.Parse(await current.Content.ReadAsStringAsync());
+        Assert.Equal("Replacement",state.RootElement.GetProperty("displayName").GetString());
+    }
+
+    private sealed class RawBoundaryAdapter(NpgsqlDataSource source,byte[] expected,Guid tenant,Guid inbox,Guid workflow):IDirectEventTriggerAdapter
+    {
+        public bool Called { get; private set; }
+        public async Task<TriggerReceipt?> AdmitAsync(Guid tenantId,Guid inboxId,Guid workflowId,int version,byte[] payload,CancellationToken ct)
+        {
+            Assert.Equal((tenant,inbox,workflow,1),(tenantId,inboxId,workflowId,version));
+            Assert.Equal(expected,payload);
+            using var envelope=JsonDocument.Parse(payload);
+            Assert.Equal("reuse@example.test",envelope.RootElement.GetProperty("data").GetProperty("email").GetString());
+            Assert.False(envelope.RootElement.GetProperty("data").TryGetProperty("contactId",out _));
+            Called=true;
+            return await AdmitTestAdapter(source,tenantId,inboxId,workflowId);
+        }
+    }
+
     [Fact]
     public async Task Offline_destination_does_not_block_another_destination()
     {
