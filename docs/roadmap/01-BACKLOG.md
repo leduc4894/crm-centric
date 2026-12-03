@@ -53,6 +53,8 @@ Local Plan 4 replaces the old contract-only workflow with `.github/workflows/wav
 - Xây ứng dụng mô phỏng Trading và LMS độc lập để kiểm tra boundary; chi tiết giao thức, lưu credential và trải nghiệm cấu hình cần được thiết kế contract-first. Manifest registry, publisher trust và tự động cài module không mặc định là yêu cầu của luồng mới.
 Plan 4 đã triển khai review thủ công, gắn event vào timeline và projection worker trong host; các kiểm thử tập trung local và review độc lập đã chạy. Worker cần operator cấp quyền riêng và bật cấu hình; compatibility gate chế độ reviewed đã qua với verdict breaking có review, các gate triển khai vẫn mở. [Handoff Plan 4](../handoff/2026-12-03-wave-3-plan-4-implementation-handoff.md)
 
+Plan 5 đang triển khai, **chưa đạt exit**: worker và authority production chưa được provision; automatic retry và reschedule sau `confirmed_not_applied` đang fail closed do chưa chứng minh giới hạn thời gian và khả năng chặn permit cũ. Xem [readiness vận hành](../operations/15-DIRECT-ACTION-DELIVERY.md) và [handoff](../handoff/2026-12-04-wave-3-plan-5-handoff.md).
+
 **Exit dự kiến:** event từ Trading mô phỏng chạy khác process/host được nhận và gắn đúng contact trên timeline; duplicate/replay, sai credential/tenant, unmatched, outage/recovery và delivery tới receiver độc lập được kiểm thử có evidence. Điều kiện exit chính thức cần đối chiếu acceptance hiện hành trước khi thực hiện; không tuyên bố P0 đạt.
 
 ## Wave 4 — Automation do CRM điều phối
