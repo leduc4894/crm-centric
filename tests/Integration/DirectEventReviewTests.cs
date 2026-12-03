@@ -1,4 +1,14 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using Integration.Fixtures;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Platform.Infrastructure.Persistence;
+using Platform.Infrastructure.Crm;
+using Platform.Infrastructure.Secrets;
 using System.Text.Json;
 using Npgsql;
 using Xunit;
@@ -9,6 +19,187 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
 {
     private const string Path = "/api/v1/integrations/event-reviews";
     private const string Scope = "integrations.install";
+
+    [Theory]
+    [InlineData(null, 428, "PRECONDITION_REQUIRED")]
+    [InlineData("W/\"v1\"", 400, "PRECONDITION_INVALID")]
+    public async Task MissingOrWeakIfMatchReturns428Or400(string? match, int status, string reason)
+    {
+        using var response = await Send(HttpMethod.Post, $"{Path}/{Guid.NewGuid()}/attach",
+            JsonSerializer.Serialize(new { contactId = Guid.NewGuid() }), match: match is null ? null : [match], scope: Scope);
+        await Problem(response, (HttpStatusCode)status, reason);
+    }
+
+    [Fact]
+    public async Task UnauthorizedOperatorCannotAttach()
+    {
+        using var response = await Send(HttpMethod.Post, $"{Path}/{Guid.NewGuid()}/attach",
+            JsonSerializer.Serialize(new { contactId = Guid.NewGuid() }), subject: "agent", match: ["\"v1\""], scope: Scope);
+        await Problem(response, HttpStatusCode.Forbidden, "INSUFFICIENT_SCOPE");
+    }
+
+    [Fact]
+    public async Task HundredConcurrentConfirmationsCreateOneEntryAndAudit()
+    {
+        var inbox = Guid.NewGuid();
+        var connection = Guid.NewGuid();
+        var contact = Guid.NewGuid();
+        await using var bao = new DirectInboxTransitFixture();
+        await bao.InitializeAsync();
+        var transit = new DirectInboxTransit(bao.encryptIdentity, bao.decryptIdentity);
+        const string occurred = "2026-12-03T23:59:00.123456789+23:59";
+        var body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            source = "partner",
+            type = "registered",
+            time = occurred,
+            data = new { email = "MATCH@example.test", marker = "private-marker" }
+        });
+        var encrypted = await transit.EncryptAsync(tenant, connection, inbox, body, default);
+        Assert.True(encrypted.Success);
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        async Task<object?> Sql(string sql, params object[] values)
+        {
+            await using var cmd = new NpgsqlCommand(sql, owner);
+            foreach (var value in values) cmd.Parameters.AddWithValue(value);
+            return await cmd.ExecuteScalarAsync();
+        }
+        await Sql("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        await Sql("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')", tenant, connection);
+        await Sql("INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'partner','registered','/email','{}')", tenant, connection);
+        await Sql("INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES($1,$2,$3,$4,$5,1,$6,1)",
+            tenant, inbox, connection, new byte[32], SHA256.HashData(body), encrypted.Ciphertext!);
+        await Sql("INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'Fixture','match@example.test')", tenant, contact);
+        await Sql("UPDATE integration.direct_event_projection_work SET state='review',candidate_id=$3,candidate_version=1,occurred_at_text=$4,ciphertext_digest=sha256(convert_to($5,'UTF8')) WHERE tenant_id=$1 AND inbox_id=$2",
+            tenant, inbox, contact, occurred, encrypted.Ciphertext!);
+        var store = new DirectEventTimelineStore(db.ApplicationConnectionString, transit.DecryptAsync);
+        Task<AttachResult> Confirm(Guid id, long expected = 1) => store.AttachAsync(tenant, inbox, id, expected, Issuer, "owner", Guid.NewGuid().ToString(), default);
+
+        using var unconfigured = await Send(HttpMethod.Post, $"{Path}/{inbox}/attach", JsonSerializer.Serialize(new { contactId = contact }), match: ["\"v1\""], scope: Scope);
+        await Problem(unconfigured, HttpStatusCode.ServiceUnavailable, "EVENT_REVIEW_UNAVAILABLE");
+        var foreignContact = Guid.NewGuid();
+        await Sql("SELECT set_config('crm.tenant_id',$1,false)", other.ToString());
+        await Sql("INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'Foreign','match@example.test')", other, foreignContact);
+        await Sql("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        Assert.Equal("NOT_FOUND", (await Confirm(foreignContact)).Reason);
+        var foreign = await store.AttachAsync(other, inbox, contact, 1, Issuer, "other", "test", default);
+        Assert.Equal("NOT_FOUND", foreign.Reason);
+        await bao.bao.SealAsync();
+        Assert.Equal("EVENT_REVIEW_UNAVAILABLE", (await Confirm(contact)).Reason);
+        await bao.bao.UnsealAsync();
+        var expired = new DirectEventTimelineStore(db.ApplicationConnectionString, async (t, c, i, cipher, ct) =>
+        {
+            var result = await transit.DecryptAsync(t, c, i, cipher, ct);
+            await Sql("UPDATE integration.direct_event_projection_work SET attach_until=clock_timestamp() WHERE tenant_id=$1 AND inbox_id=$2", t, i);
+            return result;
+        });
+        Assert.Equal("EVENT_REVIEW_UNAVAILABLE", (await expired.AttachAsync(tenant, inbox, contact, 1, Issuer, "owner", "test", default)).Reason);
+        Assert.Equal("VERSION_CONFLICT", (await Confirm(contact, 2)).Reason);
+        await Sql("UPDATE crm.contacts SET email='changed@example.test' WHERE tenant_id=$1 AND id=$2", tenant, contact);
+        Assert.Equal("VERSION_CONFLICT", (await Confirm(contact)).Reason);
+        var replacement = Guid.NewGuid();
+        await Sql("INSERT INTO crm.contacts(tenant_id,id,display_name,email) VALUES($1,$2,'Replacement','match@example.test')", tenant, replacement);
+        Assert.Equal("VERSION_CONFLICT", (await Confirm(replacement)).Reason);
+        await Sql("UPDATE crm.contacts SET email=NULL WHERE tenant_id=$1 AND id=$2", tenant, replacement);
+        await Sql("UPDATE crm.contacts SET email='match@example.test',deleted_at=now() WHERE tenant_id=$1 AND id=$2", tenant, contact);
+        Assert.Equal("VERSION_CONFLICT", (await Confirm(contact)).Reason);
+        await Sql("UPDATE crm.contacts SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2", tenant, contact);
+        await Sql("ALTER TABLE audit.entries ADD CONSTRAINT simulate_attachment_failure CHECK(action<>'event.attached')");
+        Assert.Equal("EVENT_REVIEW_UNAVAILABLE", (await Confirm(contact)).Reason);
+        Assert.Equal(0, await Count("crm.timeline_entries", tenant));
+        Assert.Equal("review", await Sql("SELECT state FROM integration.direct_event_projection_work WHERE tenant_id=$1 AND inbox_id=$2", tenant, inbox));
+        await Sql("ALTER TABLE audit.entries DROP CONSTRAINT simulate_attachment_failure");
+        var entry = await ConfirmConcurrently(bao, inbox, contact);
+        Assert.Equal(1, await Count("crm.timeline_entries", tenant));
+        Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='event.attached'", tenant, inbox));
+        Assert.Equal(1L, await Sql("SELECT version FROM crm.contacts WHERE tenant_id=$1 AND id=$2", tenant, contact));
+        Assert.Equal(0, await Count("outbox.events", tenant));
+        Assert.Equal(true, await Sql("""
+            SELECT (source,type,entry_kind,convert_from(summary,'UTF8'),occurred_at)=
+                ('partner','registered','external_event','External event',timestamptz '2026-12-03 00:00:00.123456+00')
+            FROM crm.timeline_entries WHERE (tenant_id,inbox_id,contact_id,id)=($1,$2,$3,$4)
+            """, tenant, inbox, contact, entry));
+        using var timeline = await Send(HttpMethod.Get, $"/api/v1/contacts/{contact}/timeline");
+        Assert.Equal(HttpStatusCode.OK, timeline.StatusCode);
+        var page = await timeline.Content.ReadFromJsonAsync<JsonElement>();
+        var item = Assert.Single(page.GetProperty("items").EnumerateArray());
+        Assert.Equal(occurred, item.GetProperty("occurredAt").GetString());
+        Assert.Equal("External event", item.GetProperty("summary").GetString());
+        Assert.DoesNotContain("match@example.test", item.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("private-marker", item.GetRawText());
+        using var retry = await Send(HttpMethod.Post, $"{Path}/{inbox}/attach", JsonSerializer.Serialize(new { contactId = contact }), match: ["\"v1\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        using var receipt = JsonDocument.Parse(await retry.Content.ReadAsStringAsync());
+        Assert.Equal(entry, receipt.RootElement.GetProperty("timelineEntryId").GetGuid());
+        using var conflict = await Send(HttpMethod.Post, $"{Path}/{inbox}/attach", JsonSerializer.Serialize(new { contactId = replacement }), match: ["\"v1\""], scope: Scope);
+        await Problem(conflict, HttpStatusCode.Conflict, "EVENT_ALREADY_ATTACHED");
+        await using var migration = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => migration.GetService<IMigrator>().MigrateAsync("20261201086200_DirectEventReviewList"));
+        Assert.Equal("DIRECT_ATTACHMENT_ROLLBACK_UNSAFE", denied.MessageText);
+        Assert.Equal(1, await Count("crm.timeline_entries", tenant));
+    }
+
+    private async Task<Guid> ConfirmConcurrently(DirectInboxTransitFixture bao, Guid inbox, Guid contact)
+    {
+        var directory = Directory.CreateTempSubdirectory("review-decrypt-");
+        try
+        {
+            string WritePrivate(string name, string content)
+            {
+                var path = System.IO.Path.Combine(directory.FullName, name);
+                using var file = new FileStream(path, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                });
+                using var writer = new StreamWriter(file);
+                writer.Write(content);
+                return path;
+            }
+            using var admin = bao.bao.CreateOperatorClient();
+            var role = await admin.GetFromJsonAsync<JsonElement>("v1/auth/approle/role/inbox-decrypt/role-id");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "v1/auth/approle/role/inbox-decrypt/secret-id");
+            request.Headers.Add("X-Vault-Wrap-TTL", "5m");
+            using var wrap = await admin.SendAsync(request);
+            wrap.EnsureSuccessStatusCode();
+            var wrapped = await wrap.Content.ReadFromJsonAsync<JsonElement>();
+            await using var factory = new ApiFactory(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Platform"] = new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString) { MaxPoolSize = 16 }.ConnectionString,
+                ["Oidc:Issuer"] = Issuer,
+                ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri,
+                ["DirectEvents:Review:BaoOrigin"] = bao.bao.Address.AbsoluteUri,
+                ["DirectEvents:Review:DecryptRole"] = "inbox-decrypt",
+                ["DirectEvents:Review:AuthorityFile"] = WritePrivate("ca", bao.bao.Authority.ExportCertificatePem()),
+                ["DirectEvents:Review:DecryptWrapperFile"] = WritePrivate("wrapper", wrapped.GetProperty("wrap_info").GetProperty("token").GetString()!),
+                ["DirectEvents:Review:DecryptRoleIdFile"] = WritePrivate("role-id", role.GetProperty("data").GetProperty("role_id").GetString()!)
+            });
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = "owner", Role = "owner", Scope = Scope }));
+            client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
+            client.DefaultRequestHeaders.IfMatch.Add(new EntityTagHeaderValue("\"v1\""));
+            async Task<Guid> Confirm(int index)
+            {
+                using var response = await client.PostAsJsonAsync($"{Path}/{inbox}/attach", new { contactId = contact });
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                // Lose the first successful response before reading the receipt. Reconcile by replaying the request.
+                if (index == 0)
+                {
+                    response.Dispose();
+                    return await Confirm(-1);
+                }
+                var receipt = await response.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(inbox, receipt.GetProperty("inboxId").GetGuid());
+                Assert.Equal(contact, receipt.GetProperty("contactId").GetGuid());
+                return receipt.GetProperty("timelineEntryId").GetGuid();
+            }
+            return Assert.Single((await Task.WhenAll(Enumerable.Range(0, 100).Select(Confirm))).Distinct());
+        }
+        finally { directory.Delete(true); }
+    }
 
     [Fact]
     public async Task ReviewListRequiresActiveAdminAndContactRead()

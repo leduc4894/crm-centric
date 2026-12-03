@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
+using Platform.Infrastructure.Crm;
+using Platform.Infrastructure.Configuration;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -17,6 +20,8 @@ internal static class DirectEventReviewEndpoints
 
     internal static void MapDirectEventReviewEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapPost("/api/v1/integrations/event-reviews/{inboxId}/attach", AttachAsync)
+            .RequireAuthorization().WithMetadata(new RequireAccessToken());
         endpoints.MapGet("/api/v1/integrations/event-reviews", ListAsync)
             .RequireAuthorization().WithMetadata(new RequireAccessToken());
     }
@@ -41,6 +46,58 @@ internal static class DirectEventReviewEndpoints
 
     private static Task Error(HttpContext ctx, int status, string reason) =>
         OperationalErrors.WriteProblemAsync(ctx, status, reason, ctx.RequestAborted);
+
+    private static async Task AttachAsync(HttpContext ctx, IConfiguration config, DirectReviewDecryptor decryptor, string inboxId)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (!TenantAuthorization.HasScope(ctx.User, "integrations.install")) { await Error(ctx, 403, "INSUFFICIENT_SCOPE"); return; }
+        Guid? tenant = null;
+        await TenantEndpointTransaction.RunAsync(ctx, config, false, async (_, _, authorized, commit) =>
+        {
+            await commit();
+            tenant = authorized;
+        }, TenantPermission.IntegrationsInstall, Unavailable);
+        if (tenant is null) return;
+        var condition = MembershipPreconditions.Parse(ctx.Request.Headers.IfMatch, out var expected);
+        if (condition != MembershipPreconditionResult.Valid)
+        {
+            var missing = condition == MembershipPreconditionResult.Missing;
+            await Error(ctx, missing ? 428 : 400, missing ? "PRECONDITION_REQUIRED" : "PRECONDITION_INVALID"); return;
+        }
+        if (!Guid.TryParseExact(inboxId, "D", out var inbox) || !ctx.Request.HasJsonContentType())
+        { await Error(ctx, 400, "REQUEST_INVALID"); return; }
+        var ct = ctx.RequestAborted;
+        Guid contact;
+        try
+        {
+            var buffer = new byte[4097];
+            var size = await ctx.Request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
+            if (size == buffer.Length) throw new JsonException();
+            using var doc = JsonDocument.Parse(buffer.AsMemory(0, size));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 1 ||
+                !root.TryGetProperty("contactId", out var id) || id.ValueKind != JsonValueKind.String ||
+                !Guid.TryParseExact(id.GetString(), "D", out contact)) throw new JsonException();
+        }
+        catch (JsonException) { await Error(ctx, 400, "REQUEST_INVALID"); return; }
+        var store = new DirectEventTimelineStore(DatabaseOptions.Parse(config.GetConnectionString("Platform")).ConnectionString, decryptor.DecryptAsync);
+        var result = await store.AttachAsync(tenant.Value, inbox, contact, expected, ctx.User.FindFirst("iss")!.Value,
+            ctx.User.FindFirst("sub")!.Value, ctx.TraceIdentifier, ct);
+        if (result.Reason == "OK")
+        {
+            await ctx.Response.WriteAsJsonAsync(new { inboxId = inbox, contactId = contact, timelineEntryId = result.TimelineEntryId }, ct);
+            return;
+        }
+        var status = result.Reason switch
+        {
+            "NOT_FOUND" => 404,
+            "EVENT_ALREADY_ATTACHED" => 409,
+            "VERSION_CONFLICT" => 412,
+            "TENANT_ACCESS_DENIED" => 403,
+            _ => 503
+        };
+        await Error(ctx, status, result.Reason);
+    }
 
     private static async Task ListAsync(HttpContext ctx, IConfiguration config)
     {

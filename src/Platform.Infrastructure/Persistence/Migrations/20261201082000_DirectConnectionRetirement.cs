@@ -7,7 +7,7 @@ namespace Platform.Infrastructure.Persistence.Migrations;
 [Migration("20261201082000_DirectConnectionRetirement")]
 public sealed class DirectConnectionRetirement : Migration
 {
-    private const string PriorActions = InitialChallengeDelivery.PriorActions +
+    internal const string PriorActions = InitialChallengeDelivery.PriorActions +
         ",'installation.activated','installation.challenge_restarted','installation.disabled','installation.rotation_requested','installation.reapproval_requested','connection.created','connection.credential_reserved','connection.credential_published','connection.credential_failed','connection.credential_retry_required','connection.credential_revoked','connection.event_catalog_created','connection.activated','connection.disabled','connection.action_catalog_created'";
 
     protected override void Up(MigrationBuilder migrations) => migrations.Sql($$"""

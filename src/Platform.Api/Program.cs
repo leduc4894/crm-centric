@@ -26,6 +26,7 @@ builder.Services.AddDbContext<PlatformDbContext>((services, options) =>
     options.UseNpgsql(database.ConnectionString, provider =>
         provider.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema));
 });
+builder.Services.AddSingleton<DirectReviewDecryptor>();
 builder.Services.AddSingleton<DirectEventIngressHost>();
 builder.Services.AddHostedService(services=>services.GetRequiredService<DirectEventIngressHost>());
 builder.Services.AddScoped<DatabaseReadiness>();
