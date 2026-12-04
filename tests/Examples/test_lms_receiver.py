@@ -58,6 +58,19 @@ class ReceiverStoreTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM effects').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT count(*) FROM dedup').fetchone()[0], 1)
 
+    def test_dedup_survives_restart_without_automatic_purge(self):
+        args = (self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body)
+        self.assertEqual(receiver.apply(*args), 200)
+        script = """import importlib.util,sys
+s=importlib.util.spec_from_file_location('receiver',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/grant',b'{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}'))
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(PATH), str(self.store), str(self.checkpoint), self.action], capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, '200'))
+        with sqlite3.connect(self.store) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM effects').fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT count(*) FROM dedup').fetchone()[0], 1)
+
     def test_receiver_interruption_at_checkpoint_and_effect_boundaries(self):
         script = """import importlib.util, os, signal, sys
 spec = importlib.util.spec_from_file_location('receiver', sys.argv[1])
