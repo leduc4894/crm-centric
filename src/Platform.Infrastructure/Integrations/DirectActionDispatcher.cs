@@ -139,7 +139,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 await using var connection=await database.OpenConnectionAsync(CancellationToken.None);
                 await using var tx=await connection.BeginTransactionAsync(CancellationToken.None);
                 await SetTenant(connection,tx,tenantId,CancellationToken.None);
-                if(action.Guarantee=="receiver_idempotent" && retryStatus>=0)
+                if((permanentDedup.Value || action.Guarantee=="receiver_idempotent") && retryStatus>=0)
                 {
                     int? count=null,retention=null;DateTimeOffset first=default;
                     await using(var context=new NpgsqlCommand("SELECT attempt_count,first_permit,retention_seconds FROM platform.read_direct_action_retry_context($1,$2,$3,$4)",connection,tx))
@@ -148,7 +148,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                         await using var reader=await context.ExecuteReaderAsync(CancellationToken.None);
                         if(await reader.ReadAsync(CancellationToken.None)) {count=checked((int)reader.GetInt64(0));first=new DateTimeOffset(reader.GetDateTime(1),TimeSpan.Zero);retention=reader.GetInt32(2);}
                     }
-                    var delay=count.HasValue && retention.HasValue ? DirectActionOutcome.RetryDelay(action.Guarantee,retryStatus,count.Value,first,DateTimeOffset.UtcNow,retention.Value,Random.Shared.NextDouble(),response?.RetryAfter) : null;
+                    var delay=count.HasValue && retention.HasValue ? DirectActionOutcome.RetryDelay(permanentDedup.Value ? "receiver_idempotent" : action.Guarantee,retryStatus,count.Value,first,DateTimeOffset.UtcNow,retention.Value,Random.Shared.NextDouble(),response?.RetryAfter) : null;
                     if(delay.HasValue)
                     {
                         await using var retry=new NpgsqlCommand("SELECT platform.retry_direct_action($1,$2,$3,$4,$5,$6)",connection,tx);

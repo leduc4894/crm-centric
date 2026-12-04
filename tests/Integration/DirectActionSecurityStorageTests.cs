@@ -87,6 +87,17 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         }
         Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));
     }
+    [Fact] public async Task PermanentPermitFailsClosedIfPinnedCatalogCapabilityDiffers()
+    {
+        var (connection,action)=await Seed(permanent:true);var lease=await Claim(action);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+        // Simulate a damaged or incorrectly restored catalog; never mutate an attestation in production.
+        foreach(var sql in new[]{"ALTER TABLE integration.direct_action_catalog DISABLE TRIGGER guard_permanent_dedup_catalog", "UPDATE integration.direct_action_catalog SET permanent_dedup_v1=false WHERE tenant_id=$1 AND connection_id=$2 AND schema_version=1", "ALTER TABLE integration.direct_action_catalog ENABLE TRIGGER guard_permanent_dedup_catalog"})
+        {await using var cmd=new NpgsqlCommand(sql,c,tx);if(sql.Contains("$1")){cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);}await cmd.ExecuteNonQueryAsync();}
+        await using var permit=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+        foreach(var value in new[]{tenant,action,lease})permit.Parameters.AddWithValue(value);
+        Assert.Equal("inactive",await permit.ExecuteScalarAsync());
+    }
     [Fact] public async Task AttemptContextUsesDurableHistoryNotWorkerClaim()
     {
         var (_,action)=await Seed(permanent:true);var lease=await Claim(action);
@@ -111,6 +122,26 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             foreach(var value in new[]{tenant,action,successor})context.Parameters.AddWithValue(value);await using var reader=await context.ExecuteReaderAsync();
             Assert.True(await reader.ReadAsync());Assert.True(reader.GetBoolean(0));Assert.True(reader.GetBoolean(1));
         }
+    }
+    [Fact] public async Task PermanentActionMayScheduleBoundedRetryWithSameIdentity()
+    {
+        var (_,action)=await Seed(permanent:true);var lease=await Claim(action);Guid permit;
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT status,permit_id FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+            foreach(var value in new[]{tenant,action,lease})cmd.Parameters.AddWithValue(value);await using var reader=await cmd.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal("permitted",reader.GetString(0));permit=reader.GetGuid(1);await reader.DisposeAsync();await tx.CommitAsync();}
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT platform.retry_direct_action($1,$2,$3,$4,0,$5)",c,tx);
+            foreach(var value in new[]{tenant,action,lease,permit,Guid.NewGuid()})cmd.Parameters.AddWithValue(value);
+            Assert.Equal("retry_wait",await cmd.ExecuteScalarAsync());await tx.CommitAsync();}
+        var second=await Claim(action); Assert.NotEqual(lease,second);
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+            foreach(var value in new[]{tenant,action,second})cmd.Parameters.AddWithValue(value);
+            Assert.Equal("permitted",await cmd.ExecuteScalarAsync());await tx.CommitAsync();}
+        Assert.Equal(2,await Count("integration.direct_action_attempt",tenant));
     }
     [Fact] public async Task WorkerRecoversExpiredSendingWithoutIssuingAnotherPermit()
     {
@@ -380,6 +411,54 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             Assert.Equal(prepared.Intent!.ActionId.ToString("D"),receivedId);
             Assert.Equal("{\"synthetic\":true}",receivedBody);
             Assert.Equal(1,server.Requests);
+        }
+        finally {await fixture.DisposeAsync();}
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PermanentReceiverCommitThenRetryUsesSameKeyAndBodyOnceEffect(bool timeout)
+    {
+        const bool idempotent=true;
+        var seen=new Dictionary<string,string>();var effects=0;var requests=0;
+        await using var server=new ManifestHttpsFixture(async ctx=>{
+            var id=ctx.Request.Headers["Idempotency-Key"].ToString();var payload=await new StreamReader(ctx.Request.Body).ReadToEndAsync();
+            if(idempotent) Assert.False(string.IsNullOrEmpty(id));else {Assert.True(string.IsNullOrEmpty(id));id="unverified";}
+            if(seen.TryGetValue(id,out var original)) Assert.Equal(original,payload);else {seen.Add(id,payload);effects++;}
+            if(++requests==1) {if(timeout) await Task.Delay(TimeSpan.FromSeconds(12)); else ctx.Response.StatusCode=503;}
+            await ctx.Response.WriteAsync("{}");
+        });await server.StartAsync();
+        var fixture=new DirectActionTransitFixture();await fixture.InitializeAsync();
+        try
+        {
+            var connection=Guid.NewGuid();var reference=Guid.NewGuid();
+            await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+            {await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+                foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://demo.example.net','active')", idempotent ? "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,completion_guarantee,permanent_dedup_v1) VALUES($1,$2,1,'POST','/manifest','/email','{}','{}','synchronous_effect',true)" : "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/manifest','/email','{}','{}')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')"})
+                {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);if(sql.Contains("$3"))cmd.Parameters.AddWithValue(reference);await cmd.ExecuteNonQueryAsync();}
+                await Authorize(c,tx,tenant,db.MigrationRole);await Grant(c,tx,tenant,connection,true);await tx.CommitAsync();}
+            var transit=new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity);var outbox=new DirectActionOutbox(transit);
+            var prepared=await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"{\"synthetic\":true}"u8.ToArray(),default);Assert.True(prepared.Success);
+            await using(var c=new NpgsqlConnection(db.MigrationConnectionString)){await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+                await using(var open=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await open.ExecuteNonQueryAsync();
+                Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status);
+                await using(var close=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox ENABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await close.ExecuteNonQueryAsync();await tx.CommitAsync();}
+            using var reader=await fixture.CreateOutboundReaderAsync(tenant,connection,reference,"fixture-key"u8.ToArray());
+            var store=new OpenBaoDirectSecretStore(reader,tenant,connection,"outbound-api-key",new SecretLogger());
+            await using var source=NpgsqlDataSource.Create(db.MigrationConnectionString);var dispatcher=new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
+            var first=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(first);
+            var firstResult=await dispatcher.DispatchAsync(tenant,first.ActionId,first.LeaseToken,default);
+            if(!idempotent)
+            {
+                Assert.Equal("outcome_unknown",firstResult.Status);await Task.Delay(TimeSpan.FromMilliseconds(1100));
+                Assert.Null(await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default));Assert.Equal(1,requests);Assert.Equal(1,effects);return;
+            }
+            Assert.Equal("retry_wait",firstResult.Status);
+            await Task.Delay(TimeSpan.FromMilliseconds(1100));
+            var second=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(second);Assert.Equal(first.ActionId,second.ActionId);
+            var secondResult=await dispatcher.DispatchAsync(tenant,second.ActionId,second.LeaseToken,default);Assert.Equal("succeeded",secondResult.Status);
+            Assert.Equal(2,requests);Assert.Equal(1,effects);Assert.Single(seen);Assert.Equal(first.ActionId.ToString("D"),seen.Single().Key);
         }
         finally {await fixture.DisposeAsync();}
     }
