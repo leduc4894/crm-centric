@@ -20,54 +20,6 @@ public sealed class TimelineEndpointsTests : DefinitionEndpointFixture
     }
 
     [Fact]
-    public async Task Timeline_pages_order_full_fraction_and_leap_second_across_offsets()
-    {
-        var contact = await CreateId("/api/v1/contacts", """{"displayName":"Timeline"}""");
-        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
-        await owner.OpenAsync();
-        async Task Execute(string sql, params object[] args)
-        {
-            await using var cmd = new NpgsqlCommand(sql, owner);
-            foreach (var arg in args) cmd.Parameters.AddWithValue(arg);
-            await cmd.ExecuteNonQueryAsync();
-        }
-        await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
-        // The last digit is beyond PostgreSQL's maximum btree entry size and a normal HTTP request line.
-        var fraction = "123456" + string.Concat(Enumerable.Repeat("0987654321",900));
-        var rows = new (string Id,string Admitted,string Rounded)[] {
-            ("10000000-0000-0000-0000-000000000001","2017-01-01T00:00:00Z","2017-01-01T00:00:00Z"),
-            ("f0000000-0000-0000-0000-000000000002","2017-01-01T00:59:60+01:00","2017-01-01T00:00:00Z"),
-            ("20000000-0000-0000-0000-000000000003","2016-12-31T23:59:59.1234569Z","2016-12-31T23:59:59.123456Z"),
-            ("e0000000-0000-0000-0000-000000000004","2017-01-01T23:58:59.1234561+23:59","2016-12-31T23:59:59.123456Z"),
-            ("30000000-0000-0000-0000-000000000005","2016-12-31T23:59:59."+fraction+"9Z","2016-12-31T23:59:59.123456Z"),
-            ("d0000000-0000-0000-0000-000000000006","2016-12-31T23:59:59."+fraction+"1Z","2016-12-31T23:59:59.123456Z")
-        };
-        await using var migration = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
-            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var migrator = migration.GetService<IMigrator>();
-        await migrator.MigrateAsync("20261201086300_DirectEventAttachment");
-        foreach (var row in rows)
-            await Execute("""
-                INSERT INTO crm.timeline_entries(tenant_id,contact_id,id,inbox_id,entry_kind,source,type,occurred_at,summary,admitted_time)
-                VALUES($1,$2,$3,gen_random_uuid(),'external_event','test','test',$4::text::timestamptz,'Event',$5)
-                """,tenant,contact,Guid.Parse(row.Id),row.Rounded,row.Admitted);
-        await migrator.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
-        string? cursor = null;
-        foreach (var row in rows)
-        {
-            var page = await Page($"/api/v1/contacts/{contact}/timeline?limit=1" + (cursor is null ? "" : "&cursor="+cursor));
-            Assert.Equal(row.Admitted,Assert.Single(page.GetProperty("items").EnumerateArray()).GetProperty("occurredAt").GetString());
-            cursor = page.GetProperty("nextCursor").GetString();
-            Assert.True(cursor is null || cursor.Length < 256);
-            await Execute("DELETE FROM crm.timeline_entries WHERE tenant_id=$1 AND id=$2",tenant,Guid.Parse(row.Id));
-        }
-        Assert.Null(cursor);
-        var blocked=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201086300_DirectEventAttachment"));
-        Assert.Equal("TIMELINE_CURSOR_ROLLBACK_UNSAFE",blocked.MessageText);
-    }
-
-    [Fact]
     public async Task Oversized_chunked_body_returns_correlated_413_and_preserves_version()
     {
         var id = await CreateId("/api/v1/contacts", """{"displayName":"Timeline"}""");
@@ -267,4 +219,71 @@ public sealed class TimelineEndpointsTests : DefinitionEndpointFixture
         Assert.Equal(0, await Count("crm.timeline_entries", tenant));
         Assert.Equal(1, await Count("outbox.events", tenant));
     }
+}
+
+public sealed class TimelineHistoricalEndpointsTests() : DefinitionEndpointFixture(initialMigration: "20261201086300_DirectEventAttachment")
+{
+    private async Task<JsonElement> Page(string url, string subject = "owner", string? selected = null)
+    {
+        using var response = await Send(HttpMethod.Get, url, subject: subject, selected: selected);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return doc.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Timeline_pages_order_full_fraction_and_leap_second_across_offsets()
+    {
+        var contact = Guid.NewGuid();
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        async Task Execute(string sql, params object[] args)
+        {
+            await using var cmd = new NpgsqlCommand(sql, owner);
+            foreach (var arg in args) cmd.Parameters.AddWithValue(arg);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await Execute("SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Execute("INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,$2,'Timeline')",tenant,contact);
+        // The last digit is beyond PostgreSQL's maximum btree entry size and a normal HTTP request line.
+        var fraction = "123456" + string.Concat(Enumerable.Repeat("0987654321",900));
+        var rows = new (string Id,string Admitted,string Rounded)[] {
+            ("10000000-0000-0000-0000-000000000001","2017-01-01T00:00:00Z","2017-01-01T00:00:00Z"),
+            ("f0000000-0000-0000-0000-000000000002","2017-01-01T00:59:60+01:00","2017-01-01T00:00:00Z"),
+            ("20000000-0000-0000-0000-000000000003","2016-12-31T23:59:59.1234569Z","2016-12-31T23:59:59.123456Z"),
+            ("e0000000-0000-0000-0000-000000000004","2017-01-01T23:58:59.1234561+23:59","2016-12-31T23:59:59.123456Z"),
+            ("30000000-0000-0000-0000-000000000005","2016-12-31T23:59:59."+fraction+"9Z","2016-12-31T23:59:59.123456Z"),
+            ("d0000000-0000-0000-0000-000000000006","2016-12-31T23:59:59."+fraction+"1Z","2016-12-31T23:59:59.123456Z")
+        };
+        await using var migration = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var migrator = migration.GetService<IMigrator>();
+        foreach (var row in rows)
+            await Execute("""
+                INSERT INTO crm.timeline_entries(tenant_id,contact_id,id,inbox_id,entry_kind,source,type,occurred_at,summary,admitted_time)
+                VALUES($1,$2,$3,gen_random_uuid(),'external_event','test','test',$4::text::timestamptz,'Event',$5)
+                """,tenant,contact,Guid.Parse(row.Id),row.Rounded,row.Admitted);
+        await migrator.MigrateAsync("20261201086400_TimelineChronology");
+        var deletedEntry = Guid.NewGuid();
+        await Execute("""
+            INSERT INTO crm.timeline_entries(tenant_id,contact_id,id,inbox_id,entry_kind,source,type,occurred_at,summary,admitted_time)
+            VALUES($1,$2,$3,gen_random_uuid(),'external_event','test','test','2017-01-01T00:00:00Z'::timestamptz,'Deleted','2017-01-01T00:00:00Z')
+            """,tenant,contact,deletedEntry);
+        await Execute("DELETE FROM crm.timeline_entries WHERE tenant_id=$1 AND id=$2",tenant,deletedEntry);
+        var blocked=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201086300_DirectEventAttachment"));
+        Assert.Equal("TIMELINE_CURSOR_ROLLBACK_UNSAFE",blocked.MessageText);
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(owner,db.ApplicationRole,default);
+        string? cursor = null;
+        foreach (var row in rows)
+        {
+            var page = await Page($"/api/v1/contacts/{contact}/timeline?limit=1" + (cursor is null ? "" : "&cursor="+cursor));
+            Assert.Equal(row.Admitted,Assert.Single(page.GetProperty("items").EnumerateArray()).GetProperty("occurredAt").GetString());
+            cursor = page.GetProperty("nextCursor").GetString();
+            Assert.True(cursor is null || cursor.Length < 256);
+            await Execute("DELETE FROM crm.timeline_entries WHERE tenant_id=$1 AND id=$2",tenant,Guid.Parse(row.Id));
+        }
+        Assert.Null(cursor);
+    }
+
 }

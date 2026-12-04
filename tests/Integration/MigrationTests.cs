@@ -16,9 +16,34 @@ public sealed class MigrationTests : IAsyncLifetime
     public Task DisposeAsync() => database.DisposeAsync();
 
     [Fact]
+    public async Task Latest_role_grants_preserve_historical_wrapper_fences()
+    {
+        await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        await context.Database.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(owner, database.ApplicationRole, default);
+        await using var check = new NpgsqlCommand("""
+            SELECT has_function_privilege($1,'platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text)','EXECUTE'),
+                   has_function_privilege($1,'platform.reapproval_evidence(uuid,uuid,bigint,text,text)','EXECUTE'),
+                   has_function_privilege($1,'platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)','EXECUTE'),
+                   has_function_privilege($1,'platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid)','EXECUTE')
+            """, owner);
+        check.Parameters.AddWithValue(database.ApplicationRole);
+        await using var reader = await check.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.False(reader.GetBoolean(0));
+        Assert.False(reader.GetBoolean(1));
+        Assert.False(reader.GetBoolean(2));
+        Assert.True(reader.GetBoolean(3));
+    }
+
+    [Fact]
     public async Task Reapproval_upgrade_removes_legacy_grants_and_rollback_keeps_the_verifier_fence()
     {
         const string previous = "20261201041000_InstallationReapproval";
+        const string target = "20261201042000_IsolatedReapproval";
         const string request = "platform.request_installation_reapproval(uuid,uuid,bigint,text,text,text)";
         const string evidence = "platform.reapproval_evidence(uuid,uuid,bigint,text,text)";
         await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
@@ -31,8 +56,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {appRole}; GRANT EXECUTE ON FUNCTION {request},{evidence} TO {appRole}");
         // The deployed migrator validates existing privileges before applying the next migration.
         await DatabaseRoleGrants.ValidateAsync(owner, database.ApplicationRole, default);
-        await migrator.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, database.ApplicationRole, default);
+        await migrator.MigrateAsync(target);
         await using var app = new NpgsqlConnection(database.ApplicationConnectionString);
         await app.OpenAsync();
         await using var acl = new NpgsqlCommand("SELECT has_function_privilege(current_user,$1,'EXECUTE') OR has_function_privilege(current_user,$2,'EXECUTE')", app);
@@ -47,7 +71,7 @@ public sealed class MigrationTests : IAsyncLifetime
         var denied = await Assert.ThrowsAsync<PostgresException>(() => retry.ExecuteScalarAsync());
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
         Assert.Equal("REAPPROVAL_AUTHORITY_DENIED", denied.MessageText);
-        await migrator.MigrateAsync();
+        await migrator.MigrateAsync(target);
         Assert.Equal(false, await acl.ExecuteScalarAsync());
     }
 
@@ -78,6 +102,7 @@ public sealed class MigrationTests : IAsyncLifetime
     [Fact]
     public async Task Operator_scope_forward_upgrade_rejects_column_grants_atomically()
     {
+        const string target = "20261201040000_OperatorProvisionAuthority";
         await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
         await owner.OpenAsync();
         await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
@@ -97,7 +122,7 @@ public sealed class MigrationTests : IAsyncLifetime
             GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO "Provision Review";
             """);
         await PostgresFixture.ExecuteAsync(owner, $"GRANT UPDATE(subject) ON integration.operator_provision_scopes TO {grantee}");
-        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(target));
         Assert.Equal("PROVISION_SCOPE_ACL_INVALID", error.MessageText);
         await using (var rollback = new NpgsqlCommand("""
             SELECT relforcerowsecurity AND NOT EXISTS(SELECT FROM platform."__EFMigrationsHistory"
@@ -106,7 +131,7 @@ public sealed class MigrationTests : IAsyncLifetime
             """, owner))
             Assert.Equal(true, await rollback.ExecuteScalarAsync());
         await PostgresFixture.ExecuteAsync(owner, $"REVOKE UPDATE(subject) ON integration.operator_provision_scopes FROM {grantee}");
-        await migrator.MigrateAsync();
+        await migrator.MigrateAsync(target);
         await using var check = new NpgsqlCommand("""
             SELECT prosrc LIKE '%FROM pg_catalog.pg_roles%' AND prosrc NOT LIKE '%session_user::regrole%'
                 AND prosrc NOT SIMILAR TO '%FROM pg_(roles|auth_members|namespace|proc|class) %'
@@ -129,6 +154,7 @@ public sealed class MigrationTests : IAsyncLifetime
     public async Task Empty_provenance_rollback_restores_only_previous_staging_grants(bool historicalWithoutInventory)
     {
         const string previous = "20261201015000_StageManifestRelease";
+        const string target = "20261201016000_ManifestProvenance";
         const string legacy = "platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)";
         const string wrapper = "platform.stage_verified_release(uuid,uuid,bytea,jsonb,text,text,bytea,text,bytea,text,text,uuid)";
         await using var owner = new NpgsqlConnection(database.MigrationConnectionString);
@@ -149,10 +175,10 @@ public sealed class MigrationTests : IAsyncLifetime
             cmd.Parameters.Add(new NpgsqlParameter { Value=function });
             return (bool)(await cmd.ExecuteScalarAsync())!;
         }
-        await migrator.MigrateAsync();
+        await migrator.MigrateAsync(target);
         Assert.False(await HasGrant(database.ApplicationRole, legacy));
         Assert.True(await HasGrant(revoked, wrapper));
-        await DatabaseRoleGrants.ApplyAsync(owner, database.ApplicationRole, default);
+        await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(database.ApplicationRole)}; GRANT EXECUTE ON FUNCTION {wrapper} TO {PostgresFixture.Quote(database.ApplicationRole)}");
         await PostgresFixture.ExecuteAsync(owner, $"GRANT EXECUTE ON FUNCTION {wrapper} TO {later}; REVOKE EXECUTE ON FUNCTION {wrapper} FROM {revoked}");
         if (historicalWithoutInventory)
             await PostgresFixture.ExecuteAsync(owner, "DROP TABLE integration.staging_rollback_roles");
