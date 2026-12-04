@@ -118,6 +118,36 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertNotIn('person@example.invalid', out + err + line)
         self.assertEqual(receiver.count_effects(self.store), 1)
 
+    def test_concurrent_processes_apply_one_effect(self):
+        script = """import importlib.util,sys
+s=importlib.util.spec_from_file_location('receiver',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/grant',b'{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}'))
+"""
+        commands = [[sys.executable, '-c', script, str(PATH), str(self.store), str(self.checkpoint), self.action] for _ in range(8)]
+        processes = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for command in commands]
+        outputs = [p.communicate(timeout=20) for p in processes]
+        self.assertEqual([p.returncode for p in processes], [0] * 8)
+        self.assertEqual([out.strip() for out, _ in outputs], ['200'] * 8)
+        self.assertEqual(receiver.count_effects(self.store), 1)
+
+    def test_checkpoint_ahead_after_crash_fails_closed(self):
+        with sqlite3.connect(self.checkpoint) as db:
+            db.execute('UPDATE checkpoint SET seq=seq+1')
+        self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
+        self.assertEqual(receiver.count_effects(self.store), 0)
+
+    def test_example_grant_schemas(self):
+        import jsonschema
+        root = PATH.parents[1] / 'contracts'
+        input_schema = json.loads((root / 'lms-grant-input.schema.json').read_text())
+        output_schema = json.loads((root / 'lms-grant-output.schema.json').read_text())
+        for schema in (input_schema, output_schema):
+            jsonschema.Draft202012Validator.check_schema(schema)
+        jsonschema.validate(json.loads(self.body), input_schema)
+        jsonschema.validate({'status': 'granted'}, output_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({'status': 'queued'}, output_schema)
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)

@@ -3,6 +3,7 @@ import json
 import pathlib
 import os
 import ssl
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
@@ -124,6 +125,44 @@ class TradingSenderTests(unittest.TestCase):
         os.environ['SSL_CERT_FILE'] = str(cert)
         self.assertEqual(sender.deliver(self.db, config, bytes(range(32))), 'delivered')
         self.assertEqual(received, [self.body])
+
+    def test_real_https_lost_ack_then_process_retry_preserves_bytes_and_id(self):
+        cert = pathlib.Path(self.temp.name) / 'cert.pem'
+        key = pathlib.Path(self.temp.name) / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        received = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_POST(self):
+                received.append((self.headers['X-Event-Id'], self.headers['X-Event-Timestamp'], self.rfile.read(int(self.headers['Content-Length']))))
+                if len(received) == 1:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.connection.close()
+                else:
+                    self.send_response(202)
+                    self.end_headers()
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        secret = pathlib.Path(self.temp.name) / 'secret'
+        secret.write_bytes(bytes(range(32)))
+        secret.chmod(0o600)
+        config = pathlib.Path(self.temp.name) / 'sender.json'
+        config.write_text(json.dumps({'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1, 'secret_file': str(secret)}))
+        sender.enqueue(self.db, self.body)
+        env = dict(os.environ, SSL_CERT_FILE=str(cert))
+        first = subprocess.run([sys.executable, str(PATH), 'deliver', '--db', str(self.db), '--config', str(config)], capture_output=True, env=env)
+        second = subprocess.run([sys.executable, str(PATH), 'deliver', '--db', str(self.db), '--config', str(config)], capture_output=True, env=env)
+        self.assertEqual((first.returncode, second.returncode), (0, 0))
+        self.assertEqual([row[0] for row in received], ['event-1', 'event-1'])
+        self.assertEqual([row[2] for row in received], [self.body, self.body])
+        self.assertEqual(sender.status(self.db), [('event-1', 'delivered', 'ACCEPTED')])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

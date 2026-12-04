@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crm.example.invalid/examples/lms-grant-input.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["email", "courseId"],
+  "properties": {
+    "email": {"type": "string", "format": "email", "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"},
+    "courseId": {"type": "string", "minLength": 1}
+  }
+}
