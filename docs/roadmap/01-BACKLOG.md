@@ -55,6 +55,8 @@ Plan 4 đã triển khai review thủ công, gắn event vào timeline và proje
 
 Plan 5 candidate đã có operator UI và focused local exit tests **209/209 pass** trên source `a637bbc8`; contract reviewed-breaking gate pass trên `5d8dfb0a`. **Chưa đạt rollout/P0**: worker và authority production chưa được provision; receiver v3 permanent-dedup cần chứng minh dedup vĩnh viễn và bảo toàn qua restore. Receiver v1/v2 với retention hữu hạn tiếp tục fail closed khi kết quả không rõ; đây là giới hạn so với phạm vi retry ban đầu. Xem [readiness vận hành](../operations/15-DIRECT-ACTION-DELIVERY.md), [evidence tập trung](../engineering/24-WAVE-3-PLAN-5-EVIDENCE.md) và [handoff](../handoff/2026-12-04-wave-3-plan-5-handoff.md).
 
+Plan 6 đã triển khai ví dụ Trading và LMS chạy độc lập cùng kiểm thử tích hợp local trên source `63ff6983`; xem [evidence và giới hạn](../engineering/26-WAVE-3-PLAN-6-EVIDENCE.md). Đây chưa phải review độc lập, rollout hoặc P0; contract review pin cũ không bao phủ source mới. Full suite và hosted CI tiếp tục thuộc Plan 7.
+
 **Exit dự kiến:** event từ Trading mô phỏng chạy khác process/host được nhận và gắn đúng contact trên timeline; duplicate/replay, sai credential/tenant, unmatched, outage/recovery và delivery tới receiver độc lập được kiểm thử có evidence. Điều kiện exit chính thức cần đối chiếu acceptance hiện hành trước khi thực hiện; không tuyên bố P0 đạt.
 
 ## Wave 4 — Automation do CRM điều phối
