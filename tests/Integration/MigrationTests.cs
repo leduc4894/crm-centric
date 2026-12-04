@@ -220,21 +220,25 @@ public sealed class MigrationTests : IAsyncLifetime
     [Fact]
     public async Task Down_then_up_preserves_unowned_objects()
     {
-        Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
         await using var connection = new NpgsqlConnection(database.MigrationConnectionString);
         await connection.OpenAsync();
-        await PostgresFixture.ExecuteAsync(connection, "CREATE TABLE platform.sentinel(id int PRIMARY KEY); INSERT INTO platform.sentinel VALUES (42)");
         var options = new DbContextOptionsBuilder<PlatformDbContext>()
             .UseNpgsql(connection, provider => provider.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema))
             .Options;
         await using var context = new PlatformDbContext(options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261108144703_InitialPlatformInfrastructure");
+        await PostgresFixture.ExecuteAsync(connection, "CREATE TABLE platform.sentinel(id int PRIMARY KEY); INSERT INTO platform.sentinel VALUES (42)");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await context.GetService<IMigrator>().MigrateAsync("0", timeout.Token);
+        await migrator.MigrateAsync("0", timeout.Token);
 
         await AssertHistoryCountAsync(connection, 0);
         await AssertSentinelAsync(connection);
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
-        await AssertHistoryCountAsync(connection, 96);
+        await AssertHistoryMatchesAssemblyAsync(connection);
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("0"));
+        Assert.Equal("DIRECT_ACTION_LIST_ROLLBACK_UNSAFE", blocked.MessageText);
+        await AssertHistoryMatchesAssemblyAsync(connection);
         await AssertSentinelAsync(connection);
     }
 
@@ -298,6 +302,16 @@ public sealed class MigrationTests : IAsyncLifetime
         Assert.Equal(expected, await history.ExecuteScalarAsync());
     }
 
+    private static async Task AssertHistoryMatchesAssemblyAsync(NpgsqlConnection connection)
+    {
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(connection,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var expected = context.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(expected);
+        var actual = (await context.Database.GetAppliedMigrationsAsync()).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(expected, actual);
+    }
+
     private static async Task AssertSentinelAsync(NpgsqlConnection connection)
     {
         await using var sentinel = new NpgsqlCommand("SELECT id FROM platform.sentinel", connection);
@@ -336,7 +350,7 @@ public sealed class MigrationTests : IAsyncLifetime
         await using var rows = await history.ExecuteReaderAsync();
         var migrations = new List<string>();
         while (await rows.ReadAsync()) migrations.Add(rows.GetString(0));
-        Assert.Equal(new[]
+        var baseline = new[]
         {
             "20261108144703_InitialPlatformInfrastructure", "20261116000000_TenantFoundation",
             "20261118000000_TenantLifecycle", "20261118010000_VerifiedStaffBindings",
@@ -378,6 +392,12 @@ public sealed class MigrationTests : IAsyncLifetime
             "20261201086200_DirectEventReviewList",
             "20261201086300_DirectEventAttachment",
             "20261201086400_TimelineChronology", "20261201086500_DirectProjectionFairClaim"
-        }, migrations);
+        };
+        Assert.Equal(baseline, migrations.Take(baseline.Length));
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(connection,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var expected = context.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, migrations.Order(StringComparer.Ordinal));
     }
 }
