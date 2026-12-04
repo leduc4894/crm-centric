@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -29,6 +30,10 @@ class Result(unittest.TestResult):
             self.cases.append({'id':subtest.id(), 'outcome':'failed'})
 
 def main():
+    # Discovery and its child Python processes must not create unreviewed
+    # bytecode under tests before the contract gate checks the exact tree.
+    sys.dont_write_bytecode = True
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     parser = argparse.ArgumentParser()
     parser.add_argument('directory'); parser.add_argument('output', type=Path)
     args = parser.parse_args()
