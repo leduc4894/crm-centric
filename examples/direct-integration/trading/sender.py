@@ -6,8 +6,10 @@ import hmac
 import http.client
 import json
 import math
+import os
 import re
 import sqlite3
+import stat
 import uuid
 import urllib.parse
 
@@ -63,6 +65,15 @@ def create_event(event_id, source, event_type, occurred_at, data):
 
 
 def _connect(path):
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(descriptor)
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        raise PermissionError('invalid outbox permissions')
     connection = sqlite3.connect(path, timeout=20)
     try:
         connection.execute('PRAGMA journal_mode=WAL')

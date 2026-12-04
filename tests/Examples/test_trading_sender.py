@@ -203,6 +203,7 @@ class TradingSenderTests(unittest.TestCase):
     def test_restart_completes_interrupted_local_schema_upgrade(self):
         with sqlite3.connect(self.db) as db:
             db.execute("CREATE TABLE outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'pending')")
+        self.db.chmod(0o600)
         sender.enqueue(self.db, self.body)
         self.assertEqual(sender.status(self.db), [('event-1', 'pending', 'QUEUED')])
 
@@ -222,6 +223,16 @@ class TradingSenderTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['state'], 'pending')
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
         self.assertNotIn(b'person@example.invalid', result.stdout + result.stderr)
+
+    def test_new_outbox_is_owner_only(self):
+        sender.enqueue(self.db, self.body)
+        self.assertEqual(self.db.stat().st_mode & 0o077, 0)
+
+    def test_insecure_existing_outbox_is_not_used(self):
+        sender.enqueue(self.db, self.body)
+        self.db.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            sender.pending(self.db)
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
