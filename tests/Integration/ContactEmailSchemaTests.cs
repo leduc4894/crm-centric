@@ -174,10 +174,10 @@ public sealed class ContactEmailSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Rollback_succeeds_empty_but_requires_forward_fix_with_contact_data()
     {
-        await context.Database.MigrateAsync();
         var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261127010000_ContactEmailUpsert");
         await migrator.MigrateAsync(Previous);
-        await migrator.MigrateAsync();
+        await migrator.MigrateAsync("20261127010000_ContactEmailUpsert");
         await using var app = await AppAsync();
         await using (var tx = await app.BeginTransactionAsync())
         {
@@ -188,5 +188,8 @@ public sealed class ContactEmailSchemaTests : IAsyncLifetime
         var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Previous));
         Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
         Assert.Contains("forward fix", error.MessageText);
+        await using var check = await app.BeginTransactionAsync();
+        await SetTenant(app, other);
+        Assert.Equal(1L, await Sql(app, "SELECT count(*) FROM crm.contacts WHERE tenant_id=$1", other));
     }
 }
