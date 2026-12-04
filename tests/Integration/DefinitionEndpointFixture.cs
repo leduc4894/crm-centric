@@ -30,6 +30,11 @@ public abstract class DefinitionEndpointFixture(bool durableCommits = false, str
             await ctx.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync(initialMigration);
             await using var grant = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", c);
             await grant.ExecuteNonQueryAsync();
+            if (enableDirectConnectionLifecycle)
+            {
+                await using var lifecycle = new NpgsqlCommand($"GRANT SELECT ON platform.memberships TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid), platform.read_direct_connection(uuid,uuid,text,text), platform.transition_direct_connection(uuid,uuid,bigint,text,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", c);
+                await lifecycle.ExecuteNonQueryAsync();
+            }
         }
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO platform.tenants VALUES (@t,'A','active',now()),(@o,'B','active',now());

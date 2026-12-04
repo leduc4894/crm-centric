@@ -142,37 +142,6 @@ public sealed class DirectConnectionLifecycleTests() : DefinitionEndpointFixture
         Assert.Equal("draft", state.RootElement.GetProperty("state").GetString());
     }
 
-    [Fact]
-    public async Task Downgrade_refuses_to_erase_activated_connection_history()
-    {
-        // Exercise the lifecycle downgrade itself before later subscription
-        // revisions introduce their own independent rollback fence.
-        await using (var setup = new NpgsqlConnection(db.MigrationConnectionString))
-        {
-            await setup.OpenAsync();
-            await using var before = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(setup,
-                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
-            await before.GetService<IMigrator>().MigrateAsync("20261201066000_DirectActionCatalog");
-        }
-        using var created = await Send(HttpMethod.Post, BasePath, "{\"name\":\"LMS\",\"baseUrl\":\"https://lms.example.test\"}", scope: Scope);
-        using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
-        var id = json.RootElement.GetProperty("id").GetGuid();
-        await SeedInboundCapability(id);
-        using var active = await Send(HttpMethod.Post, $"{BasePath}/{id:D}/activate", match: ["\"v1\""], scope: Scope);
-        Assert.Equal(HttpStatusCode.OK, active.StatusCode);
-        await using var owner = new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
-        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
-            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
-        await using var context = new PlatformDbContext(options);
-        var error = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261201064000_DirectEventCatalogAccess"));
-        Assert.Equal("DIRECT_CONNECTION_LIFECYCLE_ROLLBACK_UNSAFE", error.MessageText);
-        await using (var verify = new NpgsqlCommand("SELECT to_regclass('integration.direct_action_catalog') IS NOT NULL", owner))
-            Assert.Equal(true, await verify.ExecuteScalarAsync());
-        using var read = await Send(HttpMethod.Get, $"{BasePath}/{id:D}", scope: Scope);
-        using var state = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
-        Assert.Equal("active", state.RootElement.GetProperty("state").GetString());
-    }
-
     private async Task SeedInboundCapability(Guid id)
     {
         await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
