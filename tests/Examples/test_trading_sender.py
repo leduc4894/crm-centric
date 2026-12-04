@@ -28,6 +28,137 @@ class TradingSenderTests(unittest.TestCase):
         self.key = os.urandom(32)
         self.body = sender.create_event('event-1', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 10})
 
+    def test_slow_transport_does_not_block_concurrent_enqueue(self):
+        sender.enqueue(self.db, self.body)
+        arrived, release, committed = threading.Event(), threading.Event(), threading.Event()
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
+                  'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        def transport(*_):
+            arrived.set()
+            release.wait(10)
+            return 202, b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"accepted"}'
+        worker = threading.Thread(target=sender.deliver, args=(self.db, config, self.key, transport, 100))
+        worker.start()
+        try:
+            self.assertTrue(arrived.wait(5))
+            second = sender.create_event('event-2', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 11})
+            producer = threading.Thread(target=lambda: (sender.enqueue(self.db, second), committed.set()))
+            producer.start()
+            try:
+                self.assertTrue(committed.wait(2), 'enqueue blocked by network delivery')
+            finally:
+                release.set()
+                producer.join(10)
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertEqual(sender.pending(self.db), [('event-2', second)])
+
+    def test_slow_https_does_not_block_concurrent_enqueue(self):
+        cert = pathlib.Path(self.temp.name) / 'slow-cert.pem'
+        key = pathlib.Path(self.temp.name) / 'slow-key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        arrived, release, committed = threading.Event(), threading.Event(), threading.Event()
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                arrived.set(); release.wait(10)
+                receipt = b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"accepted"}'
+                self.send_response(202); self.send_header('Content-Length', str(len(receipt))); self.end_headers(); self.wfile.write(receipt)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True); server_thread.start()
+        old = os.environ.get('SSL_CERT_FILE'); os.environ['SSL_CERT_FILE'] = str(cert)
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        result = []
+        worker = threading.Thread(target=lambda: result.append(sender.deliver(self.db, config, self.key, timestamp=100)))
+        worker.start()
+        try:
+            self.assertTrue(arrived.wait(5))
+            body = sender.create_event('event-2', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 11})
+            producer = threading.Thread(target=lambda: (sender.enqueue(self.db, body), committed.set())); producer.start()
+            try: self.assertTrue(committed.wait(2), 'HTTPS blocked enqueue')
+            finally: release.set(); producer.join(10)
+        finally:
+            release.set(); worker.join(10); server.shutdown(); server.server_close(); server_thread.join(10)
+            if old is None: os.environ.pop('SSL_CERT_FILE', None)
+            else: os.environ['SSL_CERT_FILE'] = old
+        self.assertEqual(result, ['delivered'])
+        self.assertEqual(sender.pending(self.db), [('event-2', body)])
+
+    def test_stale_sender_cannot_overwrite_new_claim(self):
+        sender.enqueue(self.db, self.body)
+        arrived, release = threading.Event(), threading.Event()
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
+                  'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        def stale(*_):
+            arrived.set(); release.wait(10)
+            return 403
+        worker = threading.Thread(target=sender.deliver, args=(self.db, config, self.key, stale, 100))
+        worker.start()
+        try:
+            self.assertTrue(arrived.wait(5))
+            receipt = b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"duplicate"}'
+            self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: (202, receipt), 131), 'delivered')
+        finally:
+            release.set(); worker.join(10)
+        self.assertEqual(sender.status(self.db), [('event-1', 'delivered', 'ACCEPTED')])
+
+    def test_delayed_accepted_receipt_survives_new_claim_rejection(self):
+        sender.enqueue(self.db, self.body)
+        arrived, release = threading.Event(), threading.Event()
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        receipt = b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"accepted"}'
+        def old(*_):
+            arrived.set(); release.wait(10)
+            return 202, receipt
+        worker = threading.Thread(target=sender.deliver, args=(self.db, config, self.key, old, 100))
+        worker.start()
+        try:
+            self.assertTrue(arrived.wait(5))
+            self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 403, 131), 'pending')
+        finally:
+            release.set(); worker.join(10)
+        self.assertEqual(sender.status(self.db), [('event-1', 'delivered', 'ACCEPTED')])
+
+    def test_upgraded_pinned_legacy_attempt_remains_unknown_on_rejection(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        binding = json.dumps([config['endpoint'], config['connection_id'], 1], separators=(',', ':'))
+        with sqlite3.connect(self.db) as db:
+            db.execute('UPDATE outbox SET binding=?, attempts=0 WHERE id=?', (binding, 'event-1'))
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 403, 100), 'pending')
+        self.assertEqual(sender.status(self.db), [('event-1', 'pending', 'OUTCOME_UNKNOWN')])
+
+    def test_crashed_sender_retries_identical_event(self):
+        sender.enqueue(self.db, self.body)
+        received = pathlib.Path(self.temp.name) / 'received'
+        script = """import importlib.util,sys,time
+s=importlib.util.spec_from_file_location('sender',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+c={'endpoint':'https://crm.invalid/api/v1/integrations/direct-events','connection_id':'11111111-1111-1111-1111-111111111111','key_id':'key_1','schema_version':1}
+def transport(endpoint,headers,body):
+    open(sys.argv[3],'wb').write(body); print(headers['X-Event-Id'],flush=True); time.sleep(60)
+m.deliver(sys.argv[2],c,bytes(32),transport,100)
+"""
+        process = subprocess.Popen([sys.executable, '-c', script, str(PATH), str(self.db), str(received)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            import select
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+            self.assertEqual(process.stdout.readline().strip(), 'event-1')
+        finally:
+            process.kill(); process.communicate(timeout=10)
+        self.assertEqual(received.read_bytes(), self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        attempts = []
+        def retry(endpoint, headers, body):
+            attempts.append((headers['X-Event-Id'], body))
+            return 202, b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"duplicate"}'
+        self.assertEqual(sender.deliver(self.db, config, self.key, retry, 131), 'delivered')
+        self.assertEqual(attempts, [('event-1', self.body)])
+
     def test_signature_matches_independent_protocol_vector(self):
         signature = sender.sign(bytes(range(32)), '11111111-1111-1111-1111-111111111111',
                                 'key_1', 1700000000, 'event-1', 1, b'{}')

@@ -85,7 +85,8 @@ def _connect(path):
                                  ('reason', "TEXT NOT NULL DEFAULT 'QUEUED'"),
                                  ('binding', 'TEXT'), ('correlation', 'TEXT'),
                                  ('attempts', 'INTEGER NOT NULL DEFAULT 0'),
-                                 ('next_attempt', 'INTEGER NOT NULL DEFAULT 0')):
+                                 ('next_attempt', 'INTEGER NOT NULL DEFAULT 0'),
+                                 ('claim_token', 'TEXT'), ('claim_until', 'INTEGER NOT NULL DEFAULT 0')):
             if name not in columns:
                 connection.execute(f'ALTER TABLE outbox ADD COLUMN {name} {definition}')
         connection.commit()
@@ -165,7 +166,7 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
         raise ValueError('invalid delivery time')
     with contextlib.closing(_connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("SELECT id, body, binding, attempts FROM outbox WHERE state = 'pending' AND next_attempt <= ? ORDER BY rowid LIMIT 1", (now,)).fetchone()
+        row = db.execute("SELECT id, body, binding, attempts FROM outbox WHERE state = 'pending' AND next_attempt <= ? AND claim_until <= ? ORDER BY rowid LIMIT 1", (now, now)).fetchone()
         if row is None:
             waiting = db.execute("SELECT EXISTS(SELECT 1 FROM outbox WHERE state = 'pending')").fetchone()[0]
             db.commit()
@@ -175,15 +176,11 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
         binding = json.dumps([config['endpoint'], config['connection_id'], config['schema_version']], separators=(',', ':'))
         if pinned is not None and pinned != binding:
             raise ValueError('delivery binding changed')
-        if pinned is None:
-            db.execute('UPDATE outbox SET binding = ? WHERE id = ?', (binding, event_id))
-            # Persist the identity before a request can possibly leave the process.
-            db.commit()
-            db.execute('BEGIN IMMEDIATE')
-            current = db.execute('SELECT state, binding FROM outbox WHERE id = ?', (event_id,)).fetchone()
-            if current != ('pending', binding):
-                db.commit()
-                return 'empty'
+        claim = str(uuid.uuid4())
+        db.execute('UPDATE outbox SET binding = ?, claim_token = ?, claim_until = ?, attempts = attempts + 1 WHERE id = ?',
+                   (binding, claim, now + 30, event_id))
+        # Commit the immutable binding and claim before the request leaves the process.
+        db.commit()
         headers = {'Content-Type': 'application/cloudevents+json', 'X-Connection-Id': config['connection_id'],
                    'X-Webhook-Key-Id': config['key_id'], 'X-Event-Id': event_id,
                    'X-Event-Timestamp': str(now), 'X-Event-Schema-Version': str(config['schema_version']),
@@ -209,12 +206,18 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
             elif type(code) is int and (code in (408, 429) or 500 <= code <= 599):
                 state, reason = 'pending', f'HTTP_{code}'
             else:
-                state, reason = 'stopped', f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE'
+                state = 'pending' if attempts > 0 or pinned is not None else 'stopped'
+                reason = 'OUTCOME_UNKNOWN' if attempts > 0 or pinned is not None else (f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE')
         next_attempt = now + min(300, 2 ** min(attempts, 9)) if state == 'pending' else 0
-        db.execute('UPDATE outbox SET state = ?, reason = ?, correlation = ?, attempts = ?, next_attempt = ? WHERE id = ?',
-                   (state, reason, str(uuid.uuid4()), attempts + 1, next_attempt, event_id))
+        if state == 'delivered':
+            # A valid durable CRM receipt is evidence even if a newer claim exists.
+            updated = db.execute("UPDATE outbox SET state = 'delivered', reason = 'ACCEPTED', correlation = ?, next_attempt = 0, claim_token = NULL, claim_until = 0 WHERE id = ? AND binding = ? AND state = 'pending'",
+                                 (str(uuid.uuid4()), event_id, binding)).rowcount
+        else:
+            updated = db.execute("UPDATE outbox SET state = ?, reason = ?, correlation = ?, next_attempt = ?, claim_token = NULL, claim_until = 0 WHERE id = ? AND state = 'pending' AND claim_token = ?",
+                                 (state, reason, str(uuid.uuid4()), next_attempt, event_id, claim)).rowcount
         db.commit()
-        return state
+        return state if updated == 1 else 'stale'
 
 
 def main(argv=None):
