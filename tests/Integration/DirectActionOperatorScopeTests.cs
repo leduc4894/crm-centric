@@ -93,6 +93,10 @@ public sealed class DirectActionOperatorScopeTests() : DefinitionEndpointFixture
         await verifyTx.CommitAsync();
         var options = new DbContextOptionsBuilder<Platform.Infrastructure.Persistence.PlatformDbContext>().UseNpgsql(check, p => p.MigrationsHistoryTable(Platform.Infrastructure.Persistence.PlatformDbContext.HistoryTable, Platform.Infrastructure.Persistence.PlatformDbContext.HistorySchema)).Options;
         await using var context = new Platform.Infrastructure.Persistence.PlatformDbContext(options);
+        var listRollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261201089400_DirectActionScopeEnforce"));
+        Assert.Equal("DIRECT_ACTION_LIST_ROLLBACK_UNSAFE", listRollback.MessageText);
+        var applicationLogin = new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString).Username!;
+        await PostgresFixture.ExecuteAsync(check, $"REVOKE EXECUTE ON FUNCTION platform.list_direct_actions(uuid,uuid,integer,text,text) FROM {PostgresFixture.Quote(applicationLogin)}");
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261201089200_DirectActionPermanentEnable"));
         Assert.Equal("DIRECT_ACTION_SCOPE_ENFORCE_ROLLBACK_UNSAFE", rollback.MessageText);
     }
