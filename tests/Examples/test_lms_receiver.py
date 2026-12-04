@@ -58,6 +58,43 @@ class ReceiverStoreTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM effects').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT count(*) FROM dedup').fetchone()[0], 1)
 
+    def test_receiver_interruption_at_checkpoint_and_effect_boundaries(self):
+        script = """import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location('receiver', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+original = m._open
+class Proxy:
+    def __init__(self, db, is_checkpoint): self.db, self.is_checkpoint = db, is_checkpoint
+    def execute(self, *args): return self.db.execute(*args)
+    def close(self): return self.db.close()
+    def commit(self):
+        stage = sys.argv[4]
+        if self.is_checkpoint and stage == 'before_checkpoint':
+            print('READY', flush=True); os.kill(os.getpid(), signal.SIGSTOP)
+        self.db.commit()
+        if (self.is_checkpoint and stage == 'after_checkpoint') or (not self.is_checkpoint and stage == 'after_effect'):
+            print('READY', flush=True); os.kill(os.getpid(), signal.SIGSTOP)
+def opened(path): return Proxy(original(path), str(path) == sys.argv[3])
+m._open = opened
+m.apply(sys.argv[2], sys.argv[3], 'tenant-a', '11111111-1111-4111-8111-111111111111', 'POST', '/actions/grant', b'{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}')
+"""
+        for stage, expected_status, expected_count in [('before_checkpoint', 200, 1), ('after_checkpoint', 503, 0), ('after_effect', 200, 1)]:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                store = pathlib.Path(directory) / 'store.sqlite'
+                checkpoint = pathlib.Path(directory) / 'checkpoint.sqlite'
+                receiver.initialize(store, checkpoint)
+                process = subprocess.Popen([sys.executable, '-c', script, str(PATH), str(store), str(checkpoint), stage], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'receiver did not reach boundary')
+                    self.assertEqual(process.stdout.readline().strip(), 'READY')
+                finally:
+                    process.kill()
+                    process.communicate(timeout=10)
+                self.assertEqual(receiver.apply(store, checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), expected_status)
+                with sqlite3.connect(store) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM effects').fetchone()[0], expected_count)
+                    self.assertEqual(db.execute('SELECT count(*) FROM dedup').fetchone()[0], expected_count)
+
     def test_old_store_backup_is_fenced_after_effect(self):
         backup = pathlib.Path(self.tmp.name) / 'old.sqlite'
         with sqlite3.connect(self.store) as source, sqlite3.connect(backup) as destination:
