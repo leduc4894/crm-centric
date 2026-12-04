@@ -94,7 +94,7 @@ public sealed class DirectActionOperatorScopeTests() : DefinitionEndpointFixture
         var options = new DbContextOptionsBuilder<Platform.Infrastructure.Persistence.PlatformDbContext>().UseNpgsql(check, p => p.MigrationsHistoryTable(Platform.Infrastructure.Persistence.PlatformDbContext.HistoryTable, Platform.Infrastructure.Persistence.PlatformDbContext.HistorySchema)).Options;
         await using var context = new Platform.Infrastructure.Persistence.PlatformDbContext(options);
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261201089200_DirectActionPermanentEnable"));
-        Assert.Equal("DIRECT_ACTION_SCOPE_ROLLBACK_UNSAFE", rollback.MessageText);
+        Assert.Equal("DIRECT_ACTION_SCOPE_ENFORCE_ROLLBACK_UNSAFE", rollback.MessageText);
     }
 }
 
@@ -169,5 +169,70 @@ public sealed class DirectActionOperatorScopeTlsProcessTests
         await using var query = new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_scope_audit WHERE tenant_id=$1 AND actor_name=$2 AND worker_name=$3 AND active AND correlation_id=$4", check, tx);
         query.Parameters.AddWithValue(tenant); query.Parameters.AddWithValue(role); query.Parameters.AddWithValue(worker); query.Parameters.AddWithValue(correlation);
         Assert.Equal(1L, await query.ExecuteScalarAsync());
+    }
+}
+
+public sealed class DirectActionLegacyScopeUpgradeTests
+{
+    [Fact]
+    public async Task ScopeOperatorHistoricalRollbackStillRefuses()
+    {
+        await using var legacy = new LegacyActionDatabase();
+        await legacy.StartAsync("20261201089300_DirectActionScopeOperator");
+        var error = await Assert.ThrowsAsync<PostgresException>(() => legacy.Migrator.MigrateAsync("20261201089200_DirectActionPermanentEnable"));
+        Assert.Equal("DIRECT_ACTION_SCOPE_ROLLBACK_UNSAFE", error.MessageText);
+    }
+
+    [Fact]
+    public async Task UpgradeRejectsBroadLegacyWorkerAndPreservesOpenWork()
+    {
+        await using var legacy = new LegacyActionDatabase();
+        await legacy.StartAsync("20261201089200_DirectActionPermanentEnable");
+        var action = Guid.NewGuid(); var connection = Guid.NewGuid();
+        await using (var seedTx = await legacy.Owner.BeginTransactionAsync())
+        {
+            await using (var tenant = new NpgsqlCommand("INSERT INTO platform.tenants VALUES($1,'legacy','active',now())", legacy.Owner, seedTx)) { tenant.Parameters.AddWithValue(legacy.TenantId); await tenant.ExecuteNonQueryAsync(); }
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", legacy.Owner, seedTx)) { set.Parameters.AddWithValue(legacy.TenantId.ToString()); await set.ExecuteNonQueryAsync(); }
+            foreach (var sql in new[] { "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'legacy','https://example.test','active')", "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')" })
+            { await using var cmd = new NpgsqlCommand(sql, legacy.Owner, seedTx); cmd.Parameters.AddWithValue(legacy.TenantId); cmd.Parameters.AddWithValue(connection); await cmd.ExecuteNonQueryAsync(); }
+            await using (var grant = new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)", legacy.Owner, seedTx)) { grant.Parameters.AddWithValue(legacy.TenantId); grant.Parameters.AddWithValue(connection); grant.Parameters.AddWithValue(Guid.NewGuid()); await grant.ExecuteNonQueryAsync(); }
+            await using (var enqueue = new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')", legacy.Owner, seedTx)) { foreach (var value in new object[] { legacy.TenantId, connection, Guid.NewGuid(), action, new byte[32] }) enqueue.Parameters.AddWithValue(value); Assert.Equal("created", await enqueue.ExecuteScalarAsync()); }
+            await seedTx.CommitAsync();
+        }
+        var worker = "legacy_worker_" + Guid.NewGuid().ToString("N");
+        var password = Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(legacy.Database.AdminConnectionString))
+        {
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {PostgresFixture.Quote(worker)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(legacy.Database.DatabaseName)} TO {PostgresFixture.Quote(worker)}");
+        }
+        await PostgresFixture.ExecuteAsync(legacy.Owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(worker)}; GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer),platform.permit_direct_action(uuid,uuid,uuid) TO {PostgresFixture.Quote(worker)}; GRANT SELECT ON integration.direct_action_outbox TO {PostgresFixture.Quote(worker)}");
+        var lease = Guid.NewGuid();
+        await using (var tx = await legacy.Owner.BeginTransactionAsync())
+        {
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", legacy.Owner, tx)) { set.Parameters.AddWithValue(legacy.TenantId.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using (var seed = new NpgsqlCommand("INSERT INTO integration.direct_action_worker_authority(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2", legacy.Owner, tx)) { seed.Parameters.AddWithValue(legacy.TenantId); seed.Parameters.AddWithValue(worker); await seed.ExecuteNonQueryAsync(); }
+            await using (var leased = new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='leased',lease_token=$3,lease_until=clock_timestamp()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2", legacy.Owner, tx)) { leased.Parameters.AddWithValue(legacy.TenantId); leased.Parameters.AddWithValue(action); leased.Parameters.AddWithValue(lease); await leased.ExecuteNonQueryAsync(); }
+            await tx.CommitAsync();
+        }
+        await legacy.Migrator.MigrateAsync("20261201089400_DirectActionScopeEnforce");
+        var cs = new NpgsqlConnectionStringBuilder(legacy.Database.AdminConnectionString) { Username = worker, Password = password }.ConnectionString;
+        await using (var login = new NpgsqlConnection(cs))
+        {
+            await login.OpenAsync();
+            async Task Denied(string sql, params object[] values)
+            {
+                await using var tx = await login.BeginTransactionAsync();
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", login, tx)) { set.Parameters.AddWithValue(legacy.TenantId.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using var command = new NpgsqlCommand(sql, login, tx); foreach (var value in values) command.Parameters.AddWithValue(value);
+                Assert.Equal("42501", (await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync())).SqlState);
+            }
+            await Denied("SELECT * FROM platform.claim_direct_action($1,'legacy',30)", legacy.TenantId);
+            await Denied("SELECT * FROM platform.permit_direct_action($1,$2,$3)", legacy.TenantId, action, lease);
+        }
+        await using var check = await legacy.Owner.BeginTransactionAsync();
+        await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", legacy.Owner, check)) { set.Parameters.AddWithValue(legacy.TenantId.ToString()); await set.ExecuteNonQueryAsync(); }
+        await using var query = new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2", legacy.Owner, check);
+        query.Parameters.AddWithValue(legacy.TenantId); query.Parameters.AddWithValue(action); Assert.Equal(1L, await query.ExecuteScalarAsync());
     }
 }
