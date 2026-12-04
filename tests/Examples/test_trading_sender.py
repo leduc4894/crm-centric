@@ -32,6 +32,41 @@ class TradingSenderTests(unittest.TestCase):
             with self.subTest(key_id=key_id, version=version), self.assertRaises(ValueError):
                 sender.sign(bytes(range(32)), connection, key_id, timestamp, event_id, version, b'{}')
 
+    def test_lost_ack_retries_same_bytes_with_new_timestamp(self):
+        sender.enqueue(self.db, self.body)
+        attempts = []
+        def transport(endpoint, headers, body):
+            attempts.append((headers, body))
+            if len(attempts) == 1:
+                raise TimeoutError()
+            return 202
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
+                  'connection_id': '11111111-1111-1111-1111-111111111111',
+                  'key_id': 'key_1', 'schema_version': 1}
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), transport, 1700000000), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), transport, 1700000001), 'delivered')
+        self.assertEqual([body for _, body in attempts], [self.body, self.body])
+        self.assertEqual([h['X-Event-Id'] for h, _ in attempts], ['event-1', 'event-1'])
+        self.assertNotEqual(attempts[0][0]['X-Event-Signature'], attempts[1][0]['X-Event-Signature'])
+        self.assertEqual(sender.pending(self.db), [])
+
+    def test_permanent_rejection_stops_without_deleting(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
+                  'connection_id': '11111111-1111-1111-1111-111111111111',
+                  'key_id': 'key_1', 'schema_version': 1}
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 403, 1), 'stopped')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent stopped event'), 2), 'empty')
+        self.assertEqual(sender.status(self.db), [('event-1', 'stopped', 'HTTP_403')])
+
+    def test_rejects_noncanonical_or_insecure_endpoint(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'http://crm.invalid/api/v1/integrations/direct-events',
+                  'connection_id': '11111111-1111-1111-1111-111111111111',
+                  'key_id': 'key_1', 'schema_version': 1}
+        with self.assertRaises(ValueError):
+            sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent insecurely'), 1)
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 

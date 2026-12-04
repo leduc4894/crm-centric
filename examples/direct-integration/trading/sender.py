@@ -1,13 +1,15 @@
-"""Synthetic trading event outbox. Delivery is not implemented yet."""
+"""Synthetic trading event sender with a durable local outbox."""
 import contextlib
 import datetime
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import re
 import sqlite3
 import uuid
+import urllib.parse
 
 MAX_BODY = 256 * 1024
 EVENT_ID = re.compile(r'[A-Za-z0-9._:-]{1,128}\Z')
@@ -61,6 +63,11 @@ def _connect(path):
     connection.execute('PRAGMA journal_mode=WAL')
     connection.execute('PRAGMA synchronous=FULL')
     connection.execute('CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL)')
+    columns = {row[1] for row in connection.execute('PRAGMA table_info(outbox)')}
+    if 'state' not in columns:
+        connection.execute("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
+        connection.execute("ALTER TABLE outbox ADD COLUMN reason TEXT NOT NULL DEFAULT 'QUEUED'")
+        connection.commit()
     return connection
 
 
@@ -74,7 +81,7 @@ def enqueue(path, body):
 
 def pending(path):
     with contextlib.closing(_connect(path)) as db:
-        return db.execute('SELECT id, body FROM outbox ORDER BY rowid').fetchall()
+        return db.execute("SELECT id, body FROM outbox WHERE state = 'pending' ORDER BY rowid").fetchall()
 
 
 def sign(key, connection_id, key_id, timestamp, event_id, schema_version, body):
@@ -93,3 +100,65 @@ def sign(key, connection_id, key_id, timestamp, event_id, schema_version, body):
     prefix = ('crm-direct-webhook-v1\nPOST\n/api/v1/integrations/direct-events\n'
               f'{connection_id}\n{key_id}\n{timestamp}\n{event_id}\n{schema_version}\n').encode('utf-8')
     return 'v1=' + hmac.new(key, prefix + body, hashlib.sha256).hexdigest()
+
+
+def status(path):
+    with contextlib.closing(_connect(path)) as db:
+        return db.execute('SELECT id, state, reason FROM outbox ORDER BY rowid').fetchall()
+
+
+def _endpoint(endpoint):
+    parsed = urllib.parse.urlsplit(endpoint)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment
+            or parsed.path != '/api/v1/integrations/direct-events'
+            or any(ord(c) < 33 or ord(c) > 126 for c in endpoint)):
+        raise ValueError('invalid HTTPS endpoint')
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError('invalid HTTPS endpoint') from exc
+    return parsed
+
+
+def https_transport(endpoint, headers, body):
+    parsed = _endpoint(endpoint)
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=10)
+    try:
+        conn.request('POST', parsed.path, body=body, headers=headers)
+        response = conn.getresponse()
+        return response.status
+    finally:
+        conn.close()
+
+
+def deliver(path, config, key, transport=https_transport, timestamp=None):
+    import time
+    _endpoint(config['endpoint'])
+    now = int(time.time()) if timestamp is None else timestamp
+    with contextlib.closing(_connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute("SELECT id, body FROM outbox WHERE state = 'pending' ORDER BY rowid LIMIT 1").fetchone()
+        if row is None:
+            db.commit()
+            return 'empty'
+        event_id, body = row
+        signature = sign(key, config['connection_id'], config['key_id'], now, event_id, config['schema_version'], body)
+        headers = {'Content-Type': 'application/cloudevents+json', 'X-Connection-Id': config['connection_id'],
+                   'X-Webhook-Key-Id': config['key_id'], 'X-Event-Id': event_id,
+                   'X-Event-Timestamp': str(now), 'X-Event-Schema-Version': str(config['schema_version']),
+                   'X-Event-Signature': signature}
+        try:
+            code = transport(config['endpoint'], headers, body)
+        except (OSError, TimeoutError, http.client.HTTPException):
+            state, reason = 'pending', 'TRANSPORT_UNAVAILABLE'
+        else:
+            if code == 202:
+                state, reason = 'delivered', 'ACCEPTED'
+            elif type(code) is int and (code == 429 or 500 <= code <= 599):
+                state, reason = 'pending', f'HTTP_{code}'
+            else:
+                state, reason = 'stopped', f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE'
+        db.execute('UPDATE outbox SET state = ?, reason = ? WHERE id = ?', (state, reason, event_id))
+        db.commit()
+        return state
