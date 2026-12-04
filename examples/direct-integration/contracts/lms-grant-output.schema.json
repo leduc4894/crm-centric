@@ -1,8 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://crm.example.invalid/examples/lms-grant-output.schema.json",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status"],
-  "properties": {"status": {"const": "granted"}}
+  "required": [
+    "status"
+  ],
+  "properties": {
+    "status": {
+      "const": "granted"
+    }
+  }
 }

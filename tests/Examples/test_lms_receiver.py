@@ -169,6 +169,15 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         with sqlite3.connect(self.store) as db:
             self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
 
+    def test_corrupt_receiver_store_fails_closed(self):
+        self.store.write_bytes(b'not a sqlite store')
+        self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
+
+    def test_missing_receiver_store_fails_closed(self):
+        self.store.unlink()
+        self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
+        self.assertFalse(self.store.exists())
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)

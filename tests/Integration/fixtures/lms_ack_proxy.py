@@ -7,7 +7,7 @@ import ssl
 import sys
 import threading
 
-cert, key, authority, target_port, evidence = sys.argv[1:]
+cert, key, authority, target_port, evidence, mode = sys.argv[1:]
 target_port = int(target_port)
 lock = threading.Lock()
 requests = 0
@@ -51,7 +51,11 @@ class Handler(socketserver.BaseRequestHandler):
             first = requests == 1
             with open(evidence, 'a', encoding='utf-8') as out:
                 out.write(json.dumps({'id': headers[b'idempotency-key'].decode('ascii'), 'digest': hashlib.sha256(body).hexdigest()}) + '\n')
-        if not first:
+        if first and mode in ('invalid', 'accepted'):
+            payload = b'{"status":"queued"}' if mode == 'invalid' else b'{"status":"granted"}'
+            status = b'200 OK' if mode == 'invalid' else b'202 Accepted'
+            self.request.sendall(b'HTTP/1.0 ' + status + b'\r\nContent-Type: application/json\r\nContent-Length: ' + str(len(payload)).encode('ascii') + b'\r\n\r\n' + payload)
+        elif not first:
             self.request.sendall(response)
 
 

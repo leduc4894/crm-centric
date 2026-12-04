@@ -1,4 +1,7 @@
 using Integration.Fixtures;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Npgsql;
 using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Persistence;
@@ -8,7 +11,7 @@ using Xunit;
 
 namespace Integration;
 
-public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durableCommits: true), IAsyncLifetime
+public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durableCommits: true, enableDirectConnectionLifecycle: true), IAsyncLifetime
 {
     private readonly string worker = "simulated_" + Guid.NewGuid().ToString("N");
     private readonly string password = Guid.NewGuid().ToString("N");
@@ -29,34 +32,64 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
     [Fact] public Task PermanentLmsLostAckRetriesSameActionOnce() => SendToLms(true);
 
     [Fact] public Task FiniteLmsLostAckRemainsUnknown() => SendToLms(true,false);
+    [Fact] public Task RestoredStaleLmsCannotReportSuccess() => SendToLms(true,true,restore:true);
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("accepted")]
+    public Task InvalidOrAcceptedLmsResponseNeverClaimsSuccess(string mode) => SendToLms(false,true,proxyMode:mode);
 
-    private async Task SendToLms(bool dropFirstAck,bool permanent=true)
+    [Fact]
+    public void ExampleCatalogSchemasRespectCrmSchemaPolicy()
     {
-        await using var server = new SimulatedLmsProcessFixture(dropFirstAck); await server.StartAsync();
+        var root=Path.Combine(ContainerImages.Root,"examples/direct-integration/contracts");
+        foreach(var name in new[]{"trading-data.schema.json","lms-grant-input.schema.json","lms-grant-output.schema.json"})
+            Assert.True(DirectEventSchemaPolicy.IsValid(File.ReadAllBytes(Path.Combine(root,name)),"/email"),name);
+    }
+
+    [Fact]
+    public async Task LmsCatalogCreatedByAuthorizedOperator()
+    {
+        await SendToLms(false);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+        await using var command=new NpgsqlCommand("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='connection.action_catalog_created'",c,tx);
+        command.Parameters.AddWithValue(tenant);Assert.Equal(1L,await command.ExecuteScalarAsync());
+    }
+
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null)
+    {
+        await using var server = new SimulatedLmsProcessFixture(dropFirstAck,proxyMode); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
         try
         {
-            var connection = Guid.NewGuid(); var reference = Guid.NewGuid();
+            using var created=await Send(HttpMethod.Post,"/api/v1/integrations/connections","{\"name\":\"LMS fixture\",\"baseUrl\":\"https://demo.example.net\"}",scope:"integrations.install");
+            Assert.Equal(HttpStatusCode.Created,created.StatusCode);
+            using var connectionDocument=JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+            var connection=connectionDocument.RootElement.GetProperty("id").GetGuid();var reference=Guid.NewGuid();
+            var schemaDir=Path.Combine(ContainerImages.Root,"examples/direct-integration/contracts");
+            JsonNode Schema(string name)
+            {var schema=JsonNode.Parse(File.ReadAllText(Path.Combine(schemaDir,name)))!;schema.AsObject().Remove("$schema");schema.AsObject().Remove("$id");return schema;}
+            var catalog=new JsonObject { ["method"]="POST",["path"]="/actions/grant",["schemaVersion"]=1,["emailPointer"]="/email",["inputSchema"]=Schema("lms-grant-input.schema.json"),["outputSchema"]=Schema("lms-grant-output.schema.json") };
+            var version=permanent?3:2;
+            catalog["deliveryCapability"]=permanent ? new JsonObject { ["mode"]="receiver_permanent_dedup_v1",["completionGuarantee"]="synchronous_effect" } : new JsonObject { ["deliveryGuarantee"]="receiver_idempotent",["dedupRetentionSeconds"]=86400,["completionGuarantee"]="synchronous_effect" };
+            using(var saved=await Send(HttpMethod.Put,$"/api/v{version}/integrations/connections/{connection:D}/action-catalog/1",catalog.ToJsonString(),match:["\"v1\""],scope:"integrations.install"))
+                Assert.Equal(HttpStatusCode.Created,saved.StatusCode);
             await using (var c = new NpgsqlConnection(db.MigrationConnectionString))
             {
-                await c.OpenAsync(); await using var tx = await c.BeginTransactionAsync();
-                await SetTenant(c, tx, tenant);
-                foreach (var sql in new[] {
-                    "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://demo.example.net','active')",
-                    permanent ? "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,completion_guarantee,permanent_dedup_v1) VALUES($1,$2,1,'POST','/actions/grant','/email','{}','{}','synchronous_effect',true)" : "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,delivery_guarantee,completion_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/actions/grant','/email','{}','{}','receiver_idempotent','synchronous_effect',86400)",
-                    "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')" })
-                {
-                    await using var command = new NpgsqlCommand(sql,c,tx); command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(connection);
-                    if(sql.Contains("$3")) command.Parameters.AddWithValue(reference); await command.ExecuteNonQueryAsync();
-                }
+                await c.OpenAsync(); await using var tx = await c.BeginTransactionAsync();await SetTenant(c,tx,tenant);
+                await using(var operation=new NpgsqlCommand("INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),$4,'owner','outbound-api-key',$5,2,'published')",c,tx))
+                {operation.Parameters.AddWithValue(tenant);operation.Parameters.AddWithValue(connection);operation.Parameters.AddWithValue(reference);operation.Parameters.AddWithValue(Issuer);operation.Parameters.AddWithValue(new byte[32]);await operation.ExecuteNonQueryAsync();}
+                await using(var binding=new NpgsqlCommand("INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')",c,tx))
+                {binding.Parameters.AddWithValue(tenant);binding.Parameters.AddWithValue(connection);binding.Parameters.AddWithValue(reference);await binding.ExecuteNonQueryAsync();}
                 await using(var scope = new NpgsqlCommand("INSERT INTO integration.direct_action_worker_authority(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2", c, tx))
                 { scope.Parameters.AddWithValue(tenant); scope.Parameters.AddWithValue(worker); await scope.ExecuteNonQueryAsync(); }
                 await using(var grant = new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx))
                 { grant.Parameters.AddWithValue(tenant); grant.Parameters.AddWithValue(connection); grant.Parameters.AddWithValue(Guid.NewGuid()); await grant.ExecuteNonQueryAsync(); }
                 await tx.CommitAsync();
             }
+            using(var activated=await Send(HttpMethod.Post,$"/api/v1/integrations/connections/{connection:D}/activate",match:["\"v2\""],scope:"integrations.install"))
+                Assert.Equal(HttpStatusCode.OK,activated.StatusCode);
             var transit = new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity); var outbox = new DirectActionOutbox(transit);
-            var prepared = await outbox.PrepareAsync(tenant,connection,1,1,Guid.NewGuid(),null,null,"{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}"u8.ToArray(),default);
+            var prepared = await outbox.PrepareAsync(tenant,connection,3,1,Guid.NewGuid(),null,null,"{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}"u8.ToArray(),default);
             Assert.True(prepared.Success);
             await using (var c = new NpgsqlConnection(db.MigrationConnectionString))
             { await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant); Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status); await tx.CommitAsync(); }
@@ -66,8 +99,15 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             await using var source = NpgsqlDataSource.Create(cs);
             await using(var c = await source.OpenConnectionAsync()) await DirectActionWorkerRoleGrants.ValidateSelfAsync(c, default);
             var dispatcher = new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
+            if(restore)await server.SnapshotStoreAsync();
             var claim=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default); Assert.NotNull(claim);
             var result=await dispatcher.DispatchAsync(tenant,claim.ActionId,claim.LeaseToken,default);
+            if(proxyMode is not null)
+            {
+                Assert.Equal("outcome_unknown",result.Status);
+                Assert.Equal(1,await server.EffectCountAsync());
+                return;
+            }
             if(dropFirstAck && !permanent)
             {
                 Assert.Equal("outcome_unknown",result.Status);
@@ -80,10 +120,17 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             if(dropFirstAck)
             {
                 Assert.Equal("retry_wait",result.Status);
+                if(restore)await server.SnapshotStoreAsync(restore:true);
                 await Task.Delay(TimeSpan.FromMilliseconds(1100));
                 var retry=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(retry);
                 Assert.Equal(claim.ActionId,retry.ActionId);
                 result=await dispatcher.DispatchAsync(tenant,retry.ActionId,retry.LeaseToken,default);
+                if(restore)
+                {
+                    Assert.Contains(result.Status,new[]{"retry_wait","outcome_unknown"});
+                    Assert.Equal(0,await server.EffectCountAsync());
+                    return;
+                }
                 var evidence=await server.ProxyEvidenceAsync();
                 Assert.Equal(2,evidence.Count); Assert.All(evidence,e=>Assert.Equal(claim.ActionId.ToString("D"),e.Id));
                 Assert.Single(evidence.Select(e=>e.Digest).Distinct());

@@ -15,11 +15,12 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
     private readonly X509Certificate2 authority;
     private readonly string serverCertificate,serverKey;
 
-    internal SimulatedLmsProcessFixture(bool dropFirstAck=false)
-    { this.dropFirstAck=dropFirstAck; authority=CreateAuthority(out serverCertificate,out serverKey); }
+    internal SimulatedLmsProcessFixture(bool dropFirstAck=false,string? proxyMode=null)
+    { this.dropFirstAck=dropFirstAck; this.proxyMode=proxyMode; authority=CreateAuthority(out serverCertificate,out serverKey); }
     private Process? process;
     private Process? proxy;
     private readonly bool dropFirstAck;
+    private readonly string? proxyMode;
     private IPEndPoint? listener;
     private string Db => Path.Combine(directory,"receiver.sqlite");
     private string Cert => Path.Combine(directory,"cert.pem");
@@ -68,12 +69,12 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
         var line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
         if(line is null || !line.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(line.AsSpan(6),out var port)) throw new InvalidOperationException("LMS_START_FAILED");
         listener=new(IPAddress.Loopback,port);
-        if(dropFirstAck)
+        if(dropFirstAck || proxyMode is not null)
         {
             var ca=Path.Combine(directory,"authority.pem");await File.WriteAllTextAsync(ca,authority.ExportCertificatePem());
             var proxyScript=Path.Combine(ContainerImages.Root,"tests/Integration/fixtures/lms_ack_proxy.py");
             var proxyStart=new ProcessStartInfo("python3") {RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
-            foreach(var arg in new[]{proxyScript,Cert,Key,ca,port.ToString(),Path.Combine(directory,"evidence.jsonl")})proxyStart.ArgumentList.Add(arg);
+            foreach(var arg in new[]{proxyScript,Cert,Key,ca,port.ToString(),Path.Combine(directory,"evidence.jsonl"),proxyMode ?? "drop"})proxyStart.ArgumentList.Add(arg);
             proxy=Process.Start(proxyStart) ?? throw new InvalidOperationException("LMS_PROXY_START_FAILED");
             var ready=await proxy.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
             if(ready is null || !ready.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(ready.AsSpan(6),out var proxyPort))throw new InvalidOperationException("LMS_PROXY_START_FAILED");
@@ -90,6 +91,15 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
             try{await socket.ConnectAsync(listener!,token);return new NetworkStream(socket,ownsSocket:true);}
             catch{socket.Dispose();throw;}
         },authority);
+    internal async Task SnapshotStoreAsync(bool restore=false)
+    {
+        var snapshot=Path.Combine(directory,"old-receiver.sqlite");
+        var start=new ProcessStartInfo("python3"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+        foreach(var arg in new[]{"-c","import sqlite3,sys;a=sqlite3.connect(sys.argv[1]);b=sqlite3.connect(sys.argv[2]);a.backup(b);b.close();a.close()",restore?snapshot:Db,restore?Db:snapshot})start.ArgumentList.Add(arg);
+        using var process=Process.Start(start) ?? throw new InvalidOperationException("LMS_SNAPSHOT_FAILED");
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        if(process.ExitCode!=0)throw new InvalidOperationException("LMS_SNAPSHOT_FAILED");
+    }
     internal async Task<List<(string Id,string Digest)>> ProxyEvidenceAsync()
     {
         var lines=await File.ReadAllLinesAsync(Path.Combine(directory,"evidence.jsonl"));
