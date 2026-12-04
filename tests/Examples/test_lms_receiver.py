@@ -83,6 +83,12 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
         self.assertEqual(receiver.count_effects(self.store), 1)
 
+    def test_invalid_input_does_not_apply_effect(self):
+        for body in [b'{"email":"a@example.invalid","email":"b@example.invalid","courseId":"c"}',
+                     b'{"email":"bad","courseId":"c"}']:
+            self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', body), 400)
+        self.assertEqual(receiver.count_effects(self.store), 0)
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)

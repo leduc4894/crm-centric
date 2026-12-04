@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import uuid
 
@@ -33,6 +34,15 @@ def initialize(store, checkpoint):
         db.execute('INSERT INTO checkpoint VALUES (?, 0)', (identity,))
 
 
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate property')
+        result[key] = value
+    return result
+
+
 def apply(store, checkpoint, namespace, action, method, path, body):
     try:
         if not namespace or str(uuid.UUID(action)) != action or not isinstance(body, bytes) or len(body) > 262144:
@@ -52,8 +62,10 @@ def apply(store, checkpoint, namespace, action, method, path, body):
                     return 200 if prior == (method, path, digest) else 409
                 if method != 'POST' or path != '/actions/grant':
                     return 400
-                data = json.loads(body)
-                if not isinstance(data, dict) or set(data) != {'email', 'courseId'} or not all(isinstance(data[k], str) and data[k] for k in data):
+                data = json.loads(body, object_pairs_hook=_unique)
+                if (not isinstance(data, dict) or set(data) != {'email', 'courseId'}
+                        or not all(isinstance(data[k], str) and data[k] for k in data)
+                        or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', data['email'])):
                     return 400
                 # Advancing the independent fence first makes a crash fail closed.
                 fence.execute('UPDATE checkpoint SET seq = seq + 1')
