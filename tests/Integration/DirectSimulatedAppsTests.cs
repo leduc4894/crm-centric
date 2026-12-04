@@ -44,6 +44,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
 
     [Fact] public Task IndependentLmsReceivesAuthorizedActionOnce() => SendToLms(false);
     [Fact] public Task PermanentLmsLostAckRetriesSameActionOnce() => SendToLms(true);
+    [Fact] public Task OldPermittedWorkerResumesAfterReplacementSucceeds() => SendToLms(false,delayedPermit:true);
 
     [Fact] public Task FiniteLmsLostAckRemainsUnknown() => SendToLms(true,false);
     [Fact] public Task RestoredStaleLmsCannotReportSuccess() => SendToLms(true,true,restore:true);
@@ -78,9 +79,9 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         command.Parameters.AddWithValue(tenant);Assert.Equal(1L,await command.ExecuteScalarAsync());
     }
 
-    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false,bool restrictedProducer=false,bool rollbackProducer=false,bool verifyLogs=false)
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false,bool restrictedProducer=false,bool rollbackProducer=false,bool verifyLogs=false,bool delayedPermit=false)
     {
-        await using var server = new SimulatedLmsProcessFixture(dropFirstAck,proxyMode); await server.StartAsync();
+        await using var server = new SimulatedLmsProcessFixture(dropFirstAck,delayedPermit ? "pass" : proxyMode); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
         try
         {
@@ -155,6 +156,58 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             }
             if(restore)await server.SnapshotStoreAsync();
             var claim=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default); Assert.NotNull(claim);
+            if(delayedPermit)
+            {
+                var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                async Task Pause(CancellationToken token) { reached.TrySetResult(); await release.Task.WaitAsync(token); }
+                var oldDispatcher = new DirectActionDispatcher(source,transit,server.Policy(beforeDial:Pause),(_,_)=>store);
+                var oldTask = oldDispatcher.DispatchAsync(tenant,claim.ActionId,claim.LeaseToken,default);
+                try
+                {
+                    await reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+                    {
+                        await owner.OpenAsync(); await using var tx=await owner.BeginTransactionAsync(); await SetTenant(owner,tx,tenant);
+                        await using var expire=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",owner,tx);
+                        expire.Parameters.AddWithValue(tenant);expire.Parameters.AddWithValue(claim.ActionId);await expire.ExecuteNonQueryAsync();await tx.CommitAsync();
+                    }
+                    await using(var restricted=await source.OpenConnectionAsync())
+                    {
+                        await using var tx=await restricted.BeginTransactionAsync();await SetTenant(restricted,tx,tenant);
+                        await using var recover=new NpgsqlCommand("SELECT platform.recover_direct_action($1,$2)",restricted,tx);
+                        recover.Parameters.AddWithValue(tenant);recover.Parameters.AddWithValue(claim.ActionId);
+                        Assert.Equal("retry_wait",await recover.ExecuteScalarAsync());await tx.CommitAsync();
+                    }
+                    await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+                    {
+                        await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);
+                        await using var due=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET retry_due=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",owner,tx);
+                        due.Parameters.AddWithValue(tenant);due.Parameters.AddWithValue(claim.ActionId);await due.ExecuteNonQueryAsync();await tx.CommitAsync();
+                    }
+                    var replacement=await dispatcher.ClaimAsync(tenant,"replacement",TimeSpan.FromSeconds(60),default);Assert.NotNull(replacement);
+                    Assert.Equal(claim.ActionId,replacement.ActionId);
+                    var completed=await dispatcher.DispatchAsync(tenant,replacement.ActionId,replacement.LeaseToken,default);
+                    Assert.Equal("succeeded",completed.Status);
+                }
+                finally { release.TrySetResult(); await oldTask; }
+                var oldResult=await oldTask;
+                Assert.Equal("outcome_unknown",oldResult.Status);
+                Assert.NotEqual(Guid.Empty,oldResult.CorrelationId);
+                await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+                {
+                    await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);
+                    await using var state=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",owner,tx);
+                    state.Parameters.AddWithValue(tenant);state.Parameters.AddWithValue(claim.ActionId);
+                    Assert.Equal("succeeded",await state.ExecuteScalarAsync());
+                }
+                Assert.Equal(1,await server.EffectCountAsync());
+                var evidence=await server.ProxyEvidenceAsync();
+                Assert.Equal(2,evidence.Count);
+                Assert.All(evidence,e=>Assert.Equal(claim.ActionId.ToString("D"),e.Id));
+                Assert.Single(evidence.Select(e=>e.Digest).Distinct());
+                return;
+            }
             if(lifecycleFence is not null)
             {
                 await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);

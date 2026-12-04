@@ -55,7 +55,7 @@ class Handler(socketserver.BaseRequestHandler):
             payload = b'{"status":"queued"}' if mode == 'invalid' else b'{"status":"granted"}'
             status = b'200 OK' if mode == 'invalid' else b'202 Accepted'
             self.request.sendall(b'HTTP/1.0 ' + status + b'\r\nContent-Type: application/json\r\nContent-Length: ' + str(len(payload)).encode('ascii') + b'\r\n\r\n' + payload)
-        elif not first:
+        elif mode == 'pass' or not first:
             self.request.sendall(response)
 
 
