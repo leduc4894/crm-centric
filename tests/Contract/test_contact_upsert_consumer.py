@@ -74,9 +74,9 @@ class ContactUpsertConsumerContractTests(unittest.TestCase):
 
     def test_breaking_crm_sdks_use_new_package_versions(self):
         csproj = ET.parse(ROOT / "sdks/dotnet/Crm.Client/Crm.Client.csproj")
-        self.assertEqual("2.0.0", csproj.findtext("./PropertyGroup/Version"))
+        self.assertEqual("3.0.0", csproj.findtext("./PropertyGroup/Version"))
         package = json.loads((ROOT / "sdks/typescript/crm/package.json").read_text())
-        self.assertEqual("0.2.0", package["version"])
+        self.assertEqual("0.3.0", package["version"])
 
     def test_contract_documents_if_match_when_no_active_email_matches(self):
         description = self.operation["description"]
