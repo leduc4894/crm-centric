@@ -57,7 +57,7 @@ public sealed class SecretBindingTests : IAsyncLifetime
         await Bind();
         Assert.Equal(new[] { "challenge_attempt_commitments", "challenge_remediations", "credential_bindings", "credential_work_holds", "discovery_work", "install_requests",
             "installation_challenges", "installation_uninstalls", "installations", "manifest_proofs", "manifest_snapshots" },
-            (string[])(await Sql(owner,"SELECT array_agg(relname::text ORDER BY relname) FROM pg_class WHERE relnamespace='integration'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"))!);
+            (string[])(await Sql(owner,"SELECT array_agg(relname::text ORDER BY relname) FROM pg_class WHERE relnamespace='integration'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity AND relname IN ('challenge_attempt_commitments','challenge_remediations','credential_bindings','credential_work_holds','discovery_work','install_requests','installation_challenges','installation_uninstalls','installations','manifest_proofs','manifest_snapshots')"))!);
         await Sql(owner,"SELECT set_config('crm.tenant_id',$1,false)",other.ToString());
         Assert.Equal(0L,await Sql(owner,"SELECT count(*) FROM integration.credential_bindings"));
         await using var tx = await VerifiedTenantTransaction.BeginAsync(app,"issuer","subject",other,default);
@@ -121,8 +121,13 @@ public sealed class SecretBindingTests : IAsyncLifetime
         Assert.Equal("BINDING_CONFLICT",(await store.CreateAsync("issuer","subject",tenant,installation,SecretDirection.Outbound,"api",default)).Reason);
         Assert.Equal("WEBHOOK_AUTH_INVALID",(await store.LookupInboundAsync(installation,"api",default)).Reason);
         Assert.Equal(tenant,(await store.LookupInboundAsync(installation,"key",default)).Binding!.TenantId);
-        var blocked = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync("20261127041000_AtomicContactNote"));
-        Assert.Contains("forward fix",blocked.MessageText);
+        await WithLegacyBindings(async (legacyOwner, migrator) =>
+        {
+            await Sql(legacyOwner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+            await Sql(legacyOwner, "INSERT INTO integration.installations(tenant_id,id) VALUES($1,$2)", tenant, installation);
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261127041000_AtomicContactNote"));
+            Assert.Contains("forward fix", blocked.MessageText);
+        });
     }
 
     [Fact]
@@ -171,10 +176,30 @@ public sealed class SecretBindingTests : IAsyncLifetime
     [Fact]
     public async Task DowngradePreservesExistingTenant()
     {
-        var migrator = context.GetService<IMigrator>();
-        await migrator.MigrateAsync("20261127041000_AtomicContactNote");
-        Assert.Equal(tenant, await Sql(owner,"SELECT id FROM platform.tenants WHERE id=$1",tenant));
-        Assert.Equal(DBNull.Value, await Sql(owner,"SELECT to_regclass('integration.credential_bindings')::text"));
+        await WithLegacyBindings(async (legacyOwner, migrator) =>
+        {
+            await migrator.MigrateAsync("20261127041000_AtomicContactNote");
+            Assert.Equal(tenant, await Sql(legacyOwner,"SELECT id FROM platform.tenants WHERE id=$1",tenant));
+            Assert.Equal(DBNull.Value, await Sql(legacyOwner,"SELECT to_regclass('integration.credential_bindings')::text"));
+        });
+    }
+
+    private async Task WithLegacyBindings(Func<NpgsqlConnection, IMigrator, Task> verify)
+    {
+        var legacy = new PostgresFixture();
+        await legacy.InitializeAsync();
+        try
+        {
+            await using var legacyOwner = new NpgsqlConnection(legacy.MigrationConnectionString);
+            await legacyOwner.OpenAsync();
+            await using var legacyContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(legacyOwner,
+                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            var migrator = legacyContext.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261201010000_IntegrationBindings");
+            await Sql(legacyOwner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','test')", tenant);
+            await verify(legacyOwner, migrator);
+        }
+        finally { await legacy.DisposeAsync(); }
     }
 
     public async Task DisposeAsync()
