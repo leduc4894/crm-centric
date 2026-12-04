@@ -41,4 +41,15 @@ public sealed class TradingIngressProcessTests
         Assert.Equal(200,result.ReplayStatus);
         Assert.Equal(1,result.TimelineCount);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevokedKeyOrDisabledConnectionCannotAcknowledge(bool revokeKey)
+    {
+        await using var harness=new TradingIngressHarness(dropFirstAck:false);
+        await harness.StartAsync();
+        var status=await harness.SendAfterFenceAsync(revokeKey);
+        Assert.Equal("stopped",status);
+        Assert.Equal(0,await harness.InboxCountAsync());
+    }
 }

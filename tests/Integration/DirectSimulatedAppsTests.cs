@@ -25,10 +25,14 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(worker)}; GRANT EXECUTE ON FUNCTION platform.list_direct_action_worker_tenants(uuid,integer),platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.read_direct_action_contract(uuid,uuid,uuid),platform.read_direct_action_attempt_context(uuid,uuid,uuid),platform.permit_direct_action_permanent_v1(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid),platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid),platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid),platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid),platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid),platform.recover_direct_action(uuid,uuid),platform.recover_direct_action_batch(uuid,integer) TO {PostgresFixture.Quote(worker)}");
     }
 
-    [Fact]
-    public async Task IndependentLmsReceivesAuthorizedActionOnce()
+    [Fact] public Task IndependentLmsReceivesAuthorizedActionOnce() => SendToLms(false);
+    [Fact] public Task PermanentLmsLostAckRetriesSameActionOnce() => SendToLms(true);
+
+    [Fact] public Task FiniteLmsLostAckRemainsUnknown() => SendToLms(true,false);
+
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true)
     {
-        await using var server = new SimulatedLmsProcessFixture(); await server.StartAsync();
+        await using var server = new SimulatedLmsProcessFixture(dropFirstAck); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
         try
         {
@@ -39,7 +43,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
                 await SetTenant(c, tx, tenant);
                 foreach (var sql in new[] {
                     "INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://demo.example.net','active')",
-                    "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,completion_guarantee,permanent_dedup_v1) VALUES($1,$2,1,'POST','/actions/grant','/email','{}','{}','synchronous_effect',true)",
+                    permanent ? "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,completion_guarantee,permanent_dedup_v1) VALUES($1,$2,1,'POST','/actions/grant','/email','{}','{}','synchronous_effect',true)" : "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,delivery_guarantee,completion_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/actions/grant','/email','{}','{}','receiver_idempotent','synchronous_effect',86400)",
                     "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')" })
                 {
                     await using var command = new NpgsqlCommand(sql,c,tx); command.Parameters.AddWithValue(tenant); command.Parameters.AddWithValue(connection);
@@ -64,6 +68,26 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             var dispatcher = new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
             var claim=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default); Assert.NotNull(claim);
             var result=await dispatcher.DispatchAsync(tenant,claim.ActionId,claim.LeaseToken,default);
+            if(dropFirstAck && !permanent)
+            {
+                Assert.Equal("outcome_unknown",result.Status);
+                await Task.Delay(TimeSpan.FromMilliseconds(1100));
+                Assert.Null(await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default));
+                Assert.Equal(1,await server.EffectCountAsync());
+                var evidence=await server.ProxyEvidenceAsync();Assert.Single(evidence);
+                return;
+            }
+            if(dropFirstAck)
+            {
+                Assert.Equal("retry_wait",result.Status);
+                await Task.Delay(TimeSpan.FromMilliseconds(1100));
+                var retry=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(retry);
+                Assert.Equal(claim.ActionId,retry.ActionId);
+                result=await dispatcher.DispatchAsync(tenant,retry.ActionId,retry.LeaseToken,default);
+                var evidence=await server.ProxyEvidenceAsync();
+                Assert.Equal(2,evidence.Count); Assert.All(evidence,e=>Assert.Equal(claim.ActionId.ToString("D"),e.Id));
+                Assert.Single(evidence.Select(e=>e.Digest).Distinct());
+            }
             Assert.Equal("succeeded",result.Status); Assert.Equal(1,await server.EffectCountAsync());
         }
         finally { await fixture.DisposeAsync(); }

@@ -177,6 +177,29 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
         return(prepared.Reason,stale,attached,replay,count);
     }
 
+    internal async Task<string> SendAfterFenceAsync(bool revokeKey)
+    {
+        await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+        {await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx,tenant);
+         var sql=revokeKey?"UPDATE integration.direct_credential_bindings SET status='revoked' WHERE tenant_id=$1 AND connection_id=$2 AND slot='inbound-hmac'":"UPDATE integration.direct_connections SET state='disabled' WHERE tenant_id=$1 AND id=$2";
+         await using var cmd=new NpgsqlCommand(sql,owner,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();await tx.CommitAsync();}
+        var script=Path.Combine(ContainerImages.Root,"examples/direct-integration/trading/sender.py");
+        var ca=Path.Combine(directory,"fence-ca.pem");var secret=Path.Combine(directory,"fence-key");var config=Path.Combine(directory,"fence-config.json");var outbox=Path.Combine(directory,"fence.sqlite");
+        await File.WriteAllTextAsync(ca,certificate.ExportCertificatePem());await File.WriteAllBytesAsync(secret,hmac);File.SetUnixFileMode(secret,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+        await File.WriteAllTextAsync(config,JsonSerializer.Serialize(new {endpoint=address+"/api/v1/integrations/direct-events",connection_id=connection.ToString("D"),key_id="synthetic",schema_version=1,secret_file=secret}));
+        var body="{\"specversion\":\"1.0\",\"id\":\"event-fence\",\"source\":\"trading\",\"type\":\"example.trading.threshold-reached.v1\",\"time\":\"2026-12-04T12:00:00Z\",\"data\":{\"email\":\"person@example.invalid\",\"lot\":10}}";
+        async Task<string> Run(string command,bool input)
+        {
+            var start=new ProcessStartInfo("python3"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+            foreach(var arg in new[]{script,command,"--db",outbox})start.ArgumentList.Add(arg);
+            if(command=="deliver"){start.ArgumentList.Add("--config");start.ArgumentList.Add(config);start.Environment["SSL_CERT_FILE"]=ca;}
+            using var process=Process.Start(start)!;if(input)await process.StandardInput.WriteAsync(body);process.StandardInput.Close();
+            var output=process.StandardOutput.ReadToEndAsync();var error=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(process.ExitCode==0,"TRADING_PROCESS_FAILED");Assert.DoesNotContain("person@example.invalid",await error);return await output;
+        }
+        await Run("enqueue",true);var result=await Run("deliver",false);using var json=JsonDocument.Parse(result);return json.RootElement.GetProperty("state").GetString()!;
+    }
+
     internal async Task<int> InboxCountAsync()
     {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);await using var cmd=new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_inbox WHERE tenant_id=$1",c,tx);cmd.Parameters.AddWithValue(tenant);return Convert.ToInt32(await cmd.ExecuteScalarAsync());}
 

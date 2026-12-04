@@ -15,9 +15,11 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
     private readonly X509Certificate2 authority;
     private readonly string serverCertificate,serverKey;
 
-    internal SimulatedLmsProcessFixture()
-    { authority=CreateAuthority(out serverCertificate,out serverKey); }
+    internal SimulatedLmsProcessFixture(bool dropFirstAck=false)
+    { this.dropFirstAck=dropFirstAck; authority=CreateAuthority(out serverCertificate,out serverKey); }
     private Process? process;
+    private Process? proxy;
+    private readonly bool dropFirstAck;
     private IPEndPoint? listener;
     private string Db => Path.Combine(directory,"receiver.sqlite");
     private string Cert => Path.Combine(directory,"cert.pem");
@@ -66,6 +68,17 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
         var line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
         if(line is null || !line.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(line.AsSpan(6),out var port)) throw new InvalidOperationException("LMS_START_FAILED");
         listener=new(IPAddress.Loopback,port);
+        if(dropFirstAck)
+        {
+            var ca=Path.Combine(directory,"authority.pem");await File.WriteAllTextAsync(ca,authority.ExportCertificatePem());
+            var proxyScript=Path.Combine(ContainerImages.Root,"tests/Integration/fixtures/lms_ack_proxy.py");
+            var proxyStart=new ProcessStartInfo("python3") {RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+            foreach(var arg in new[]{proxyScript,Cert,Key,ca,port.ToString(),Path.Combine(directory,"evidence.jsonl")})proxyStart.ArgumentList.Add(arg);
+            proxy=Process.Start(proxyStart) ?? throw new InvalidOperationException("LMS_PROXY_START_FAILED");
+            var ready=await proxy.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            if(ready is null || !ready.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(ready.AsSpan(6),out var proxyPort))throw new InvalidOperationException("LMS_PROXY_START_FAILED");
+            listener=new(IPAddress.Loopback,proxyPort);
+        }
     }
     internal EndpointPolicy Policy(Func<CancellationToken,Task>? beforeDial=null) => new(
         (_,_)=>Task.FromResult<IPAddress[]>([IPAddress.Parse("8.8.8.8")]),
@@ -77,6 +90,11 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
             try{await socket.ConnectAsync(listener!,token);return new NetworkStream(socket,ownsSocket:true);}
             catch{socket.Dispose();throw;}
         },authority);
+    internal async Task<List<(string Id,string Digest)>> ProxyEvidenceAsync()
+    {
+        var lines=await File.ReadAllLinesAsync(Path.Combine(directory,"evidence.jsonl"));
+        return lines.Select(line=>{using var item=JsonDocument.Parse(line);return(item.RootElement.GetProperty("id").GetString()!,item.RootElement.GetProperty("digest").GetString()!);}).ToList();
+    }
     internal async Task<int> EffectCountAsync()
     {
         var start=new ProcessStartInfo("python3") { RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
@@ -89,6 +107,7 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if(process is not null){if(!process.HasExited)process.Kill(entireProcessTree:true);await process.WaitForExitAsync();process.Dispose();}
+        if(proxy is not null){if(!proxy.HasExited)proxy.Kill(entireProcessTree:true);await proxy.WaitForExitAsync();proxy.Dispose();}
         authority.Dispose();if(Directory.Exists(directory))Directory.Delete(directory,recursive:true);
     }
 }
