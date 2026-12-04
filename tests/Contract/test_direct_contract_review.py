@@ -20,8 +20,8 @@ BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
 
 class DirectContractReviewTests(unittest.TestCase):
     def test_review_tracks_the_reviewed_plan5_snapshot(self):
-        updated = 'eadd3f35103035e24b6d5c4a81955382185a6b48ec99d39027441d7c1f3eaedd'
-        old = '920baf63a52ce0da0e7b36ba6242b266aa8b070ece820760466c2443df73af41'
+        updated = '9dcdb3557410b7a40038d0866ee1881cf7ec1bc4f63c837312efbf48dc4189fa'
+        old = 'eadd3f35103035e24b6d5c4a81955382185a6b48ec99d39027441d7c1f3eaedd'
         with patch.object(gate, 'direct_contract_digest', return_value=gate.DIRECT_REVIEW_CONTRACTS), \
              patch.object(gate, 'direct_evidence_digest', return_value=gate.DIRECT_REVIEW_EVIDENCE), \
              patch.object(gate, 'direct_source_digest', return_value=updated):
@@ -32,9 +32,9 @@ class DirectContractReviewTests(unittest.TestCase):
             self.assertFalse(gate.reviewed_direct_change(BASE, ROOT, True, BASE))
 
     def test_plan5_snapshot_pins_all_reviewed_inputs(self):
-        self.assertEqual(gate.DIRECT_REVIEW_CONTRACTS, '3f7af59c930915795f0c3187158af77876ab758bed6a88dd616d10afeb39e3b7')
-        self.assertEqual(gate.DIRECT_REVIEW_EVIDENCE, 'c3d89e3801bac48b22bc7b4c957d760c6f799268c12edd49d241d7d11343a0fa')
-        self.assertEqual(gate.DIRECT_REVIEW_SOURCE, 'eadd3f35103035e24b6d5c4a81955382185a6b48ec99d39027441d7c1f3eaedd')
+        self.assertEqual(gate.DIRECT_REVIEW_CONTRACTS, '8829dfe8d6aec44c04872ebbae7219720349c9f8a343fbf8c144b2ba20e8bed8')
+        self.assertEqual(gate.DIRECT_REVIEW_EVIDENCE, 'f254025576e67ce38237f2922fd7bbe2f0f55f69a836ac0cde426701a472027c')
+        self.assertEqual(gate.DIRECT_REVIEW_SOURCE, '9dcdb3557410b7a40038d0866ee1881cf7ec1bc4f63c837312efbf48dc4189fa')
 
     def test_review_is_explicit_and_bound_to_exact_base_and_contracts(self):
         with patch.object(gate, 'direct_source_digest', return_value=gate.DIRECT_REVIEW_SOURCE), \

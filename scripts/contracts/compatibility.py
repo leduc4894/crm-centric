@@ -474,9 +474,9 @@ def contact_consumers_passed(returncode, output):
 # Scoped, candidate-owned review of the unreleased direct integration delta.
 # This is a reviewed breaking result, not compatibility or independent policy enforcement.
 DIRECT_REVIEW_BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
-DIRECT_REVIEW_CONTRACTS = '3f7af59c930915795f0c3187158af77876ab758bed6a88dd616d10afeb39e3b7'
-DIRECT_REVIEW_EVIDENCE = 'c3d89e3801bac48b22bc7b4c957d760c6f799268c12edd49d241d7d11343a0fa'
-DIRECT_REVIEW_SOURCE = 'eadd3f35103035e24b6d5c4a81955382185a6b48ec99d39027441d7c1f3eaedd'
+DIRECT_REVIEW_CONTRACTS = '8829dfe8d6aec44c04872ebbae7219720349c9f8a343fbf8c144b2ba20e8bed8'
+DIRECT_REVIEW_EVIDENCE = 'f254025576e67ce38237f2922fd7bbe2f0f55f69a836ac0cde426701a472027c'
+DIRECT_REVIEW_SOURCE = '9dcdb3557410b7a40038d0866ee1881cf7ec1bc4f63c837312efbf48dc4189fa'
 DIRECT_REVIEW_FINDINGS = '91e27abc4d41f60940b84f512243af9ceec727a1d3f8e5eea47081f29bcf56a9'
 
 def direct_contract_digest(repo):
