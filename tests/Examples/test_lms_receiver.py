@@ -1,5 +1,9 @@
 import concurrent.futures
 import importlib.util
+import http.client
+import ssl
+import subprocess
+import threading
 import pathlib
 import sqlite3
 import tempfile
@@ -53,6 +57,31 @@ class ReceiverStoreTests(unittest.TestCase):
         with sqlite3.connect(self.store) as db:
             effect = db.execute('SELECT email, course_id FROM effects WHERE namespace=? AND action=?', ('tenant-a', self.action)).fetchone()
         self.assertEqual(effect, ('person@example.invalid', 'course-1'))
+
+    def test_https_authenticates_before_effect_and_returns_dedup_success(self):
+        cert = pathlib.Path(self.tmp.name) / 'cert.pem'
+        key = pathlib.Path(self.tmp.name) / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        server = receiver.create_server(('127.0.0.1', 0), cert, key, self.store, self.checkpoint, {'synthetic-key': 'tenant-a'})
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        context = ssl.create_default_context(cafile=str(cert))
+        def send(api_key):
+            connection = http.client.HTTPSConnection('localhost', server.server_port, context=context)
+            try:
+                connection.request('POST', '/actions/grant', self.body, {'X-API-Key': api_key, 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                return response.status, response.read()
+            finally:
+                connection.close()
+        self.assertEqual(send('wrong')[0], 401)
+        self.assertEqual(receiver.count_effects(self.store), 0)
+        self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
+        self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
+        self.assertEqual(receiver.count_effects(self.store), 1)
 
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()

@@ -72,3 +72,59 @@ def apply(store, checkpoint, namespace, action, method, path, body):
 def count_effects(store):
     with contextlib.closing(_open(store)) as db:
         return db.execute('SELECT count(*) FROM effects').fetchone()[0]
+
+
+def create_server(address, cert, private_key, store, checkpoint, credentials):
+    import hmac
+    import ssl
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    if not credentials or any(not isinstance(key, str) or not key or not isinstance(value, str) or not value for key, value in credentials.items()):
+        raise ValueError('invalid credential mapping')
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def respond(self, status, reason):
+            payload = (b'{"status":"granted"}' if status == 200 else
+                       json.dumps({'reason': reason, 'correlationId': str(uuid.uuid4())}, separators=(',', ':')).encode())
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            keys = self.headers.get_all('X-API-Key', [])
+            namespace = None
+            if len(keys) == 1:
+                for candidate, mapped in credentials.items():
+                    if hmac.compare_digest(keys[0].encode('utf-8'), candidate.encode('utf-8')):
+                        namespace = mapped
+            if namespace is None:
+                return self.respond(401, 'AUTH_INVALID')
+            ids = self.headers.get_all('Idempotency-Key', [])
+            lengths = self.headers.get_all('Content-Length', [])
+            types = self.headers.get_all('Content-Type', [])
+            if (len(ids) != 1 or len(lengths) != 1 or len(types) != 1 or types[0] != 'application/json'
+                    or self.headers.get_all('Transfer-Encoding', []) or not lengths[0].isascii() or not lengths[0].isdigit()):
+                return self.respond(400, 'REQUEST_INVALID')
+            size = int(lengths[0])
+            if size > 262144:
+                return self.respond(413, 'PAYLOAD_TOO_LARGE')
+            self.connection.settimeout(10)
+            try:
+                body = self.rfile.read(size)
+            except OSError:
+                return
+            if len(body) != size:
+                return self.respond(400, 'REQUEST_INVALID')
+            status = apply(store, checkpoint, namespace, ids[0], 'POST', self.path, body)
+            self.respond(status, {400: 'REQUEST_INVALID', 409: 'ACTION_CONFLICT', 503: 'STORE_UNAVAILABLE'}.get(status, 'ACCEPTED'))
+
+    server = ThreadingHTTPServer(address, Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, private_key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
