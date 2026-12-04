@@ -32,3 +32,15 @@ The checkpoint advances before an effect commit. A crash between these operation
 ## Verification and cleanup
 
 `tests/Examples/run-local.sh` runs local synthetic tests, including separate receiver processes and a local HTTPS sender. The CRM integration tests use test-only producer authority and separate PostgreSQL/OpenBao fixtures. Check their actual results before claiming end-to-end behavior. Test resources are scoped to each run; stop the processes you started before deleting their own temporary files. Preserve evidence needed for diagnosis. Remote independent-application E2E, production receiver attestation and coordinated restore are separate open gates under ADR-027 and ADR-029.
+
+The sample payloads are `examples/direct-integration/contracts/trading-event.fixture.json` and `lms-grant-input.fixture.json`. They contain only synthetic data. Choose a new event ID for a new event; a retry must reuse the original file bytes and ID.
+
+To run the focused CRM tests after the pinned .NET SDK and Docker prerequisites are available:
+
+```sh
+dotnet test tests/Integration -c Release --filter 'FullyQualifiedName~TradingIngressProcessTests|FullyQualifiedName~DirectSimulatedAppsTests'
+```
+
+These tests launch synthetic PostgreSQL and OpenBao containers and local HTTPS processes. The test transport uses a fixture-controlled network route for the local LMS while retaining TLS certificate validation; it is not evidence of real network deployment or approval to relax CRM's outbound policy. Provisioning the outbound credential in OpenBao and binding it to a connection uses test fixture authority; no production operator role or external integration is provisioned by the examples.
+
+Sender timestamp validation supports a conservative subset of RFC 3339: it does not emit leap seconds. CRM has its own independently documented leap-second policy. The sender attempts delivery once per invocation and does not run an autonomous retry loop. A pending event can therefore wait indefinitely for a scheduled or operator-driven retry.
