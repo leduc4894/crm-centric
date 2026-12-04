@@ -49,6 +49,15 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-b', self.action, 'POST', '/actions/grant', self.body), 200)
         self.assertEqual(count_effects(self.store), 2)
 
+    def test_same_action_changed_method_or_path_conflicts(self):
+        args = (self.store, self.checkpoint, 'tenant-a', self.action)
+        self.assertEqual(receiver.apply(*args, 'POST', '/actions/grant', self.body), 200)
+        self.assertEqual(receiver.apply(*args, 'PUT', '/actions/grant', self.body), 409)
+        self.assertEqual(receiver.apply(*args, 'POST', '/actions/other', self.body), 409)
+        with sqlite3.connect(self.store) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM effects').fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT count(*) FROM dedup').fetchone()[0], 1)
+
     def test_old_store_backup_is_fenced_after_effect(self):
         backup = pathlib.Path(self.tmp.name) / 'old.sqlite'
         with sqlite3.connect(self.store) as source, sqlite3.connect(backup) as destination:
