@@ -243,8 +243,13 @@ class TradingSenderTests(unittest.TestCase):
     def test_malformed_202_receipt_does_not_mark_delivery_complete(self):
         sender.enqueue(self.db, self.body)
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, b'{}'), 1), 'pending')
-        self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
+        receipts = [b'{}', b'{\"inboxId\":\"bad\",\"status\":\"accepted\"}',
+                    b'{\"inboxId\":\"11111111-1111-4111-8111-111111111111\",\"status\":\"queued\"}',
+                    b' ' * 8193]
+        for receipt in receipts:
+            with self.subTest(receipt=receipt[:40]):
+                self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, receipt), 1), 'pending')
+                self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
