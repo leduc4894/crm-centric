@@ -27,8 +27,7 @@ public class PublisherAnchorTests
             var appRole = PostgresFixture.Quote(fixture.ApplicationRole);
             await using var admin = new NpgsqlConnection(fixture.AdminConnectionString);
             await admin.OpenAsync();
-            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE test_trust_admin NOLOGIN; GRANT test_trust_admin TO {appRole} WITH INHERIT FALSE, SET TRUE");
-            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE test_inherited NOLOGIN; GRANT test_inherited TO {appRole} WITH INHERIT TRUE, SET FALSE");
+            await PostgresFixture.ExecuteAsync(admin, "CREATE ROLE test_trust_admin NOLOGIN; CREATE ROLE test_inherited NOLOGIN");
             foreach (var (privilege, recipient) in new[]
             {
                 ("EXECUTE ON FUNCTION platform.publish_install_discovery(uuid,uuid,bigint,uuid,bytea,jsonb,text,text,bytea,bigint,text,text,bytea,uuid)", "test_trust_admin"),
@@ -55,10 +54,19 @@ public class PublisherAnchorTests
                 ("DELETE ON integration.publisher_revocation_work", "test_trust_admin")
             })
             {
-                await PostgresFixture.ExecuteAsync(admin, $"GRANT {privilege} TO {recipient}");
+                var effectiveRecipient = recipient is "test_trust_admin" or "test_inherited" ? appRole : recipient;
+                await PostgresFixture.ExecuteAsync(admin, $"GRANT {privilege} TO {effectiveRecipient}");
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default));
-                await PostgresFixture.ExecuteAsync(admin, $"REVOKE {privilege} FROM {recipient}");
+                await PostgresFixture.ExecuteAsync(admin, $"REVOKE {privilege} FROM {effectiveRecipient}");
+                var afterRevoke = await Record.ExceptionAsync(() => DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default));
+                Assert.True(afterRevoke is null, $"Boundary remains invalid after revoking {privilege} from {effectiveRecipient}: {afterRevoke?.GetType().Name}");
+            }
+            foreach (var (role, options) in new[] { ("test_trust_admin", "INHERIT FALSE, SET TRUE"), ("test_inherited", "INHERIT TRUE, SET FALSE") })
+            {
+                await PostgresFixture.ExecuteAsync(admin, $"GRANT {role} TO {appRole} WITH {options}");
+                await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default));
+                await PostgresFixture.ExecuteAsync(admin, $"REVOKE {role} FROM {appRole}");
                 await DatabaseRoleGrants.ValidateAsync(owner, fixture.ApplicationRole, default);
             }
         }
@@ -125,11 +133,26 @@ public class PublisherAnchorTests
             }
             await using var history = new NpgsqlCommand("SELECT count(*) FROM integration.publisher_anchor_audit WHERE revision IN (1,2) AND actor='anchor_operator'", owner);
             Assert.Equal(2L, await history.ExecuteScalarAsync());
-            var rollback = await Assert.ThrowsAsync<PostgresException>(() =>
-                context.GetService<IMigrator>().MigrateAsync("20261201017000_ReviewGuards"));
-            Assert.Equal("PUBLISHER_TRUST_HISTORY_EXISTS", rollback.MessageText);
-            Assert.Equal(2L, await history.ExecuteScalarAsync());
         }
         finally { await fixture.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task PublisherHistoryPreventsRollbackAtItsMigrationBoundary()
+    {
+        await using var fixture = new PostgresFixture(durableCommits: true);
+        await fixture.InitializeAsync();
+        await using var owner = new NpgsqlConnection(fixture.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+            .UseNpgsql(owner, options => options.MigrationsHistoryTable(PlatformDbContext.HistoryTable,
+                PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261201018000_PublisherAnchors");
+        await PostgresFixture.ExecuteAsync(owner, "SELECT platform.enroll_publisher('demo.module','key1',decode(repeat('ab',32),'hex'),ARRAY['https://demo.example.net'],gen_random_uuid())");
+        var rollback = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261201017000_ReviewGuards"));
+        Assert.Equal("PUBLISHER_TRUST_HISTORY_EXISTS", rollback.MessageText);
+        await using var history = new NpgsqlCommand("SELECT count(*) FROM integration.publisher_anchor_audit", owner);
+        Assert.Equal(1L, await history.ExecuteScalarAsync());
     }
 }
