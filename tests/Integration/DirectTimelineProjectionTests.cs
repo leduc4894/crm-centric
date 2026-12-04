@@ -221,14 +221,27 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
     [Fact]
     public async Task RollbackWaitsForConcurrentPublication()
     {
-        await using var publisher=await Open();
+        await using var legacy = new PostgresFixture(durableCommits: true);
+        await legacy.InitializeAsync();
+        async Task<NpgsqlConnection> OpenLegacy()
+        {
+            var c = new NpgsqlConnection(legacy.MigrationConnectionString);
+            await c.OpenAsync();
+            await Sql(c, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+            return c;
+        }
+        await using var publisher=await OpenLegacy();
+        await using (var setupContext=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(publisher,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options))
+            await setupContext.GetService<IMigrator>().MigrateAsync("20261201086000_DirectProjectionReview");
+        await Sql(publisher,"SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",tenant);
         await Seed(publisher);
         var inbox=Guid.NewGuid();
         await Admit(publisher,inbox,1);
-        await using var migration=await Open();
+        await using var migration=await OpenLegacy();
         await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(migration,
             p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        await using var observer=await Open();
+        await using var observer=await OpenLegacy();
         await using var tx=await publisher.BeginTransactionAsync();
         var token=Assert.IsType<Guid>(await Sql(publisher,"SELECT lease_token FROM platform.claim_direct_projection($1,'worker',60)",tenant));
         Assert.Equal(1L,await Sql(publisher,"SELECT count(*) FROM platform.publish_direct_projection($1,$2,$3,sha256(convert_to('vault:v1:synthetic','UTF8')),'2026-12-01T10:00:00Z',NULL)",tenant,inbox,token));
@@ -428,18 +441,23 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
     [Fact]
     public async Task BackfillIsIdempotentAndTenantScoped()
     {
-        await using var c = await Open();
+        await using var legacy = new PostgresFixture(durableCommits: true);
+        await legacy.InitializeAsync();
+        await using var c = new NpgsqlConnection(legacy.MigrationConnectionString);
+        await c.OpenAsync();
         await using var ctx = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
             p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
         var migrator=ctx.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201084000_OutboundObservedExpiry");
+        foreach (var id in new[] { tenant, other })
+            await Sql(c,"SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",id);
+        await Sql(c,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
         await Seed(c);
         var expired = Guid.NewGuid();
         Assert.Equal("accepted", await Admit(c,expired,1));
         Assert.Equal("accepted", await Admit(c,Guid.NewGuid(),2));
         await Sql(c,"UPDATE integration.direct_event_inbox SET ciphertext=NULL WHERE tenant_id=$1 AND id=$2",tenant,expired);
-        var upgrade = await MigratorProcess.RunAsync(db.MigrationConnectionString, db.ApplicationRole);
-        Assert.Equal(0, upgrade.ExitCode);
+        await migrator.MigrateAsync("20261201085000_DirectTimelineProjection");
         Assert.Equal(0, await Sql(c,"SELECT integration.backfill_direct_projection($1,1)",tenant));
         Assert.Equal(2L, await Sql(c,$"SELECT count(*) FROM {Work} WHERE tenant_id=$1",tenant));
         Assert.Equal("payload_expired",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,expired));
@@ -449,6 +467,32 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261201084000_OutboundObservedExpiry"));
         Assert.Equal("DIRECT_PROJECTION_ROLLBACK_UNSAFE",rollback.MessageText);
+        var upgrade = await MigratorProcess.RunAsync(legacy.MigrationConnectionString, legacy.ApplicationRole);
+        Assert.Equal(0, upgrade.ExitCode);
+        await Sql(c,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        Assert.Equal(2L, await Sql(c,$"SELECT count(*) FROM {Work} WHERE tenant_id=$1",tenant));
+        Assert.Equal("payload_expired",await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,expired));
+    }
+
+    [Fact]
+    public async Task MigratorProcessBackfillsExistingInbox()
+    {
+        await using var legacy = new PostgresFixture(durableCommits: true);
+        await legacy.InitializeAsync();
+        await using var c = new NpgsqlConnection(legacy.MigrationConnectionString);
+        await c.OpenAsync();
+        await using var ctx = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,
+            p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        await ctx.GetService<IMigrator>().MigrateAsync("20261201084000_OutboundObservedExpiry");
+        await Sql(c,"SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')",tenant);
+        await Sql(c,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Seed(c);
+        var inbox = Guid.NewGuid();
+        Assert.Equal("accepted", await Admit(c,inbox,1));
+        await Sql(c,"UPDATE integration.direct_event_inbox SET ciphertext=NULL WHERE tenant_id=$1 AND id=$2",tenant,inbox);
+        var upgrade = await MigratorProcess.RunAsync(legacy.MigrationConnectionString, legacy.ApplicationRole);
+        Assert.Equal(0, upgrade.ExitCode);
+        Assert.Equal("payload_expired", await Sql(c,$"SELECT state FROM {Work} WHERE tenant_id=$1 AND inbox_id=$2",tenant,inbox));
     }
 
     [Fact]
