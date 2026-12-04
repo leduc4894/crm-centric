@@ -37,8 +37,12 @@ def _validate(body):
             raise ValueError('invalid event identity')
         if not all(isinstance(event[k], str) and event[k] for k in ('source', 'type', 'time')):
             raise ValueError('invalid event metadata')
-        stamp = datetime.datetime.fromisoformat(event['time'].replace('Z', '+00:00'))
-        if stamp.tzinfo is None or 'T' not in event['time']:
+        timestamp = event['time']
+        match = re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-]([0-9]{2}):([0-9]{2}))', timestamp)
+        if not match or (match.group(1) is not None and (int(match.group(1)) >= 24 or int(match.group(2)) >= 60)):
+            raise ValueError('invalid event time')
+        stamp = datetime.datetime.fromisoformat(timestamp.replace('z', '+00:00').replace('Z', '+00:00'))
+        if stamp.tzinfo is None:
             raise ValueError('invalid event time')
         data = event['data']
         if not isinstance(data, dict) or set(data) != {'email', 'lot'} or not isinstance(data['email'], str) or not EMAIL.fullmatch(data['email']):

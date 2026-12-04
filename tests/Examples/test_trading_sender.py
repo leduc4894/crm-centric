@@ -173,6 +173,12 @@ class TradingSenderTests(unittest.TestCase):
                 sender.deliver(self.db, {**config, **changed}, bytes(range(32)), lambda *_: self.fail('sent with changed binding'), 2)
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
+    def test_invalid_rfc3339_time_is_not_enqueued(self):
+        for timestamp in ['2026-12-04T12:00:00+01:30:00', '2026-12-04T12:00:00+01:75']:
+            with self.subTest(timestamp=timestamp), self.assertRaises(ValueError):
+                sender.create_event('bad-time', 'trading', 'example.trading.threshold-reached.v1', timestamp, {'email': 'person@example.invalid', 'lot': 10})
+        self.assertEqual(sender.pending(self.db), [])
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 

@@ -116,6 +116,23 @@ class ReceiverStoreTests(unittest.TestCase):
         out, err = process.communicate(timeout=5)
         self.assertNotIn('synthetic-process-key', out + err + line)
         self.assertNotIn('person@example.invalid', out + err + line)
+        mapping.write_text(json.dumps({'synthetic-rotated-key': 'tenant-a'}))
+        rotated = subprocess.Popen([sys.executable, str(PATH), 'serve', '--config', str(config)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: rotated.poll() is None and rotated.kill())
+        line = rotated.stdout.readline().strip()
+        self.assertTrue(line.startswith('READY '), line)
+        port = int(line.split()[1])
+        for candidate, expected in [('synthetic-process-key', 401), ('synthetic-rotated-key', 200)]:
+            client = http.client.HTTPSConnection('localhost', port, context=ssl.create_default_context(cafile=str(cert)))
+            client.request('POST', '/actions/grant', self.body, {'X-API-Key': candidate, 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
+            response = client.getresponse()
+            self.assertEqual(response.status, expected)
+            response.read()
+            client.close()
+        rotated.terminate()
+        out, err = rotated.communicate(timeout=5)
+        self.assertNotIn('synthetic-rotated-key', out + err + line)
+        self.assertNotIn('person@example.invalid', out + err + line)
         self.assertEqual(receiver.count_effects(self.store), 1)
 
     def test_concurrent_processes_apply_one_effect(self):
