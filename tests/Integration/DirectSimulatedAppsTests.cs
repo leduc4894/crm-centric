@@ -15,6 +15,8 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
 {
     private readonly string worker = "simulated_" + Guid.NewGuid().ToString("N");
     private readonly string password = Guid.NewGuid().ToString("N");
+    private readonly string producer = "sim_producer_" + Guid.NewGuid().ToString("N");
+    private readonly string producerPassword = Guid.NewGuid().ToString("N");
 
     async Task IAsyncLifetime.InitializeAsync()
     {
@@ -22,9 +24,20 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         await using (var admin = new NpgsqlConnection(db.AdminConnectionString))
         {
             await admin.OpenAsync();
-            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {PostgresFixture.Quote(worker)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(worker)}");
+            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {PostgresFixture.Quote(worker)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; CREATE ROLE {PostgresFixture.Quote(producer)} LOGIN PASSWORD '{producerPassword}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(worker)},{PostgresFixture.Quote(producer)}");
         }
         await using var owner = new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
+        await PostgresFixture.ExecuteAsync(owner,$"""
+            CREATE TABLE platform.simulated_action_business(id uuid PRIMARY KEY,tenant_id uuid NOT NULL);
+            CREATE FUNCTION platform.simulated_action_business_write(p uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+            BEGIN
+              IF nullif(current_setting('crm.tenant_id',true),'')::uuid IS DISTINCT FROM '{tenant:D}'::uuid THEN RAISE insufficient_privilege; END IF;
+              INSERT INTO platform.simulated_action_business(id,tenant_id) VALUES(p,'{tenant:D}'::uuid);
+            END $f$;
+            REVOKE ALL ON FUNCTION platform.simulated_action_business_write(uuid) FROM PUBLIC;
+            GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(producer)};
+            GRANT EXECUTE ON FUNCTION platform.simulated_action_business_write(uuid),platform.enqueue_direct_action(uuid,uuid,bigint,integer,uuid,uuid,bytea,text,uuid,bigint) TO {PostgresFixture.Quote(producer)};
+            """);
         await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(worker)}; GRANT EXECUTE ON FUNCTION platform.list_direct_action_worker_tenants(uuid,integer),platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.read_direct_action_contract(uuid,uuid,uuid),platform.read_direct_action_attempt_context(uuid,uuid,uuid),platform.permit_direct_action_permanent_v1(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid),platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid),platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid),platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid),platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid),platform.recover_direct_action(uuid,uuid),platform.recover_direct_action_batch(uuid,integer) TO {PostgresFixture.Quote(worker)}");
     }
 
@@ -34,6 +47,8 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
     [Fact] public Task FiniteLmsLostAckRemainsUnknown() => SendToLms(true,false);
     [Fact] public Task RestoredStaleLmsCannotReportSuccess() => SendToLms(true,true,restore:true);
     [Fact] public Task ForeignTenantCannotInspectOrTrigger() => SendToLms(false,tenantIsolation:true);
+    [Fact] public Task RestrictedProducerAtomicallyCommitsIntent() => SendToLms(false,restrictedProducer:true);
+    [Fact] public Task RestrictedProducerRollbackRemovesBusinessAndIntent() => SendToLms(false,restrictedProducer:true,rollbackProducer:true);
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -61,7 +76,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         command.Parameters.AddWithValue(tenant);Assert.Equal(1L,await command.ExecuteScalarAsync());
     }
 
-    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false)
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false,bool restrictedProducer=false,bool rollbackProducer=false)
     {
         await using var server = new SimulatedLmsProcessFixture(dropFirstAck,proxyMode); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
@@ -97,8 +112,24 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             var transit = new DirectActionTransit(fixture.encryptIdentity,fixture.decryptIdentity); var outbox = new DirectActionOutbox(transit);
             var prepared = await outbox.PrepareAsync(tenant,connection,3,1,Guid.NewGuid(),null,null,"{\"email\":\"person@example.invalid\",\"courseId\":\"course-1\"}"u8.ToArray(),default);
             Assert.True(prepared.Success);
-            await using (var c = new NpgsqlConnection(db.MigrationConnectionString))
-            { await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant); Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status); await tx.CommitAsync(); }
+            var producerConnection=new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=producer,Password=producerPassword}.ConnectionString;
+            await using (var c = new NpgsqlConnection(producerConnection))
+            {
+                await c.OpenAsync();
+                if(restrictedProducer)
+                {await using var denied=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox",c);var error=await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);}
+                await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
+                await using(var business=new NpgsqlCommand("SELECT platform.simulated_action_business_write($1)",c,tx)){business.Parameters.AddWithValue(Guid.NewGuid());await business.ExecuteNonQueryAsync();}
+                Assert.Equal("created",(await outbox.EnqueueAsync(c,tx,prepared.Intent!,default)).Status);
+                if(rollbackProducer)await tx.RollbackAsync();else await tx.CommitAsync();
+            }
+            if(restrictedProducer)
+            {
+                await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);
+                foreach(var table in new[]{"platform.simulated_action_business","integration.direct_action_outbox"})
+                {await using var query=new NpgsqlCommand($"SELECT count(*) FROM {table} WHERE tenant_id=$1",owner,tx);query.Parameters.AddWithValue(tenant);Assert.Equal(rollbackProducer?0L:1L,await query.ExecuteScalarAsync());}
+                if(rollbackProducer)return;
+            }
             using var keyReader = await fixture.CreateOutboundReaderAsync(tenant,connection,reference,"fixture-a"u8.ToArray());
             var store = new OpenBaoDirectSecretStore(keyReader,tenant,connection,"outbound-api-key",new SafeLogger());
             var cs = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=worker, Password=password }.ConnectionString;
