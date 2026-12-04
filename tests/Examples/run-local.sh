@@ -19,6 +19,8 @@ if [[ "$mode" == --crm ]]; then
     exit 1
   fi
 fi
+original_tmpdir_set=${TMPDIR+x}
+original_tmpdir=${TMPDIR-}
 work=$(mktemp -d "${TMPDIR:-/tmp}/crm-examples.XXXXXXXX")
 cleanup() {
   if ! rmdir "$work" 2>/dev/null; then
@@ -30,5 +32,10 @@ export TMPDIR="$work"
 cd "$root"
 "$python" -m unittest discover -s tests/Examples -p 'test_*.py' -v
 if [[ "$mode" == --crm ]]; then
+  if [[ "$original_tmpdir_set" == x ]]; then
+    export TMPDIR="$original_tmpdir"
+  else
+    unset TMPDIR
+  fi
   "$dotnet" test "$integration_root/tests/Integration" -c Release --filter 'FullyQualifiedName~TradingIngressProcessTests|FullyQualifiedName~DirectSimulatedAppsTests'
 fi
