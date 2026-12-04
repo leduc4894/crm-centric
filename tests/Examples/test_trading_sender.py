@@ -4,12 +4,14 @@ import pathlib
 import os
 import ssl
 import socket
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 import subprocess
 import sys
 import unittest
+import uuid
 
 PATH = pathlib.Path(__file__).resolve().parents[2] / 'examples/direct-integration/trading/sender.py'
 spec = importlib.util.spec_from_file_location('trading_sender', PATH)
@@ -184,6 +186,22 @@ class TradingSenderTests(unittest.TestCase):
         config = {'endpoint': 'https://crm.invalid:0/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
         with self.assertRaises(ValueError):
             sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent invalid port'), 1)
+
+    def test_failed_delivery_status_exposes_safe_correlation_id(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 403, 1), 'stopped')
+        result = subprocess.run([sys.executable, str(PATH), 'status', '--db', str(self.db)], capture_output=True, check=True)
+        item = json.loads(result.stdout)[0]
+        self.assertEqual(item['reason'], 'HTTP_403')
+        self.assertEqual(str(uuid.UUID(item['correlationId'])), item['correlationId'])
+        self.assertNotIn(b'person@example.invalid', result.stdout + result.stderr)
+
+    def test_restart_completes_interrupted_local_schema_upgrade(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'pending')")
+        sender.enqueue(self.db, self.body)
+        self.assertEqual(sender.status(self.db), [('event-1', 'pending', 'QUEUED')])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

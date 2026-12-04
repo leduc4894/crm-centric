@@ -63,19 +63,23 @@ def create_event(event_id, source, event_type, occurred_at, data):
 
 
 def _connect(path):
-    connection = sqlite3.connect(path)
-    connection.execute('PRAGMA journal_mode=WAL')
-    connection.execute('PRAGMA synchronous=FULL')
-    connection.execute('CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL)')
-    columns = {row[1] for row in connection.execute('PRAGMA table_info(outbox)')}
-    if 'state' not in columns:
-        connection.execute("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
-        connection.execute("ALTER TABLE outbox ADD COLUMN reason TEXT NOT NULL DEFAULT 'QUEUED'")
+    connection = sqlite3.connect(path, timeout=20)
+    try:
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('PRAGMA synchronous=FULL')
+        connection.execute('BEGIN IMMEDIATE')
+        connection.execute('CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL)')
+        columns = {row[1] for row in connection.execute('PRAGMA table_info(outbox)')}
+        for name, definition in (('state', "TEXT NOT NULL DEFAULT 'pending'"),
+                                 ('reason', "TEXT NOT NULL DEFAULT 'QUEUED'"),
+                                 ('binding', 'TEXT'), ('correlation', 'TEXT')):
+            if name not in columns:
+                connection.execute(f'ALTER TABLE outbox ADD COLUMN {name} {definition}')
         connection.commit()
-    if 'binding' not in columns:
-        connection.execute('ALTER TABLE outbox ADD COLUMN binding TEXT')
-        connection.commit()
-    return connection
+        return connection
+    except Exception:
+        connection.close()
+        raise
 
 
 def enqueue(path, body):
@@ -179,7 +183,7 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
                 state, reason = 'pending', f'HTTP_{code}'
             else:
                 state, reason = 'stopped', f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE'
-        db.execute('UPDATE outbox SET state = ?, reason = ? WHERE id = ?', (state, reason, event_id))
+        db.execute('UPDATE outbox SET state = ?, reason = ?, correlation = ? WHERE id = ?', (state, reason, str(uuid.uuid4()), event_id))
         db.commit()
         return state
 
@@ -199,7 +203,9 @@ def main(argv=None):
             enqueue(args.db, sys.stdin.buffer.read(MAX_BODY + 1))
             result = {'state': 'queued'}
         elif args.command == 'status':
-            result = [{'id': event_id, 'state': state, 'reason': reason} for event_id, state, reason in status(args.db)]
+            with contextlib.closing(_connect(args.db)) as db:
+                rows = db.execute('SELECT id, state, reason, correlation FROM outbox ORDER BY rowid').fetchall()
+            result = [{'id': event_id, 'state': state, 'reason': reason, 'correlationId': correlation} for event_id, state, reason, correlation in rows]
         else:
             if not args.config:
                 raise ValueError('missing configuration')
