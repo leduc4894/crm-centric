@@ -462,7 +462,38 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         }
     }
 
-    private async Task Seed(Guid connection, bool idempotent=false)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task V1AndFiniteV2ActionsNeverAcquirePermanentAttestation(bool finite)
+    {
+        var connection=Guid.NewGuid(); await Seed(connection,idempotent:finite);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
+        var action=Guid.NewGuid(); Assert.Equal("created",(await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),action,new byte[32])).status);
+        await using var read=new NpgsqlCommand("SELECT permanent_dedup_v1 FROM integration.direct_action_outbox WHERE (tenant_id,id)=($1,$2)",c,tx);
+        read.Parameters.AddWithValue(tenant);read.Parameters.AddWithValue(action);
+        Assert.Equal(false,await read.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task PermanentAttestationIsPinnedAtInsertAndCannotBeAltered()
+    {
+        var connection = Guid.NewGuid(); await Seed(connection, permanent: true);
+        await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var tx = await c.BeginTransactionAsync(); await SetTenant(c, tx, tenant);
+        // This test-only override exercises the future pin while the runtime release gate stays closed.
+        await using (var open = new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready", c, tx)) await open.ExecuteNonQueryAsync();
+        var id = Guid.NewGuid(); Assert.Equal("created", (await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),id,new byte[32])).status);
+        await using (var read = new NpgsqlCommand("SELECT permanent_dedup_v1 FROM integration.direct_action_outbox WHERE (tenant_id,id)=($1,$2)",c,tx))
+        { read.Parameters.AddWithValue(tenant); read.Parameters.AddWithValue(id); Assert.Equal(true, await read.ExecuteScalarAsync()); }
+        await using var update = new NpgsqlCommand("UPDATE integration.direct_action_outbox SET permanent_dedup_v1=false WHERE (tenant_id,id)=($1,$2)",c,tx);
+        update.Parameters.AddWithValue(tenant); update.Parameters.AddWithValue(id);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => update.ExecuteNonQueryAsync());
+        Assert.Equal("DIRECT_ACTION_PERMANENT_SNAPSHOT_IMMUTABLE",error.MessageText);
+    }
+
+    private async Task Seed(Guid connection, bool idempotent=false, bool permanent=false)
     {
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await SetTenant(c,tx,tenant);
         const string sql="""
@@ -471,6 +502,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
           INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active');
           """;
         var fixtureSql=idempotent ? sql.Replace("email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "email_pointer,input_schema,output_schema,delivery_guarantee,completion_guarantee,dedup_retention_seconds) VALUES($1,$2,1,'POST','/receive','/email','{}','{}','receiver_idempotent','synchronous_effect',86400)") : sql;
+        if(permanent) fixtureSql=fixtureSql.Replace("email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "email_pointer,input_schema,output_schema,permanent_dedup_v1) VALUES($1,$2,1,'POST','/receive','/email','{}','{}',true)");
         foreach(var part in fixtureSql.Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) { await using var seed=new NpgsqlCommand(part,c,tx); seed.Parameters.AddWithValue(tenant); seed.Parameters.AddWithValue(connection); if(part.Contains("$3")) seed.Parameters.AddWithValue(Guid.NewGuid()); await seed.ExecuteNonQueryAsync(); }
         await using(var exists=new NpgsqlCommand("SELECT to_regprocedure('platform.set_direct_action_grant(uuid,uuid,integer,boolean,uuid)') IS NOT NULL",c,tx))
         if((bool)(await exists.ExecuteScalarAsync())!) {await using var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx);grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
