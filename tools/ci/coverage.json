@@ -768,6 +768,9 @@
     }
   },
   "simulation_skips": {
+    "test_direct_contract_review.DirectContractReviewTests.test_evaluator_runs_all_phases_and_labels_breaking": "the reviewed direct contract base Git object is unavailable",
+    "test_direct_contract_review.DirectContractReviewTests.test_evaluator_refuses_unreviewed_changes_and_failed_consumers": "the reviewed direct contract base Git object is unavailable",
+    "test_direct_sdk_generation.DirectSdkGenerationTests.test_canonical_generation_hides_unsafe_typed_operation_and_keeps_v1": "the pinned corvus.json.cli",
     "test_wave1_security_review.Wave1SecurityReviewTests.test_additional_security_change_or_modified_review_evidence_is_rejected": "the pinned oasdiff",
     "test_wave1_security_review.Wave1SecurityReviewTests.test_exact_reviewed_change_is_accepted_only_in_mvp_before_expiry": "the pinned oasdiff",
     "test_wave1_security_review.Wave1SecurityReviewTests.test_other_contract_cannot_inherit_review": "the pinned oasdiff",

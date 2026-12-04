@@ -18,6 +18,13 @@ from scripts.contracts import sdk_surface
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
 
+def reviewed_base_available():
+    try:
+        return subprocess.run(['git', 'cat-file', '-e', BASE + '^{commit}'], cwd=ROOT,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
 class DirectContractReviewTests(unittest.TestCase):
     def test_review_tracks_the_reviewed_plan5_snapshot(self):
         updated = 'da182b851a1b133773e40c380e20ede921657155f475f3b3eccb9e2592938ac0'
@@ -174,6 +181,7 @@ class DirectContractReviewTests(unittest.TestCase):
                     mvp_review=enabled, target=BASE)
         return result, calls
 
+    @unittest.skipUnless(reviewed_base_available(), 'the reviewed direct contract base Git object is unavailable')
     def test_evaluator_runs_all_phases_and_labels_breaking(self):
         result, calls = self.evaluate()
         self.assertEqual(result['reason'], 'CONTRACT_BREAKING_REVIEWED')
@@ -181,6 +189,7 @@ class DirectContractReviewTests(unittest.TestCase):
         self.assertEqual(sum(c[:2] == ['bash', 'tests/ClientConsumers/run.sh'] for c in calls), 1)
         self.assertFalse(result['directReview']['independentVerification'])
 
+    @unittest.skipUnless(reviewed_base_available(), 'the reviewed direct contract base Git object is unavailable')
     def test_evaluator_refuses_unreviewed_changes_and_failed_consumers(self):
         self.assertEqual(self.evaluate(enabled=False)[0]['reason'], 'SCHEMA_COMPATIBILITY_REVIEW_REQUIRED')
         self.assertEqual(self.evaluate(findings_bad=True)[0]['reason'], 'CONTRACT_BREAKING')
