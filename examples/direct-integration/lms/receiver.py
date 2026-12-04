@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import sqlite3
+import sys
 import uuid
 
 
@@ -100,14 +101,25 @@ def create_server(address, cert, private_key, store, checkpoint, credentials):
             correlation = None if status == 200 else str(uuid.uuid4())
             payload = (b'{"status":"granted"}' if status == 200 else
                        json.dumps({'reason': reason, 'correlationId': correlation}, separators=(',', ':')).encode())
-            self.send_response(status)
-            if correlation is not None:
-                self.send_header('X-Correlation-Id', correlation)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(payload)))
-            self.end_headers()
-            if self.command != 'HEAD':
-                self.wfile.write(payload)
+            try:
+                self.send_response(status)
+                if correlation is not None:
+                    self.send_header('X-Correlation-Id', correlation)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                if getattr(self, 'command', None) != 'HEAD':
+                    self.wfile.write(payload)
+            except OSError:
+                self.io_error()
+
+        @staticmethod
+        def io_error():
+            print(json.dumps({'reason': 'RECEIVER_IO_ERROR', 'correlationId': str(uuid.uuid4())}), file=sys.stderr, flush=True)
+
+        def send_error(self, code, message=None, explain=None):
+            self.respond(405 if code == 501 else code,
+                         'METHOD_NOT_ALLOWED' if code == 501 else 'REQUEST_INVALID')
 
         def wrong_method(self):
             self.respond(405, 'METHOD_NOT_ALLOWED')
@@ -139,6 +151,7 @@ def create_server(address, cert, private_key, store, checkpoint, credentials):
             try:
                 body = self.rfile.read(size)
             except OSError:
+                self.io_error()
                 return
             if len(body) != size:
                 return self.respond(400, 'REQUEST_INVALID')

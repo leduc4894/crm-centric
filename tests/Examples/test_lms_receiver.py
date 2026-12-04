@@ -8,6 +8,8 @@ import ssl
 import subprocess
 import threading
 import pathlib
+import select
+import socket
 import sqlite3
 import tempfile
 import unittest
@@ -109,6 +111,12 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertEqual(response.status, 405)
         self.assertEqual(json.loads(response.read())['reason'], 'METHOD_NOT_ALLOWED')
         wrong_method.close()
+        unknown_method = http.client.HTTPSConnection('localhost', server.server_port, context=context)
+        unknown_method.request('BREW', '/actions/grant')
+        response = unknown_method.getresponse()
+        self.assertEqual(response.status, 405)
+        self.assertEqual(json.loads(response.read())['reason'], 'METHOD_NOT_ALLOWED')
+        unknown_method.close()
 
     def test_invalid_input_does_not_apply_effect(self):
         for body in [b'{"email":"a@example.invalid","email":"b@example.invalid","courseId":"c"}',
@@ -136,6 +144,15 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         response.read()
         client.close()
+        raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+        broken = ssl.create_default_context(cafile=str(cert)).wrap_socket(raw, server_hostname='localhost')
+        broken.sendall(b'POST /actions/grant HTTP/1.0\r\nX-API-Key: synthetic-process-key\r\nIdempotency-Key: 11111111-1111-4111-8111-111111111111\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nx')
+        broken.shutdown(socket.SHUT_RDWR)
+        broken.close()
+        self.assertTrue(select.select([process.stderr], [], [], 5)[0], 'missing safe transport error')
+        diagnostic = process.stderr.readline()
+        self.assertEqual(json.loads(diagnostic)['reason'], 'RECEIVER_IO_ERROR')
+        self.assertNotIn('synthetic-process-key', diagnostic)
         process.terminate()
         out, err = process.communicate(timeout=5)
         self.assertNotIn('synthetic-process-key', out + err + line)
