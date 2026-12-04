@@ -10,11 +10,11 @@ internal static class DirectActionOutcome
 {
     private static readonly JsonSchema.Options Offline = new(allowFileSystemAndHttpResolution: false);
 
-    internal static string Classify(int status, string completionGuarantee, byte[] schemaBytes, byte[] response)
+    internal static string Classify(int status, string completionGuarantee, byte[] schemaBytes, byte[] response, bool priorPotentiallySent)
     {
         if (status is 200 or 201 && completionGuarantee == "synchronous_effect" && Validate(schemaBytes, response))
             return "succeeded";
-        if (status is >= 400 and < 500 && status != 429) return "terminal_failed";
+        if (status is >= 400 and < 500 && status != 429) return priorPotentiallySent ? "outcome_unknown" : "terminal_failed";
         return "outcome_unknown";
     }
 

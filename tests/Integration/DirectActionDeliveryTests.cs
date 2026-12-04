@@ -11,22 +11,29 @@ public sealed class DirectActionDeliveryTests
     [Fact]
     public void Accepted202RequiresDurableReceiptContract()
     {
-        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(202, "synchronous_effect", Schema, "{\"ok\":true}"u8.ToArray()));
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(202, "synchronous_effect", Schema, "{\"ok\":true}"u8.ToArray(), priorPotentiallySent: false));
     }
 
     [Fact]
     public void MalformedSuccessIsUnknownNotBlindRetry()
     {
-        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(200, "synchronous_effect", Schema, "{\"ok\":false}"u8.ToArray()));
-        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(200, "unverified", Schema, "{\"ok\":true}"u8.ToArray()));
-        Assert.Equal("succeeded", DirectActionOutcome.Classify(201, "synchronous_effect", Schema, "{\"ok\":true}"u8.ToArray()));
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(200, "synchronous_effect", Schema, "{\"ok\":false}"u8.ToArray(), priorPotentiallySent: false));
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(200, "unverified", Schema, "{\"ok\":true}"u8.ToArray(), priorPotentiallySent: false));
+        Assert.Equal("succeeded", DirectActionOutcome.Classify(201, "synchronous_effect", Schema, "{\"ok\":true}"u8.ToArray(), priorPotentiallySent: false));
     }
 
     [Fact]
     public void Unverified5xxAfterSendIsUnknown()
     {
-        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(503, "unverified", Schema, "{}"u8.ToArray()));
-        Assert.Equal("terminal_failed", DirectActionOutcome.Classify(400, "unverified", Schema, "{}"u8.ToArray()));
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(503, "unverified", Schema, "{}"u8.ToArray(), priorPotentiallySent: false));
+        Assert.Equal("terminal_failed", DirectActionOutcome.Classify(400, "unverified", Schema, "{}"u8.ToArray(), priorPotentiallySent: false));
+    }
+    [Fact]
+    public void PriorPotentialSendMakesDuplicateOrOther4xxUnknown()
+    {
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(409, "synchronous_effect", Schema, "{}"u8.ToArray(), priorPotentiallySent: true));
+        Assert.Equal("outcome_unknown", DirectActionOutcome.Classify(400, "unverified", Schema, "{}"u8.ToArray(), priorPotentiallySent: true));
+        Assert.Equal("terminal_failed", DirectActionOutcome.Classify(400, "unverified", Schema, "{}"u8.ToArray(), priorPotentiallySent: false));
     }
     [Fact]
     public void RetryLimitBackoffAndRetryAfterAreBounded()

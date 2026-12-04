@@ -25,6 +25,15 @@ foreach (var (payload, valid) in new[] {
     Check(capability.RootElement.EvaluateSchema() == valid);
     if (payload == "{}") { Check(capability.RootElement.DeliveryGuarantee.ToString() == "unverified"); Check(capability.RootElement.CompletionGuarantee.ToString() == "unverified"); }
 }
+foreach (var (payload, valid) in new[] {
+    ("{\"mode\":\"receiver_permanent_dedup_v1\"}", true),
+    ("{}", false),
+    ("{\"mode\":\"receiver_idempotent\"}", false),
+    ("{\"mode\":\"receiver_permanent_dedup_v1\",\"dedupRetentionSeconds\":86400}", false)
+}) {
+    using var capability = ParsedJsonDocument<Crm.Client.Models.DirectActionPermanentDedupCapability>.Parse(payload);
+    Check(capability.RootElement.EvaluateSchema() == valid);
+}
 foreach (var (path, valid) in new[] { ("/v1/actions", true), ("//host/path", false), ("/a/../b", false), ("/a\\b", false) }) {
     var json = JsonSerializer.Serialize(new { method = "POST", path, schemaVersion = 1, emailPointer = "/email", inputSchema = new { }, outputSchema = new { } });
     using var entry = ParsedJsonDocument<Crm.Client.Models.DirectActionCatalogEntryV2>.Parse(json);

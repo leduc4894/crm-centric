@@ -119,7 +119,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             try
             {
                 response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct,latestSocketStart);
-                outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body);
+                outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body,priorPotentiallySent: false);
                 if(response.StatusCode==429 || response.StatusCode is >=500 and <=599) retryStatus=response.StatusCode;
             }
             catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or UriFormatException)
