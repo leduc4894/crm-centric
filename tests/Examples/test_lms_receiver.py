@@ -148,6 +148,10 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate({'status': 'queued'}, output_schema)
 
+    def test_store_uses_durable_wal_journal(self):
+        with sqlite3.connect(self.store) as db:
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)

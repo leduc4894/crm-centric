@@ -25,11 +25,13 @@ def initialize(store, checkpoint):
         os.close(fd)
     identity = str(uuid.uuid4())
     with contextlib.closing(_open(store)) as db, db:
+        db.execute('PRAGMA journal_mode=WAL')
         db.executescript('CREATE TABLE meta (identity TEXT NOT NULL, seq INTEGER NOT NULL);'
                          'CREATE TABLE dedup (namespace TEXT NOT NULL, action TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(namespace,action));'
                          'CREATE TABLE effects (namespace TEXT NOT NULL, action TEXT NOT NULL, email TEXT NOT NULL, course_id TEXT NOT NULL, PRIMARY KEY(namespace,action));')
         db.execute('INSERT INTO meta VALUES (?, 0)', (identity,))
     with contextlib.closing(_open(checkpoint)) as db, db:
+        db.execute('PRAGMA journal_mode=WAL')
         db.execute('CREATE TABLE checkpoint (identity TEXT NOT NULL, seq INTEGER NOT NULL)')
         db.execute('INSERT INTO checkpoint VALUES (?, 0)', (identity,))
 
