@@ -130,6 +130,7 @@ class ProcessTests(unittest.TestCase):
                     with self.assertRaises(JobError): execute(command)
                 expected = {'reasonToken': 'CI_COMMAND_FAILED', 'commandStage': stage}
                 if stage == 'contract-compatibility': expected['compatibilityReason'] = 'other'
+                if stage == 'plan3-aggregate-reporting': expected['plan3FailedCases'] = ['other']
                 self.assertEqual(expected, json.loads(stream.getvalue()))
                 self.assertNotIn('private', stream.getvalue())
 
@@ -323,6 +324,23 @@ class ProcessTests(unittest.TestCase):
             with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
                 with self.assertRaises(JobError): execute([sys.executable, 'scripts/contracts/compatibility.py'])
             self.assertEqual(expected, json.loads(stream.getvalue())['compatibilityReason'])
+            self.assertNotIn('private-sentinel', stream.getvalue())
+
+    def test_plan3_aggregate_reports_only_known_failed_cases(self):
+        import contextlib, io, json
+        cases = [(b'FAIL  ci checkout\n private-sentinel\n', ['ci checkout']),
+                 (b'FAIL  private-sentinel\n', ['other']),
+                 (b'FAIL  ci checkout\nFAIL  ci checkout\nFAIL  private-sentinel\n', ['ci checkout', 'other']),
+                 (b'\xffFAIL  ci checkout\n', ['other']),
+                 (b'no failure marker', ['other']),
+                 (b'x' * (1024 * 1024 + 1), ['other'])]
+        for stdout, expected in cases:
+            process = unittest.mock.Mock(returncode=1)
+            process.communicate.return_value = (stdout, b'private-sentinel')
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
+                with self.assertRaises(JobError): execute(['bash', 'tests/Plan3/aggregate-reporting.sh'])
+            self.assertEqual(expected, json.loads(stream.getvalue())['plan3FailedCases'])
             self.assertNotIn('private-sentinel', stream.getvalue())
 
     def test_plan3_failure_reports_only_bounded_nested_step_and_reason(self):

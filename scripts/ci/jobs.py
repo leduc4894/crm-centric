@@ -417,6 +417,22 @@ def compatibility_failure_reason(stdout):
         return 'other'
 
 
+def plan3_aggregate_failed_cases(stdout):
+    allowed = {'argument error', 'ci checkout', 'clean export target', 'early failure',
+               'failed stack start', 'harness argument error', 'interrupt', 'interrupt envelope',
+               'interrupted teardown failure', 'missing typescript', 'ordinary teardown failure',
+               'scratch cleanup', 'staged mutation', 'teardown failure', 'terminate envelope',
+               'toolchain mismatch'}
+    if len(stdout) > 1024 * 1024:
+        return ['other']
+    try:
+        lines = stdout.decode('utf-8', errors='strict').splitlines()
+        names = {line[6:] if line[6:] in allowed else 'other' for line in lines if line.startswith('FAIL  ')}
+        return sorted(names) if names else ['other']
+    except UnicodeError:
+        return ['other']
+
+
 def execute(command, timeout=3300, env=None):
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -483,6 +499,7 @@ def execute(command, timeout=3300, env=None):
             stage = browser_stages.get(tuple(command[5:8]), browser_stages.get(tuple(command[5:7]), stage))
         diagnostic={'reasonToken':'CI_COMMAND_FAILED','commandStage':stage}
         if stage == 'contract-compatibility': diagnostic['compatibilityReason'] = compatibility_failure_reason(stdout)
+        if stage == 'plan3-aggregate-reporting': diagnostic['plan3FailedCases'] = plan3_aggregate_failed_cases(stdout)
         if stage == 'browser-vitest': diagnostic['vitestFailedFiles'] = vitest_failure_files(command)
         if stage in ('browser-provider','browser-contacts'):
             diagnostic.update(browser_failure_diagnostic(env,stdout,stderr))
