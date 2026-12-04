@@ -18,6 +18,11 @@ receiver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receiver)
 
 
+def count_effects(store):
+    with sqlite3.connect(store) as db:
+        return db.execute('SELECT count(*) FROM effects').fetchone()[0]
+
+
 class ReceiverStoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -32,14 +37,14 @@ class ReceiverStoreTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda _: receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), range(16)))
         self.assertEqual(results, [200] * 16)
-        self.assertEqual(receiver.count_effects(self.store), 1)
+        self.assertEqual(count_effects(self.store), 1)
 
     def test_changed_body_conflicts_and_namespaces_are_isolated(self):
         args = (self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant')
         self.assertEqual(receiver.apply(*args, self.body), 200)
         self.assertEqual(receiver.apply(*args, self.body + b' '), 409)
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-b', self.action, 'POST', '/actions/grant', self.body), 200)
-        self.assertEqual(receiver.count_effects(self.store), 2)
+        self.assertEqual(count_effects(self.store), 2)
 
     def test_old_store_backup_is_fenced_after_effect(self):
         backup = pathlib.Path(self.tmp.name) / 'old.sqlite'
@@ -47,13 +52,13 @@ class ReceiverStoreTests(unittest.TestCase):
             source.backup(destination)
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 200)
         self.assertEqual(receiver.apply(backup, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
-        self.assertEqual(receiver.count_effects(backup), 0)
+        self.assertEqual(count_effects(backup), 0)
 
     def test_restart_same_action_returns_success_without_second_effect(self):
         args = (self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body)
         self.assertEqual(receiver.apply(*args), 200)
         self.assertEqual(receiver.apply(*args), 200)
-        self.assertEqual(receiver.count_effects(self.store), 1)
+        self.assertEqual(count_effects(self.store), 1)
 
     def test_effect_persists_enrollment_details(self):
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 200)
@@ -81,16 +86,35 @@ class ReceiverStoreTests(unittest.TestCase):
             finally:
                 connection.close()
         self.assertEqual(send('wrong')[0], 401)
-        self.assertEqual(receiver.count_effects(self.store), 0)
+        self.assertEqual(count_effects(self.store), 0)
         self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
         self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
-        self.assertEqual(receiver.count_effects(self.store), 1)
+        self.assertEqual(count_effects(self.store), 1)
+        huge = http.client.HTTPSConnection('localhost', server.server_port, context=context)
+        huge.putrequest('POST', '/actions/grant')
+        huge.putheader('X-API-Key', 'synthetic-key')
+        huge.putheader('Idempotency-Key', self.action)
+        huge.putheader('Content-Type', 'application/json')
+        huge.putheader('Content-Length', '9' * 5000)
+        huge.endheaders()
+        response = huge.getresponse()
+        self.assertEqual(response.status, 413)
+        error = json.loads(response.read())
+        self.assertEqual(error['reason'], 'PAYLOAD_TOO_LARGE')
+        self.assertTrue(error['correlationId'])
+        huge.close()
+        wrong_method = http.client.HTTPSConnection('localhost', server.server_port, context=context)
+        wrong_method.request('GET', '/actions/grant')
+        response = wrong_method.getresponse()
+        self.assertEqual(response.status, 405)
+        self.assertEqual(json.loads(response.read())['reason'], 'METHOD_NOT_ALLOWED')
+        wrong_method.close()
 
     def test_invalid_input_does_not_apply_effect(self):
         for body in [b'{"email":"a@example.invalid","email":"b@example.invalid","courseId":"c"}',
                      b'{"email":"bad","courseId":"c"}']:
             self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', body), 400)
-        self.assertEqual(receiver.count_effects(self.store), 0)
+        self.assertEqual(count_effects(self.store), 0)
 
     def test_standalone_process_reads_protected_credential_mapping(self):
         cert = pathlib.Path(self.tmp.name) / 'cert.pem'
@@ -133,7 +157,7 @@ class ReceiverStoreTests(unittest.TestCase):
         out, err = rotated.communicate(timeout=5)
         self.assertNotIn('synthetic-rotated-key', out + err + line)
         self.assertNotIn('person@example.invalid', out + err + line)
-        self.assertEqual(receiver.count_effects(self.store), 1)
+        self.assertEqual(count_effects(self.store), 1)
 
     def test_concurrent_processes_apply_one_effect(self):
         script = """import importlib.util,sys
@@ -145,13 +169,13 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         outputs = [p.communicate(timeout=20) for p in processes]
         self.assertEqual([p.returncode for p in processes], [0] * 8)
         self.assertEqual([out.strip() for out, _ in outputs], ['200'] * 8)
-        self.assertEqual(receiver.count_effects(self.store), 1)
+        self.assertEqual(count_effects(self.store), 1)
 
     def test_checkpoint_ahead_after_crash_fails_closed(self):
         with sqlite3.connect(self.checkpoint) as db:
             db.execute('UPDATE checkpoint SET seq=seq+1')
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
-        self.assertEqual(receiver.count_effects(self.store), 0)
+        self.assertEqual(count_effects(self.store), 0)
 
     def test_example_grant_schemas(self):
         import jsonschema
@@ -179,10 +203,14 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
         self.assertFalse(self.store.exists())
 
+    def test_invalid_credential_mapping_is_rejected_before_server_start(self):
+        with self.assertRaises(ValueError):
+            receiver.create_server(('127.0.0.1', 0), '', '', self.store, self.checkpoint, ['not-a-mapping'])
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
-        self.assertEqual(receiver.count_effects(self.store), 0)
+        self.assertEqual(count_effects(self.store), 0)
 
 
 if __name__ == '__main__':
