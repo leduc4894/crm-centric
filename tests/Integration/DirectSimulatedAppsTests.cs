@@ -2,6 +2,7 @@ using Integration.Fixtures;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text;
 using Npgsql;
 using Platform.Infrastructure.Integrations;
 using Platform.Infrastructure.Persistence;
@@ -48,6 +49,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
     [Fact] public Task RestoredStaleLmsCannotReportSuccess() => SendToLms(true,true,restore:true);
     [Fact] public Task ForeignTenantCannotInspectOrTrigger() => SendToLms(false,tenantIsolation:true);
     [Fact] public Task RestrictedProducerAtomicallyCommitsIntent() => SendToLms(false,restrictedProducer:true);
+    [Fact] public Task CredentialAndPayloadNeverAppearInSecretStoreLogs() => SendToLms(false,verifyLogs:true);
     [Fact] public Task RestrictedProducerRollbackRemovesBusinessAndIntent() => SendToLms(false,restrictedProducer:true,rollbackProducer:true);
     [Theory]
     [InlineData(true)]
@@ -76,7 +78,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         command.Parameters.AddWithValue(tenant);Assert.Equal(1L,await command.ExecuteScalarAsync());
     }
 
-    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false,bool restrictedProducer=false,bool rollbackProducer=false)
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false,bool restrictedProducer=false,bool rollbackProducer=false,bool verifyLogs=false)
     {
         await using var server = new SimulatedLmsProcessFixture(dropFirstAck,proxyMode); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
@@ -131,7 +133,13 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
                 if(rollbackProducer)return;
             }
             using var keyReader = await fixture.CreateOutboundReaderAsync(tenant,connection,reference,server.Credential);
-            var store = new OpenBaoDirectSecretStore(keyReader,tenant,connection,"outbound-api-key",new SafeLogger());
+            var log=new SafeLogger();
+            var store = new OpenBaoDirectSecretStore(keyReader,tenant,connection,"outbound-api-key",log);
+            if(verifyLogs)
+            {
+                var invalid=await store.ReadAsync(Guid.Empty,default);Assert.Equal(SecretStatus.Denied,invalid.Status);
+                Assert.Contains(log.Messages,message=>message.Contains("SECRET_REFERENCE_INVALID",StringComparison.Ordinal));
+            }
             var cs = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=worker, Password=password }.ConnectionString;
             await using var source = NpgsqlDataSource.Create(cs);
             await using(var c = await source.OpenConnectionAsync()) await DirectActionWorkerRoleGrants.ValidateSelfAsync(c, default);
@@ -203,6 +211,12 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
                 Assert.Single(evidence.Select(e=>e.Digest).Distinct());
             }
             Assert.Equal("succeeded",result.Status); Assert.Equal(1,await server.EffectCountAsync());
+            if(verifyLogs)
+            {
+                var secret=Encoding.ASCII.GetString(server.Credential);
+                Assert.False(log.Messages.Any(message=>message.Contains(secret,StringComparison.Ordinal)),"credential appeared in secret-store logs");
+                Assert.False(log.Messages.Any(message=>message.Contains("person@example.invalid",StringComparison.Ordinal)),"payload appeared in secret-store logs");
+            }
         }
         finally { await fixture.DisposeAsync(); }
     }
@@ -213,7 +227,8 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
     private sealed class SafeLogger : ILogger<OpenBaoDirectSecretStore>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel level) => false;
-        public void Log<TState>(LogLevel level,EventId id,TState state,Exception? error,Func<TState,Exception?,string> formatter) { }
+        internal List<string> Messages { get; } = new();
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level,EventId id,TState state,Exception? error,Func<TState,Exception?,string> formatter) { Messages.Add(formatter(state,error)); }
     }
 }
