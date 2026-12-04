@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crm.example.invalid/examples/trading-data.schema.json",
+  "title": "Synthetic trading threshold data",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["email", "lot"],
+  "properties": {
+    "email": {"type": "string", "format": "email", "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"},
+    "lot": {"type": "number"}
+  }
+}

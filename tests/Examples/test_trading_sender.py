@@ -67,6 +67,19 @@ class TradingSenderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent insecurely'), 1)
 
+    def test_example_schemas_validate_synthetic_data(self):
+        import jsonschema
+        root = PATH.parents[1] / 'contracts'
+        envelope = json.loads((root / 'trading-event.schema.json').read_text())
+        data_schema = json.loads((root / 'trading-data.schema.json').read_text())
+        jsonschema.Draft202012Validator.check_schema(envelope)
+        jsonschema.Draft202012Validator.check_schema(data_schema)
+        event = json.loads(self.body)
+        jsonschema.validate(event, envelope)
+        jsonschema.validate(event['data'], data_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({'email': 'person@example.invalid', 'lot': 'ten'}, data_schema)
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 
