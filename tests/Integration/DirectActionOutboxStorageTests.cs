@@ -69,6 +69,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     [InlineData("platform.claim_direct_action(uuid,text,integer)")]
     [InlineData("platform.read_direct_action_lease(uuid,uuid,uuid)")]
     [InlineData("platform.permit_direct_action(uuid,uuid,uuid)")]
+    [InlineData("platform.permit_direct_action_permanent_v1(uuid,uuid,uuid)")]
     [InlineData("platform.set_direct_action_grant(uuid,uuid,integer,boolean,uuid)")]
     [InlineData("platform.unchecked_permit_direct_action(uuid,uuid,uuid)")]
     public async Task ApplicationRoleCannotGainActionAuthorityFunctions(string signature)

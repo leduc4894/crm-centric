@@ -14,7 +14,7 @@ namespace Integration;
 
 public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixture(durableCommits: true)
 {
-    private async Task<(Guid connection, Guid action)> Seed(bool grant=true, bool enqueue=true)
+    private async Task<(Guid connection, Guid action)> Seed(bool grant=true, bool enqueue=true, bool permanent=false)
     {
         var connection=Guid.NewGuid(); var action=Guid.NewGuid();
         await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
@@ -24,11 +24,14 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
             "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')",
             "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,$3,'active')"
         };
+        if(permanent) statements[1]=statements[1].Replace("input_schema,output_schema) VALUES($1,$2,1,'POST','/receive','/email','{}','{}')", "input_schema,output_schema,permanent_dedup_v1) VALUES($1,$2,1,'POST','/receive','/email','{}','{}',true)");
         foreach(var sql in statements) { await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);if(sql.Contains("$3"))cmd.Parameters.AddWithValue(Guid.NewGuid());await cmd.ExecuteNonQueryAsync(); }
         await Authorize(c,tx,tenant,db.MigrationRole);
         if(grant) await Grant(c,tx,tenant,connection,true);
+        if(permanent) { await using var open=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready",c,tx);await open.ExecuteNonQueryAsync(); }
         if(enqueue) await using(var cmd=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c3ludGhldGlj')",c,tx))
         {foreach(var value in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})cmd.Parameters.AddWithValue(value); Assert.Equal("created",await cmd.ExecuteScalarAsync());}
+        if(permanent) { await using var close=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox ENABLE TRIGGER fence_permanent_dedup_until_ready",c,tx);await close.ExecuteNonQueryAsync(); }
         await tx.CommitAsync();return(connection,action);
     }
     private static async Task Authorize(NpgsqlConnection c,NpgsqlTransaction tx,Guid t,string login)
@@ -54,6 +57,35 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenantId);
         await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx);foreach(var value in new[]{tenantId,action,lease})cmd.Parameters.AddWithValue(value);
         var status=(string)(await cmd.ExecuteScalarAsync())!;await tx.CommitAsync();return status;
+    }
+    [Fact] public async Task OldWorkerCannotPermitPermanentAction()
+    {
+        var (_, action)=await Seed(permanent:true); var lease=await Claim(action);
+        Assert.Equal("capability_required",await Permit(action,lease,tenant));
+        Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync(); await using var tx=await c.BeginTransactionAsync(); await Tenant(c,tx,tenant);
+        await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+        foreach(var value in new[]{tenant,action,lease}) cmd.Parameters.AddWithValue(value);
+        Assert.Equal("permitted",await cmd.ExecuteScalarAsync()); await tx.CommitAsync();
+        Assert.Equal(1,await Count("integration.direct_action_attempt",tenant));
+    }
+    [Fact] public async Task PermanentPermitCannotUpgradeFiniteActionOrCrossTenant()
+    {
+        var (_,action)=await Seed();var lease=await Claim(action);
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        await using(var tx=await c.BeginTransactionAsync())
+        {
+            await Tenant(c,tx,tenant);await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+            foreach(var value in new[]{tenant,action,lease})cmd.Parameters.AddWithValue(value);
+            Assert.Equal("capability_required",await cmd.ExecuteScalarAsync());await tx.CommitAsync();
+        }
+        await using(var tx=await c.BeginTransactionAsync())
+        {
+            await Tenant(c,tx,other);await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action_permanent_v1($1,$2,$3)",c,tx);
+            foreach(var value in new[]{other,action,lease})cmd.Parameters.AddWithValue(value);
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>cmd.ExecuteScalarAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,error.SqlState);
+        }
+        Assert.Equal(0,await Count("integration.direct_action_attempt",tenant));
     }
     [Fact] public async Task WorkerRecoversExpiredSendingWithoutIssuingAnotherPermit()
     {
