@@ -2,9 +2,11 @@
 
 Status: **IN PROGRESS**; neither Wave 3 exit nor P0 acceptance is established.
 
-Baseline 2026-12-04: branch `wave-3`, source `e7d6e641a5d84d7f229c002196a4dab487acde18`; locally recorded `origin/main` is `dd5dca5720ee6ddea0dc005ccad2be6b93b151a6`. The actual target/base and remote state are **BASE_UNVERIFIED**; no fetch was performed. Pre-existing untracked Plan 5–7 plans and handoffs were preserved. The tracked workspace was clean at baseline. Previous results are tied to their original revisions in [Plan 5 evidence](24-WAVE-3-PLAN-5-EVIDENCE.md) and [Plan 6 evidence](26-WAVE-3-PLAN-6-EVIDENCE.md), not this candidate.
+Baseline 2026-12-04: branch `wave-3`, source `e7d6e641a5d84d7f229c002196a4dab487acde18`; locally recorded `origin/main` is `dd5dca5720ee6ddea0dc005ccad2be6b93b151a6`. At that baseline, the actual target/base and remote state were **BASE_UNVERIFIED**; no fetch was performed. Pre-existing untracked Plan 5–7 plans and handoffs were preserved. The tracked workspace was clean at baseline. Previous results are tied to their original revisions in [Plan 5 evidence](24-WAVE-3-PLAN-5-EVIDENCE.md) and [Plan 6 evidence](26-WAVE-3-PLAN-6-EVIDENCE.md), not this candidate.
 
-| Finding from Plans 1–6 | Plan 7 work | Status |
+The following table records the initial baseline status; see the dated continuation below for subsequent results and current open gates.
+
+| Finding from Plans 1–6 | Plan 7 work | Baseline status |
 | --- | --- | --- |
 | Actual-base compatibility and consumers | Task 5 | OPEN |
 | Finite receiver dedup and uncertain sends | Task 2 | BLOCKED: [ADR-030 analysis](../architecture/20-ADR-030-FINITE-RECEIVER-FENCING-DRAFT.md); no verified receiver fence or restore continuity, existing fail-closed behavior retained |
@@ -25,7 +27,7 @@ User requested investigation and implementation of finite-retention retry only i
 - `npm test --workspace @crm-centric/crm-web -- src/contacts/ContactShell.test.tsx` with pinned Node 24.22.2 and `LD_LIBRARY_PATH=/tmp/crm-contract-lib`: PASS 19. An earlier Node 26 run also passed 19 but is not pinned-toolchain evidence.
 - Initial full contract discovery used default Node without `libatomic.so.1` and reported failures; full output and final result require review. A pinned-toolchain direct contract run and CI test discovery were started separately. Results are not assumed.
 
-Remaining: complete Task 3 crash/restart and slow sender tests and any safe implementation; complete Task 4 exact date cases; run exact-candidate full suite and contract/SDK checks; obtain actual-base review and independent contract/security review; provide worker provisioning, hosted CI and remote E2E/restore evidence. Plan 7, Wave 3 exit, production release and P0 remain OPEN. No remote or hosted evidence is inferred from local tests.
+At this 2026-12-04 checkpoint, remaining work included Task 3 crash/restart and slow sender tests and any safe implementation; complete Task 4 exact date cases; run exact-candidate full suite and contract/SDK checks; obtain actual-base review and independent contract/security review; provide worker provisioning, hosted CI and remote E2E/restore evidence. Plan 7, Wave 3 exit, production release and P0 remain OPEN. No remote or hosted evidence is inferred from local tests.
 
 ### Additional results and unresolved gate
 
