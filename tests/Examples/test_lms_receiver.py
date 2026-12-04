@@ -1,5 +1,8 @@
 import concurrent.futures
 import importlib.util
+import json
+import os
+import sys
 import http.client
 import ssl
 import subprocess
@@ -88,6 +91,32 @@ class ReceiverStoreTests(unittest.TestCase):
                      b'{"email":"bad","courseId":"c"}']:
             self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', body), 400)
         self.assertEqual(receiver.count_effects(self.store), 0)
+
+    def test_standalone_process_reads_protected_credential_mapping(self):
+        cert = pathlib.Path(self.tmp.name) / 'cert.pem'
+        key = pathlib.Path(self.tmp.name) / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mapping = pathlib.Path(self.tmp.name) / 'credentials.json'
+        mapping.write_text(json.dumps({'synthetic-process-key': 'tenant-a'}))
+        mapping.chmod(0o600)
+        config = pathlib.Path(self.tmp.name) / 'config.json'
+        config.write_text(json.dumps({'store': str(self.store), 'checkpoint': str(self.checkpoint), 'certificate': str(cert), 'private_key': str(key), 'credentials_file': str(mapping), 'host': '127.0.0.1', 'port': 0}))
+        process = subprocess.Popen([sys.executable, str(PATH), 'serve', '--config', str(config)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        line = process.stdout.readline().strip()
+        self.assertTrue(line.startswith('READY '), line)
+        port = int(line.split()[1])
+        client = http.client.HTTPSConnection('localhost', port, context=ssl.create_default_context(cafile=str(cert)))
+        client.request('POST', '/actions/grant', self.body, {'X-API-Key': 'synthetic-process-key', 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
+        response = client.getresponse()
+        self.assertEqual(response.status, 200)
+        response.read()
+        client.close()
+        process.terminate()
+        out, err = process.communicate(timeout=5)
+        self.assertNotIn('synthetic-process-key', out + err + line)
+        self.assertNotIn('person@example.invalid', out + err + line)
+        self.assertEqual(receiver.count_effects(self.store), 1)
 
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()

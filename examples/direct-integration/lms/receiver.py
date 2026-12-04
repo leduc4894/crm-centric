@@ -140,3 +140,38 @@ def create_server(address, cert, private_key, store, checkpoint, credentials):
     context.load_cert_chain(cert, private_key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     return server
+
+
+def main(argv=None):
+    import argparse
+    import stat
+    import sys
+    parser = argparse.ArgumentParser(description='Synthetic LMS receiver')
+    parser.add_argument('command', choices=('initialize', 'serve'))
+    parser.add_argument('--config', required=True)
+    args = parser.parse_args(argv)
+    try:
+        with open(args.config, encoding='utf-8') as stream:
+            config = json.load(stream, object_pairs_hook=_unique)
+        if args.command == 'initialize':
+            initialize(config['store'], config['checkpoint'])
+            print('INITIALIZED', flush=True)
+            return 0
+        descriptor = os.open(config['credentials_file'], os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, 'r', encoding='utf-8') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+                raise ValueError('invalid credential permissions')
+            credentials = json.load(stream, object_pairs_hook=_unique)
+        server = create_server((config['host'], config['port']), config['certificate'], config['private_key'], config['store'], config['checkpoint'], credentials)
+        print('READY', server.server_port, flush=True)
+        with server:
+            server.serve_forever()
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        print(json.dumps({'reason': 'RECEIVER_FAILED', 'correlationId': str(uuid.uuid4())}), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
