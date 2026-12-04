@@ -475,8 +475,8 @@ def contact_consumers_passed(returncode, output):
 # This is a reviewed breaking result, not compatibility or independent policy enforcement.
 DIRECT_REVIEW_BASE = 'dd5dca5720ee6ddea0dc005ccad2be6b93b151a6'
 DIRECT_REVIEW_CONTRACTS = '8829dfe8d6aec44c04872ebbae7219720349c9f8a343fbf8c144b2ba20e8bed8'
-DIRECT_REVIEW_EVIDENCE = '4975ba491276100017236dddd4dae8fe053840cb4593613015e60d3d609ab73f'
-DIRECT_REVIEW_SOURCE = '84cd98ca2efa9683ec150002b74b9e11bf2d95e200f6a6396a132963a5f8cd2b'
+DIRECT_REVIEW_EVIDENCE = '35f24ba8be8e40aad4ff22b6aa35687e6e353364b0ac097bf56699337adb455d'
+DIRECT_REVIEW_SOURCE = 'c8c1fa25e501abc18e50abe98fd54e3a31d0288d1fef0be36a60b2bb0ce988ec'
 DIRECT_REVIEW_FINDINGS = '91e27abc4d41f60940b84f512243af9ceec727a1d3f8e5eea47081f29bcf56a9'
 
 def direct_contract_digest(repo):
