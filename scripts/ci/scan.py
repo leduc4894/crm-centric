@@ -336,7 +336,7 @@ def candidate_tree(root, run):
         expected[name]=object_id
     with tempfile.TemporaryDirectory(prefix='ci-tree-') as directory:
         target=Path(directory)
-        with private_command(['/usr/bin/git','-C',str(root),'archive','--format=tar',run.candidate_sha]) as result:
+        with private_command(['/usr/bin/git','-C',str(root),'archive','--format=tar',run.candidate_sha], max_stdout_bytes=128*1024*1024) as result:
             try:
                 with tarfile.open(result.stdout) as archive:
                     files=set()

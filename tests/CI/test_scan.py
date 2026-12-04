@@ -130,6 +130,13 @@ class SafeExecutionTests(unittest.TestCase):
             self.assertEqual(0o600,path.stat().st_mode & 0o777)
         self.assertFalse(path.exists())
 
+    def test_private_stdout_limit_remains_enforced(self):
+        command = ['/usr/bin/python3', '-c', "print('12345')"]
+        with self.assertRaises(SafeProcessError):
+            with private_command(command, max_stdout_bytes=4): pass
+        with self.assertRaises(SafeProcessError):
+            with private_command(command, max_stdout_bytes=129 * 1024 * 1024): pass
+
     def test_missing_scanner_and_timeout_are_safe(self):
         for cmd, timeout in [(['/no/scanner'],1),(['/usr/bin/python3','-c','import time; time.sleep(5)'],0.01)]:
             with self.assertRaises(SafeProcessError) as failure:
@@ -206,6 +213,22 @@ class SafeExecutionTests(unittest.TestCase):
             manifest['dependencies']['extra']='1.0.0'
             (root/'workspace/package.json').write_text(json.dumps(manifest))
             with scan.dependency_inputs(root) as inputs: self.assertIn('CI_UNLOCKED_DEPENDENCIES',inputs.gaps)
+
+    def test_candidate_archive_can_contain_more_than_32_mib_in_multiple_safe_files(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for args in [['init', '-q'], ['config', 'user.name', 'test'], ['config', 'user.email', 'test@example.invalid']]:
+                subprocess.run(['/usr/bin/git', '-C', str(root), *args], check=True, capture_output=True)
+            for name in ('one.bin', 'two.bin'):
+                with (root / name).open('wb') as output:
+                    output.truncate(17 * 1024 * 1024)
+            subprocess.run(['/usr/bin/git', '-C', str(root), 'add', '.'], check=True, capture_output=True)
+            subprocess.run(['/usr/bin/git', '-C', str(root), 'commit', '-qm', 'fixture'], check=True, capture_output=True)
+            sha = subprocess.check_output(['/usr/bin/git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+            with scan.candidate_tree(root, RunIdentity('42', '1', sha, sha, None)) as tree:
+                self.assertEqual((tree / 'one.bin').stat().st_size, 17 * 1024 * 1024)
+                self.assertEqual((tree / 'two.bin').stat().st_size, 17 * 1024 * 1024)
 
     def test_candidate_archive_does_not_follow_untracked_or_symlink_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
