@@ -79,7 +79,13 @@ def verify_provenance(record, target, context, reader, occurrences):
         name = target.contract_path.removeprefix('docs/contracts/')
         if name not in allowed or target.contract_path != 'docs/contracts/' + name:
             return False
-        if (not isinstance(record, dict) or finding_id(record) != target.finding_id
+        if not isinstance(record, dict) or len(record) > 32:
+            return False
+        # Native scanner JSON cannot contain NaN/Infinity or unbounded records.
+        encoded_record = json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        if len(encoded_record.encode('utf-8')) > 65_536:
+            return False
+        if (finding_id(record) != target.finding_id
                 or record.get('Commit') != target.commit or record.get('File') != target.document_path
                 or record.get('RuleID') != 'generic-api-key' or record.get('Secret') != 'REDACTED'):
             return False

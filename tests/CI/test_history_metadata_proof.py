@@ -75,6 +75,12 @@ class HistoryMetadataProofTests(unittest.TestCase):
         self.assertFalse(self.verify(reader=OutOfRange(self.commit,self.reader.objects)))
         self.assertFalse(self.verify(count=0))
 
+    def test_nonfinite_native_record_is_not_valid_scanner_evidence(self):
+        row={**self.record,'Entropy':float('nan')}
+        self.assertFalse(self.verify(row,replace(self.target,finding_id=finding_id(row))))
+        oversized={**self.record,'Description':'x'*65_537}
+        self.assertFalse(self.verify(oversized,replace(self.target,finding_id=finding_id(oversized))))
+
     def test_invalid_ranges_paths_and_missing_objects_stay_blocked(self):
         for field,value in [('StartColumn',0),('EndColumn',9999),('StartLine',True),('EndLine',4)]:
             row={**self.record,field:value};self.assertFalse(self.verify(row,replace(self.target,finding_id=finding_id(row))))
