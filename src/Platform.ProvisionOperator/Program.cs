@@ -7,6 +7,9 @@ using Platform.Infrastructure.Configuration;
 using Platform.Infrastructure.Observability;
 using Platform.Infrastructure.Secrets;
 
+if (args.Length > 0 && args[0] == "action-worker-scope")
+    return await DirectActionWorkerScopeCommand.RunAsync(args);
+
 var correlation = Guid.NewGuid();
 try
 {

@@ -56,6 +56,53 @@ public sealed class DirectActionSecurityStorageTests() : DefinitionEndpointFixtu
         await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx);foreach(var value in new[]{tenantId,action,lease})cmd.Parameters.AddWithValue(value);
         var status=(string)(await cmd.ExecuteScalarAsync())!;await tx.CommitAsync();return status;
     }
+    [Fact]
+    public async Task ScopeRevokeAndRegrantCannotReviveOldLeaseOrCancelCommittedPermit()
+    {
+        var (_, action) = await Seed();
+        var (_, inFlight) = await Seed();
+        var worker = "scope_worker_" + Guid.NewGuid().ToString("N"); var actor = "scope_actor_" + Guid.NewGuid().ToString("N"); var password = Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(db.AdminConnectionString))
+        { await admin.OpenAsync(); await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE {PostgresFixture.Quote(worker)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; CREATE ROLE {PostgresFixture.Quote(actor)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(worker)}, {PostgresFixture.Quote(actor)}"); }
+        await using (var owner = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await owner.OpenAsync();
+            await PostgresFixture.ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(worker)}, {PostgresFixture.Quote(actor)}; GRANT EXECUTE ON FUNCTION platform.set_direct_action_worker_scope(uuid,text,boolean,uuid) TO {PostgresFixture.Quote(actor)}; GRANT EXECUTE ON FUNCTION platform.list_direct_action_worker_tenants(uuid,integer),platform.claim_direct_action(uuid,text,integer),platform.read_direct_action_lease(uuid,uuid,uuid),platform.read_direct_action_contract(uuid,uuid,uuid),platform.read_direct_action_attempt_context(uuid,uuid,uuid),platform.permit_direct_action_permanent_v1(uuid,uuid,uuid),platform.permit_direct_action(uuid,uuid,uuid),platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid),platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid),platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid),platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid),platform.recover_direct_action(uuid,uuid),platform.recover_direct_action_batch(uuid,integer) TO {PostgresFixture.Quote(worker)}");
+            await using var tx=await owner.BeginTransactionAsync(); await Tenant(owner,tx,tenant);
+            await using var seed=new NpgsqlCommand("INSERT INTO integration.direct_action_scope_operator(tenant_id,login_oid,login_name) SELECT $1,oid,rolname FROM pg_roles WHERE rolname=$2",owner,tx);seed.Parameters.AddWithValue(tenant);seed.Parameters.AddWithValue(actor);await seed.ExecuteNonQueryAsync();await tx.CommitAsync();
+        }
+        var opString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = actor, Password = password }.ConnectionString;
+        var workerString = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username = worker, Password = password }.ConnectionString;
+        async Task Scope(bool enabled)
+        {
+            await using var c=new NpgsqlConnection(opString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT platform.set_direct_action_worker_scope($1,$2,$3,$4)",c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(worker);cmd.Parameters.AddWithValue(enabled);cmd.Parameters.AddWithValue(Guid.NewGuid());await cmd.ExecuteNonQueryAsync();await tx.CommitAsync();
+        }
+        async Task<Guid> WorkerClaim()
+        {
+            await using var c=new NpgsqlConnection(workerString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT action_id,lease_token FROM platform.claim_direct_action($1,'scope-test',60)",c,tx);cmd.Parameters.AddWithValue(tenant);
+            await using var reader=await cmd.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());var id=reader.GetGuid(0);var token=reader.GetGuid(1);await reader.DisposeAsync();await tx.CommitAsync();return token;
+        }
+        async Task<string> WorkerPermit(Guid id,Guid lease)
+        {
+            await using var c=new NpgsqlConnection(workerString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);
+            await using var cmd=new NpgsqlCommand("SELECT status FROM platform.permit_direct_action($1,$2,$3)",c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(id);cmd.Parameters.AddWithValue(lease);var result=(string)(await cmd.ExecuteScalarAsync())!;await tx.CommitAsync();return result;
+        }
+        await Scope(true);
+        // Seed order determines which action the SQL claim chooses; use the leased id, not an assumed order.
+        await using var firstConnection=new NpgsqlConnection(workerString);await firstConnection.OpenAsync();Guid firstId,firstLease;
+        await using (var tx=await firstConnection.BeginTransactionAsync())
+        { await Tenant(firstConnection,tx,tenant);await using var cmd=new NpgsqlCommand("SELECT action_id,lease_token FROM platform.claim_direct_action($1,'scope-test',60)",firstConnection,tx);cmd.Parameters.AddWithValue(tenant);await using var row=await cmd.ExecuteReaderAsync();Assert.True(await row.ReadAsync());firstId=row.GetGuid(0);firstLease=row.GetGuid(1);await row.DisposeAsync();await tx.CommitAsync(); }
+        Assert.Equal("permitted",await WorkerPermit(firstId,firstLease));
+        var remaining = firstId == action ? inFlight : action; var oldLease = await WorkerClaim();
+        await Scope(false); await Scope(true);
+        Assert.Equal("unavailable",await WorkerPermit(remaining,oldLease));
+        var newLease=await WorkerClaim();Assert.NotEqual(oldLease,newLease);Assert.Equal("permitted",await WorkerPermit(remaining,newLease));
+        await using var verify=new NpgsqlConnection(db.MigrationConnectionString);await verify.OpenAsync();await using var verifyTx=await verify.BeginTransactionAsync();await Tenant(verify,verifyTx,tenant);
+        await using var query=new NpgsqlCommand("SELECT state FROM integration.direct_action_outbox WHERE tenant_id=$1 AND id=$2",verify,verifyTx);query.Parameters.AddWithValue(tenant);query.Parameters.AddWithValue(firstId);Assert.Equal("sending",await query.ExecuteScalarAsync());
+    }
+
     [Fact] public async Task PermanentCatalogCanEnqueueWithoutFixtureOverride()
     {
         var (_,action)=await Seed(permanent:true);

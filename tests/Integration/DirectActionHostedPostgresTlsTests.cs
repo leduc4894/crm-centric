@@ -53,6 +53,10 @@ internal sealed class DirectActionHostedTlsFixture : IAsyncDisposable
         return new(pg, dir, caPath, wrongPath);
     }
 
+    internal string ContainerConnectionString => container.GetConnectionString();
+    internal string TrustedCa => trustedCa;
+    internal string DirectoryPath => directory;
+
     public async Task AssertHostConnectsWithVerifiedServerAsync()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => RunHostAsync("localhost", trustedCa));
