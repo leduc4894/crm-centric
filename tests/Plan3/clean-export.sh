@@ -4,7 +4,7 @@
 # The export contains exactly the tracked content of one commit: it is produced
 # with `git archive <sha>`, so it has no Git history of its own, no local tool
 # artifacts and no build output. The trusted base revision is resolved through a
-# read-only Git object context (`objects/info/alternates`) that points at the
+# alternate Git object context (`objects/info/alternates`) that points at the
 # object store of the local clone. Nothing is fetched from a remote, and a
 # revision that the local clone does not have fails closed instead of turning
 # into an empty baseline.
@@ -134,12 +134,13 @@ trap cleanup EXIT
 git -C "$root" archive --format=tar "$sha" | tar -x -C "$target" ||
   closed_error PLAN3_EXPORT_ARCHIVE_FAILED "the commit could not be exported" 1
 
-# Read-only Git object context: the export can resolve revisions that the local
-# clone already has, and it cannot create or change any object.
-mkdir -p "$target/.git/objects/info" "$target/.git/refs/heads"
-printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n' > "$target/.git/config"
-printf '%s\n' "$sha" > "$target/.git/HEAD"
-printf '%s/objects\n' "$git_dir" > "$target/.git/objects/info/alternates"
+# Resolve objects from the local clone and create an index only in the export.
+# Alternates is not an operating-system read-only sandbox.
+# This helper belongs to the invoking harness, like scratch-cleanup above.
+# Historical commits can therefore be exported even before the helper existed.
+. "$root/scripts/lib/export-git-context.sh"
+prepare_export_git_context "$target" "$sha" "$git_dir" ||
+  closed_error PLAN3_EXPORT_ARCHIVE_FAILED "the export Git context could not be prepared" 1
 
 # The pinned local tool artifacts are not committed; copy them in unchanged.
 mkdir -p "$target/.local/plan3-tools"

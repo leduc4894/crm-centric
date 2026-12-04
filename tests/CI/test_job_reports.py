@@ -9,6 +9,33 @@ from unittest.mock import patch
 from scripts.ci.summary import RunIdentity, ReportError
 
 class JobReportTests(unittest.TestCase):
+    def test_clean_export_git_context_tracks_commit_and_detects_drift(self):
+        import io, subprocess, tarfile
+        root = Path(__file__).resolve().parents[2]
+        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+        git_dir = subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], cwd=root, text=True).strip()
+        archive = subprocess.check_output(['git', 'archive', sha], cwd=root)
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory)
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(export, filter='data')
+            helper = root / 'scripts/lib/export-git-context.sh'
+            result = subprocess.run(['bash', '-c', '. "$1"; prepare_export_git_context "$2" "$3" "$4"',
+                                     'test', str(helper), str(export), sha, git_dir], capture_output=True)
+            self.assertEqual(0, result.returncode)
+            tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=export)
+            expected = subprocess.check_output(['git', 'ls-tree', '-rz', '--name-only', sha], cwd=root)
+            self.assertEqual(set(expected.split(b'\0')), set(tracked.split(b'\0')))
+            actual_tree = subprocess.check_output(['git', 'write-tree'], cwd=export, text=True).strip()
+            expected_tree = subprocess.check_output(['git', 'rev-parse', sha + '^{tree}'], cwd=root, text=True).strip()
+            self.assertEqual(expected_tree, actual_tree)
+            self.assertEqual('', subprocess.check_output(['git', 'status', '--porcelain'], cwd=export, text=True))
+            with (export / 'package.json').open('a') as tracked_file:
+                tracked_file.write('\n')
+            self.assertNotEqual(0, subprocess.run(['git', 'diff', '--quiet'], cwd=export).returncode)
+            (export / 'tests' / 'unreviewed-probe.py').write_text('probe\n')
+            self.assertIn('tests/unreviewed-probe.py', subprocess.check_output(['git', 'ls-files', '--others'], cwd=export, text=True))
+
     def test_unittest_report_does_not_leave_bytecode_in_discovered_tests(self):
         import os, subprocess, sys
         with tempfile.TemporaryDirectory() as directory:
