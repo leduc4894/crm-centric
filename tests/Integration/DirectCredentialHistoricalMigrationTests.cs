@@ -144,7 +144,7 @@ public sealed class DirectCredentialHistoricalMigrationTests() : DefinitionEndpo
     }
 
     [Fact]
-    public async Task ExistingEmptyLedgerUpgradesWithoutLosingApplicationGrant()
+    public async Task ExistingEmptyLedgerUpgradeRevokesGrantUntilConfiguredApplicationRoleIsRegranted()
     {
         var id=await CreateDraft();
         await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
@@ -155,6 +155,8 @@ public sealed class DirectCredentialHistoricalMigrationTests() : DefinitionEndpo
         await GrantHistoricalCredentialFunctions(c);
         await using(var drop=new NpgsqlCommand("ALTER TABLE integration.direct_credential_operations DROP COLUMN expected_version",c)) await drop.ExecuteNonQueryAsync();
         await migrator.MigrateAsync();
+        var denied = await Assert.ThrowsAsync<PostgresException>(() => Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]));
+        Assert.Equal("42501", denied.SqlState);
         await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
         var result=await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]);
         Assert.Equal("reserved",result.Status);Assert.NotNull(result.Operation);
@@ -225,6 +227,7 @@ public sealed class DirectCredentialHistoricalMigrationTests() : DefinitionEndpo
             p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options;
         await using var context=new PlatformDbContext(options);var migrator=context.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201052000_DirectCredentialLedgerHardening");
+        await GrantHistoricalCredentialFunctions(c);
         var role="ledger_forward_"+Guid.NewGuid().ToString("N");
         await using var admin=new NpgsqlConnection(db.AdminConnectionString);await admin.OpenAsync();
         await using(var create=new NpgsqlCommand($"CREATE ROLE \"{role}\" NOLOGIN",admin)) await create.ExecuteNonQueryAsync();
@@ -232,8 +235,11 @@ public sealed class DirectCredentialHistoricalMigrationTests() : DefinitionEndpo
         await migrator.MigrateAsync();
         await using var check=new NpgsqlCommand("SELECT has_function_privilege($1,'platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text)','EXECUTE')",c);
         check.Parameters.AddWithValue(role);Assert.Equal(false,await check.ExecuteScalarAsync());
+        var id=await CreateDraft();
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32]));
+        Assert.Equal("42501",denied.SqlState);
         await DatabaseRoleGrants.ApplyAsync(c,db.ApplicationRole,default);
-        var id=await CreateDraft();Assert.Equal("reserved",(await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32])).Status);
+        Assert.Equal("reserved",(await Reserve(tenant,id,"owner","inbound-hmac",Guid.NewGuid(),new byte[32])).Status);
     }
 
 }
