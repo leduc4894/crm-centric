@@ -24,9 +24,11 @@ class LeapSecondParityTests(unittest.TestCase):
             (leap_second_parity.parse_server_days, 'missing'),
             (leap_second_parity.parse_server_days, 'PositiveLeapDays = [20161231, 20161231];'),
             (leap_second_parity.parse_server_days, 'PositiveLeapDays = [20161331];'),
+            (leap_second_parity.parse_server_days, 'PositiveLeapDays = [20161231, 123];'),
             (leap_second_parity.parse_client_days, 'missing'),
             (leap_second_parity.parse_client_days, "leapDays = new Set(['2016-12-31','2016-12-31']);"),
             (leap_second_parity.parse_client_days, "leapDays = new Set(['2016-13-31']);"),
+            (leap_second_parity.parse_client_days, "leapDays = new Set(['2016-12-31','bad']);"),
         ):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parser(text)

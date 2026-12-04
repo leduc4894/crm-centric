@@ -7,7 +7,10 @@ def _days(text, table_pattern, entry_pattern, convert):
     match = re.search(table_pattern, text, re.DOTALL)
     if not match:
         raise ValueError('leap-second table not found')
-    entries = re.findall(entry_pattern, match.group(1))
+    table = match.group(1)
+    entries = re.findall(entry_pattern, table)
+    if re.sub(r'[\s,]', '', re.sub(entry_pattern, '', table)):
+        raise ValueError('invalid leap-second table entry')
     if not entries:
         raise ValueError('empty leap-second table')
     days = []
