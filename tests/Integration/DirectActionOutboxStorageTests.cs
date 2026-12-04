@@ -81,24 +81,15 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         await Assert.ThrowsAsync<InvalidOperationException>(()=>DatabaseRoleGrants.ValidateAsync(owner,db.ApplicationRole,default,requireContactSchema:true));
     }
 
-    [Fact]
-    public async Task AuthorityRollbackRefusesRemainingFunctionGrant()
+    [Theory]
+    [InlineData("20261201087300_DirectActionAuthority", "20261201087200_DirectActionLeaseRead", "DIRECT_ACTION_AUTHORITY_ROLLBACK_UNSAFE")]
+    [InlineData("20261201087400_DirectActionGrantAdmission", "20261201087300_DirectActionAuthority", "DIRECT_ACTION_ADMISSION_ROLLBACK_UNSAFE")]
+    public async Task HistoricalAuthorityRollbackRefusesRemainingFunctionGrant(string version,string previous,string reason)
     {
-        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
-        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
-        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087200_DirectActionLeaseRead"));
-        Assert.Equal("DIRECT_ACTION_WORKER_RECOVERY_ROLLBACK_UNSAFE",error.MessageText);
-    }
-
-    [Fact]
-    public async Task AdmissionRollbackRefusesRemainingFunctionGrant()
-    {
-        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
-        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole)}",owner)) await grant.ExecuteNonQueryAsync();
-        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var error=await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("20261201087300_DirectActionAuthority"));
-        Assert.Equal("DIRECT_ACTION_WORKER_RECOVERY_ROLLBACK_UNSAFE",error.MessageText);
+        await using var legacy=new LegacyActionDatabase();await legacy.StartAsync(version);
+        await using(var grant=new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.claim_direct_action(uuid,text,integer) TO {new NpgsqlCommandBuilder().QuoteIdentifier(legacy.Database.ApplicationRole)}",legacy.Owner)) await grant.ExecuteNonQueryAsync();
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>legacy.Migrator.MigrateAsync(previous));
+        Assert.Equal(reason,error.MessageText);
     }
 
     [Fact]
@@ -199,12 +190,13 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     [Fact]
     public async Task ActiveWorkBlocksRollback()
     {
-        var connection=Guid.NewGuid();await Seed(connection);
-        await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();
-        await using(var tx=await owner.BeginTransactionAsync()) {await SetTenant(owner,tx,tenant);Assert.Equal("created",(await Enqueue(owner,tx,tenant,connection,Guid.NewGuid(),Guid.NewGuid(),new byte[32])).status);await tx.CommitAsync();}
-        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var error=await Assert.ThrowsAsync<PostgresException>(()=>ctx.GetService<IMigrator>().MigrateAsync("20261201086600_DirectActionOutbox"));
-        Assert.Equal("DIRECT_ACTION_WORKER_RECOVERY_ROLLBACK_UNSAFE",error.MessageText);Assert.Equal(1,await Count("integration.direct_action_outbox",tenant));
+        await using var legacy=new LegacyActionDatabase();await legacy.StartAsync("20261201086700_DirectActionEnqueue");
+        var action=await legacy.SeedActionAsync();
+        var error=await Assert.ThrowsAsync<PostgresException>(()=>legacy.Migrator.MigrateAsync("20261201086600_DirectActionOutbox"));
+        Assert.Equal("DIRECT_ACTION_OUTBOX_ROLLBACK_UNSAFE",error.MessageText);
+        await using var tx=await legacy.Owner.BeginTransactionAsync();await SetTenant(legacy.Owner,tx,legacy.TenantId);
+        await using var check=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox WHERE (tenant_id,id)=($1,$2)",legacy.Owner,tx);
+        check.Parameters.AddWithValue(legacy.TenantId);check.Parameters.AddWithValue(action);Assert.Equal(1L,await check.ExecuteScalarAsync());
     }
 
     [Fact]

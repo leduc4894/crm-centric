@@ -132,7 +132,11 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                 if(response.StatusCode==429 || response.StatusCode is >=500 and <=599) retryStatus=response.StatusCode;
             }
             catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or UriFormatException)
-            {outcome="outcome_unknown";if(ex is HttpRequestException {Message:"DIRECT_ACTION_TIMEOUT"}) retryStatus=0;}
+            {
+                outcome="outcome_unknown";
+                if(ex is HttpRequestException {Message:"DIRECT_ACTION_TIMEOUT"} ||
+                    (permanentDedup.Value && ex is HttpRequestException {Message:"DIRECT_ACTION_TRANSPORT_FAILED"})) retryStatus=0;
+            }
             var correlation=Guid.NewGuid();
             try
             {

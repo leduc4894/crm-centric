@@ -14,9 +14,9 @@ internal sealed class PermanentReceiverProcessFixture : IAsyncDisposable
     private readonly string directory = Path.Combine(Path.GetTempPath(), "crm-receiver-" + Guid.NewGuid().ToString("N"));
     private readonly X509Certificate2 authority;
     private readonly string serverCertificate,serverKey;
-    private readonly bool firstTimeout;
-    internal PermanentReceiverProcessFixture(bool firstTimeout)
-    { this.firstTimeout=firstTimeout;authority=CreateAuthority(out serverCertificate,out serverKey); }
+    private readonly bool firstTimeout,firstDropAck;
+    internal PermanentReceiverProcessFixture(bool firstTimeout,bool firstDropAck=false)
+    { this.firstTimeout=firstTimeout;this.firstDropAck=firstDropAck;authority=CreateAuthority(out serverCertificate,out serverKey); }
     private Process? process;
     private IPEndPoint? listener;
     private string Db => Path.Combine(directory,"receiver.sqlite");
@@ -56,6 +56,7 @@ internal sealed class PermanentReceiverProcessFixture : IAsyncDisposable
         var start=new ProcessStartInfo("python3") { RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
         foreach(var arg in new[]{Script(),Db,Cert,Key})start.ArgumentList.Add(arg);
         if(firstTimeout)start.Environment["CRM_FIXTURE_FIRST_TIMEOUT"]="1";
+        if(firstDropAck)start.Environment["CRM_FIXTURE_FIRST_DROP_ACK"]="1";
         process=Process.Start(start) ?? throw new InvalidOperationException("PERMANENT_RECEIVER_START_FAILED");
         var line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
         if(line is null || !line.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(line.AsSpan(6),out var port)) throw new InvalidOperationException("PERMANENT_RECEIVER_START_FAILED");
@@ -79,7 +80,7 @@ internal sealed class PermanentReceiverProcessFixture : IAsyncDisposable
     internal async Task<(int Requests,int Effects,string ActionId)> ReadEvidenceAsync()
     {
         var start=new ProcessStartInfo("python3") { RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false };
-        start.ArgumentList.Add("-c");start.ArgumentList.Add("import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([c.execute('select count(*) from requests').fetchone()[0],c.execute('select count(*) from effects').fetchone()[0],c.execute('select action from effects').fetchone()[0]]))");start.ArgumentList.Add(Db);
+        start.ArgumentList.Add("-c");start.ArgumentList.Add("import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([c.execute('select count(*) from requests').fetchone()[0],c.execute('select count(*) from effects').fetchone()[0],c.execute(\"select coalesce((select action from effects limit 1),'')\").fetchone()[0]]))");start.ArgumentList.Add(Db);
         using var query=Process.Start(start) ?? throw new InvalidOperationException("PERMANENT_RECEIVER_EVIDENCE_UNAVAILABLE");
         var output=await query.StandardOutput.ReadToEndAsync();await query.WaitForExitAsync();
         if(query.ExitCode!=0)throw new InvalidOperationException("PERMANENT_RECEIVER_EVIDENCE_UNAVAILABLE");

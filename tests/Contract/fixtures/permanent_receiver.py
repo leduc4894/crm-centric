@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
             status = 503
         if status == 200 and prior is None and os.environ.get('CRM_FIXTURE_FIRST_TIMEOUT') == '1':
             time.sleep(12)
-        if status == 200 and self.headers.get('X-Fixture-Drop-Ack') == '1':
+        if status == 200 and (self.headers.get('X-Fixture-Drop-Ack') == '1' or (prior is None and os.environ.get('CRM_FIXTURE_FIRST_DROP_ACK') == '1')):
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             return
