@@ -132,4 +132,66 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
         }
     }
 
+    [Fact]
+    public async Task PermanentReconciliationRacingOperatorsHasOneAuditedResult()
+    {
+        const int attempts=1; const bool aged=false;
+        var action=Guid.NewGuid();var connection=Guid.NewGuid();
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();
+            await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}
+            foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')", "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,permanent_dedup_v1) VALUES($1,$2,1,'POST','/receive','/email','{}','{}',true)", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+            {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+            await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+            await using(var open=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await open.ExecuteNonQueryAsync();
+            await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c2VjcmV0')",c,tx)){foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+            await using(var close=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox ENABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await close.ExecuteNonQueryAsync();
+            for(var i=1;i<=attempts;i++) {await using var attempt=new NpgsqlCommand("INSERT INTO integration.direct_action_attempt(tenant_id,action_id,attempt,permit_id,created_at) VALUES($1,$2,$3,gen_random_uuid(),clock_timestamp()-make_interval(hours=>$4))",c,tx);attempt.Parameters.AddWithValue(tenant);attempt.Parameters.AddWithValue(action);attempt.Parameters.AddWithValue(i);attempt.Parameters.AddWithValue(aged?25:0);await attempt.ExecuteNonQueryAsync();}
+            await using(var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='outcome_unknown' WHERE tenant_id=$1 AND id=$2",c,tx)){mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();}
+            await tx.CommitAsync();
+        }
+        var path=$"/api/v1/integrations/actions/{action:D}/reconciliation";
+        const string body="{\"outcome\":\"confirmed_not_applied\",\"reason\":\"Verified with receiver\"}";
+        var key1=Guid.NewGuid().ToString("D");var key2=Guid.NewGuid().ToString("D");
+        var results=await Task.WhenAll(Send(HttpMethod.Post,path,body,match:["\"v2\""],idempotencyKeys:[key1],scope:"integrations.install"),Send(HttpMethod.Post,path,body,match:["\"v2\""],idempotencyKeys:[key2],scope:"integrations.install"));
+        using var first=results[0];using var second=results[1];
+        Assert.Equal(1,results.Count(r=>r.StatusCode==HttpStatusCode.OK));Assert.Equal(1,results.Count(r=>r.StatusCode==HttpStatusCode.PreconditionFailed));
+        var winner=first.StatusCode==HttpStatusCode.OK?key1:key2;
+        using var duplicate=await Send(HttpMethod.Post,path,body,match:["\"v2\""],idempotencyKeys:[winner],scope:"integrations.install");Assert.Equal(HttpStatusCode.OK,duplicate.StatusCode);
+        Assert.Equal(1,await Count("integration.direct_action_reconciliation",tenant));
+    }
+
+    [Fact]
+    public async Task PermanentReconciliationWaitsForCredentialRotationAndFailsClosed()
+    {
+        const int attempts=1; const bool aged=false;
+        var action=Guid.NewGuid();var connection=Guid.NewGuid();
+        await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();
+            await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}
+            foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'fixture','https://example.test','active')", "INSERT INTO integration.direct_action_catalog(tenant_id,connection_id,schema_version,method,path,email_pointer,input_schema,output_schema,permanent_dedup_v1) VALUES($1,$2,1,'POST','/receive','/email','{}','{}',true)", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',1,gen_random_uuid(),'active')"})
+            {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+            await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
+            await using(var open=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await open.ExecuteNonQueryAsync();
+            await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c2VjcmV0')",c,tx)){foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+            await using(var close=new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox ENABLE TRIGGER fence_permanent_dedup_until_ready",c,tx))await close.ExecuteNonQueryAsync();
+            for(var i=1;i<=attempts;i++) {await using var attempt=new NpgsqlCommand("INSERT INTO integration.direct_action_attempt(tenant_id,action_id,attempt,permit_id,created_at) VALUES($1,$2,$3,gen_random_uuid(),clock_timestamp()-make_interval(hours=>$4))",c,tx);attempt.Parameters.AddWithValue(tenant);attempt.Parameters.AddWithValue(action);attempt.Parameters.AddWithValue(i);attempt.Parameters.AddWithValue(aged?25:0);await attempt.ExecuteNonQueryAsync();}
+            await using(var mark=new NpgsqlCommand("UPDATE integration.direct_action_outbox SET state='outcome_unknown' WHERE tenant_id=$1 AND id=$2",c,tx)){mark.Parameters.AddWithValue(tenant);mark.Parameters.AddWithValue(action);await mark.ExecuteNonQueryAsync();}
+            await tx.CommitAsync();
+        }
+        await using var blocker=new NpgsqlConnection(db.MigrationConnectionString);await blocker.OpenAsync();await using var rotationTx=await blocker.BeginTransactionAsync();
+        await using(var setting=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",blocker,rotationTx)){setting.Parameters.AddWithValue(tenant.ToString());await setting.ExecuteNonQueryAsync();}
+        foreach(var sql in new[]{"SELECT version FROM integration.direct_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE", "INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) SELECT tenant_id,connection_id,reference_id,gen_random_uuid(),'fixture','fixture',slot,decode(repeat('00',32),'hex'),1,'published' FROM integration.direct_credential_bindings WHERE tenant_id=$1 AND connection_id=$2 AND slot='outbound-api-key'", "UPDATE integration.direct_credential_bindings SET status='revoked' WHERE tenant_id=$1 AND connection_id=$2 AND slot='outbound-api-key'", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,status) VALUES($1,$2,'outbound-api-key',2,gen_random_uuid(),'active')", "UPDATE integration.direct_connections SET version=version+1 WHERE tenant_id=$1 AND id=$2"})
+        {await using var cmd=new NpgsqlCommand(sql,blocker,rotationTx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
+        var path=$"/api/v1/integrations/actions/{action:D}/reconciliation";
+        var pending=Send(HttpMethod.Post,path,"{\"outcome\":\"confirmed_not_applied\",\"reason\":\"Verified\"}",match:["\"v2\""],idempotencyKeys:[Guid.NewGuid().ToString("D")],scope:"integrations.install");
+        await using var observer=new NpgsqlConnection(db.AdminConnectionString);await observer.OpenAsync();var until=DateTime.UtcNow.AddSeconds(10);var blocked=false;
+        while(DateTime.UtcNow<until) {await using var q=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))",observer);q.Parameters.AddWithValue(blocker.ProcessID);if((bool)(await q.ExecuteScalarAsync())!){blocked=true;break;}Assert.False(pending.IsCompleted);await Task.Delay(20);}
+        Assert.True(blocked);await rotationTx.CommitAsync();
+        using var response=await pending;await Problem(response,HttpStatusCode.Conflict,"CONNECTION_INACTIVE");
+        Assert.Equal(0,await Count("integration.direct_action_reconciliation",tenant));
+    }
+
 }
