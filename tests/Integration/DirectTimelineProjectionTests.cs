@@ -17,7 +17,7 @@ using Xunit;
 
 namespace Integration;
 
-public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(durableCommits: true, enableDirectConnectionLifecycle: true)
+public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(durableCommits: true, enableDirectConnectionLifecycle: true, postgresTls: true)
 {
     private readonly Guid connection = Guid.NewGuid(), reference = Guid.NewGuid();
     private const string Work = "integration.direct_event_projection_work";
@@ -99,6 +99,19 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
         await PostgresFixture.ExecuteAsync(c,$"GRANT USAGE ON SCHEMA platform TO {login}; GRANT EXECUTE ON FUNCTION platform.list_direct_worker_tenants(uuid,integer),platform.claim_direct_projection(uuid,text,integer),platform.read_direct_projection(uuid,uuid,uuid),platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text) TO {login}");
         await using var data=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString);
         await using(var worker=await data.OpenConnectionAsync()) await DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default);
+        await PostgresFixture.ExecuteAsync(c,$"CREATE SCHEMA projection_unrelated; CREATE TABLE projection_unrelated.secret (id integer); GRANT USAGE ON SCHEMA projection_unrelated TO {login}; GRANT SELECT ON projection_unrelated.secret TO {login}");
+        await using(var worker=await data.OpenConnectionAsync())
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default));
+        await PostgresFixture.ExecuteAsync(c,$"REVOKE SELECT ON projection_unrelated.secret FROM {login}; CREATE FUNCTION projection_unrelated.escalate() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'");
+        await using(var worker=await data.OpenConnectionAsync())
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default));
+        await PostgresFixture.ExecuteAsync(c,"DROP SCHEMA projection_unrelated CASCADE");
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        { await admin.OpenAsync(); await PostgresFixture.ExecuteAsync(admin,$"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) TO {login}"); }
+        await using(var worker=await data.OpenConnectionAsync())
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default));
+        await using(var admin=new NpgsqlConnection(db.AdminConnectionString))
+        { await admin.OpenAsync(); await PostgresFixture.ExecuteAsync(admin,$"REVOKE EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) FROM {login}"); }
         await PostgresFixture.ExecuteAsync(c,$"GRANT SELECT ON integration.direct_event_inbox TO {login}");
         await using(var worker=await data.OpenConnectionAsync())
             await Assert.ThrowsAsync<InvalidOperationException>(()=>DirectProjectionWorkerRoleGrants.ValidateSelfAsync(worker,default));
@@ -119,8 +132,8 @@ public sealed class DirectTimelineProjectionTests() : DefinitionEndpointFixture(
             using var wrap=await admin.SendAsync(request); wrap.EnsureSuccessStatusCode();
             var wrapped=await wrap.Content.ReadFromJsonAsync<JsonElement>();
             var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
-                ["ConnectionStrings:Platform"]=db.ApplicationConnectionString,
-                ["DirectEvents:Projection:DatabaseFile"]=Secret("db",new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Username=login,Password=password}.ConnectionString),
+                ["ConnectionStrings:Platform"]=new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString){Host="localhost"}.ConnectionString,
+                ["DirectEvents:Projection:DatabaseFile"]=Secret("db",new NpgsqlConnectionStringBuilder(db.AdminConnectionString){Host="localhost",Username=login,Password=password,SslMode=SslMode.VerifyFull,RootCertificate=db.TlsAuthorityPath}.ConnectionString),
                 ["DirectEvents:Projection:BaoOrigin"]=bao.bao.Address.AbsoluteUri,
                 ["DirectEvents:Projection:DecryptRole"]="inbox-decrypt",
                 ["DirectEvents:Projection:DecryptRoleIdFile"]=Secret("role",role.GetProperty("data").GetProperty("role_id").GetString()!),

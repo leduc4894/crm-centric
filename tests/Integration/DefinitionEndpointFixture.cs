@@ -11,9 +11,9 @@ using Xunit;
 
 namespace Integration;
 
-public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null, bool enableDirectConnectionLifecycle = false, string? initialMigration = null) : IAsyncLifetime
+public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null, bool enableDirectConnectionLifecycle = false, string? initialMigration = null, bool postgresTls = false) : IAsyncLifetime
 {
-    protected readonly PostgresFixture db = new(durableCommits: durableCommits);
+    protected readonly PostgresFixture db = new(durableCommits: durableCommits, tls: postgresTls);
     protected readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
     protected FakeOidcIssuer issuer = null!;
     private ApiFactory factory = null!;

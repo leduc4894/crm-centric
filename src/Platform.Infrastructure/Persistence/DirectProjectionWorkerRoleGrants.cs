@@ -49,6 +49,28 @@ internal static class DirectProjectionWorkerRoleGrants
                     'platform.claim_direct_projection(uuid,text,integer)'::regprocedure,
                     'platform.read_direct_projection(uuid,uuid,uuid)'::regprocedure,
                     'platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text)'::regprocedure))))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p
+              CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl JOIN pg_catalog.pg_roles r ON r.oid=acl.grantee
+              WHERE r.rolname=@role AND acl.privilege_type='EXECUTE' AND p.oid NOT IN (
+                'platform.list_direct_worker_tenants(uuid,integer)'::regprocedure,
+                'platform.claim_direct_projection(uuid,text,integer)'::regprocedure,
+                'platform.read_direct_projection(uuid,uuid,uuid)'::regprocedure,
+                'platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text)'::regprocedure))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+              WHERE n.nspname='pg_catalog' AND p.proname IN ('pg_read_file','pg_read_binary_file','pg_ls_dir','pg_stat_file',
+                'lo_import','lo_export','pg_ls_logdir','pg_ls_waldir','pg_ls_archive_statusdir','pg_ls_tmpdir',
+                'pg_ls_replslotdir','pg_ls_logicalmapdir','pg_ls_logicalsnapdir') AND has_function_privilege(@role,p.oid,'EXECUTE'))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+              WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND p.prosecdef
+                AND has_schema_privilege(@role,n.oid,'USAGE') AND has_function_privilege(@role,p.oid,'EXECUTE')
+                AND p.oid NOT IN ('platform.list_direct_worker_tenants(uuid,integer)'::regprocedure,
+                  'platform.claim_direct_projection(uuid,text,integer)'::regprocedure,
+                  'platform.read_direct_projection(uuid,uuid,uuid)'::regprocedure,
+                  'platform.publish_direct_projection(uuid,uuid,uuid,bytea,text,text)'::regprocedure))
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+              WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+                AND n.nspname NOT LIKE 'pg_temp_%' AND c.relkind IN ('r','p','v','m','f')
+                AND (pg_has_role(@role,c.relowner,'MEMBER') OR has_table_privilege(@role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(@role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             """, connection);
         command.Parameters.AddWithValue("role", workerRole);
         command.Parameters.AddWithValue("self", self);

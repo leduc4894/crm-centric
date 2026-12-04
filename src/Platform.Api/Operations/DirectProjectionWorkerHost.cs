@@ -52,6 +52,8 @@ internal sealed class DirectProjectionWorkerHost(IConfiguration configuration, I
         if (!string.Equals(application.Host, worker.Host, StringComparison.OrdinalIgnoreCase) || application.Port != worker.Port ||
             application.Database != worker.Database || string.Equals(application.Username, worker.Username, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("DIRECT_PROJECTION_CONFIGURATION_INVALID");
+        if (worker.SslMode != SslMode.VerifyFull || string.IsNullOrWhiteSpace(worker.RootCertificate))
+            throw new InvalidOperationException("DIRECT_PROJECTION_CONFIGURATION_INVALID");
         if (!int.TryParse(Setting("IntervalSeconds"), out var seconds) || seconds is < 1 or > 3600)
             throw new InvalidOperationException("DIRECT_PROJECTION_CONFIGURATION_INVALID");
         var origin = new Uri(Setting("BaoOrigin"), UriKind.Absolute);
