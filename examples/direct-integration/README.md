@@ -11,6 +11,6 @@ flowchart LR
   L --- CK[(independent checkpoint)]
 ```
 
-Run the local process and store tests from the repository root with `tests/Examples/run-local.sh`. The script needs the repository `.venv`, `jsonschema` from the pinned contract requirements and OpenSSL. It creates a temporary directory for test resources and removes it when empty. These tests do not start CRM and are not P0 acceptance evidence.
+Run the local process and store tests from the repository root with `tests/Examples/run-local.sh`. The script needs the repository `.venv`, `jsonschema` from the pinned contract requirements and OpenSSL. It creates a temporary directory for test resources and removes it when empty. The default tests do not start CRM; add `--crm` to run the focused CRM integration tests too. Neither mode establishes P0 acceptance.
 
 The CRM workflow engine is not simulated. A CRM test harness may produce an action using its internal authorized test capability; the examples do not expose such a producer as an API. Incoming events do not create contacts: an authorized operator uses the existing review flow. See the [operator runbook](../../docs/operations/16-DIRECT-INTEGRATION-EXAMPLE.md) for configuration and limitations.
