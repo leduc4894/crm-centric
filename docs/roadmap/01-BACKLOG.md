@@ -57,6 +57,8 @@ Plan 5 candidate đã có operator UI và focused local exit tests **209/209 pas
 
 Plan 6 đã triển khai ví dụ Trading và LMS chạy độc lập cùng kiểm thử tích hợp local trên source `63ff6983`; xem [evidence và giới hạn](../engineering/26-WAVE-3-PLAN-6-EVIDENCE.md). Đây chưa phải review độc lập, rollout hoặc P0; contract review pin cũ không bao phủ source mới. Full suite và hosted CI tiếp tục thuộc Plan 7.
 
+Plan 7 đang triển khai: sender example có claim bền vững và test phục hồi, projection worker yêu cầu DB TLS xác minh và giới hạn quyền, CI yêu cầu suite examples. VPS độc lập đã chạy smoke receiver và stale-store fence qua HTTPS; chưa chứng minh luồng CRM-to-app từ xa hay restore phối hợp. Security findings, MCP CVE, reviewed contract gate trên candidate cuối, hosted CI và acceptance vẫn mở. Xem [evidence Plan 7](../engineering/27-WAVE-3-PLAN-7-EVIDENCE.md).
+
 **Exit dự kiến:** event từ Trading mô phỏng chạy khác process/host được nhận và gắn đúng contact trên timeline; duplicate/replay, sai credential/tenant, unmatched, outage/recovery và delivery tới receiver độc lập được kiểm thử có evidence. Điều kiện exit chính thức cần đối chiếu acceptance hiện hành trước khi thực hiện; không tuyên bố P0 đạt.
 
 ## Wave 4 — Automation do CRM điều phối

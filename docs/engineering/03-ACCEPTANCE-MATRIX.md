@@ -19,7 +19,7 @@
 | US-09 outage/retry | durable queues, DLQ replay same identity | replay API/protocol design | RT-REC-01 offline 30min/reconnect; RT-REC-02 two workers/lease/crash after send | 3→5 / OPEN |
 | US-10 lifecycle | disable/retire connection, preserve accepted work/history | direct lifecycle and retirement tests | RT-CONN-02 disable/reactivate/retire, races and recovery | 3→4 / full E2E OPEN |
 | US-11 UI extension | phạm vi panel/SSO ngoài cần quyết định riêng; không là direct-connection prerequisite | legacy panel fixtures | test bảo mật/tenant nếu phạm vi được chọn | scope OPEN |
-| US-12 direct E2E | ứng dụng ngoài độc lập qua network/API, không shared DB/Core reference hoặc manifest bắt buộc | focused direct integration tests; chưa có remote E2E | RT-E2E-01 connect→signed event→durable receipt→downstream result; duplicate, tenant isolation, outage/recovery và lifecycle | 5 / OPEN |
+| US-12 direct E2E | ứng dụng ngoài độc lập qua network/API, không shared DB/Core reference hoặc manifest bắt buộc | focused direct integration tests; remote receiver smoke only, chưa có CRM-to-app remote E2E | RT-E2E-01 connect→signed event→durable receipt→downstream result; duplicate, tenant isolation, outage/recovery và lifecycle | 5 / OPEN |
 | NFR audit/errors | transaction audit, safe Problem/trace | all operation errors use Problem shape | RT-OBS-01 reason/correlation, no secret/PII, runtime audit | all / runtime OPEN |
 | NFR DR/migration | RPO≤15min/RTO≤4h, expand-contract, replay | runbook/ADR migration | RT-DR-01 restore/reconcile; RT-MIG-01 prior-fixture upgrade/rollback | 5 / OPEN |
 
