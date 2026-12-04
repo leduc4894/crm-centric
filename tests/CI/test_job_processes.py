@@ -12,6 +12,45 @@ from unittest.mock import patch
 from scripts.ci.jobs import JobError, execute
 
 class ProcessTests(unittest.TestCase):
+    def test_timeout_emits_only_allowlisted_stage_without_command_arguments(self):
+        import contextlib, io, json
+        from unittest.mock import Mock
+        process=Mock(); process.communicate.side_effect=[subprocess.TimeoutExpired('private-argument',.01),(b'',b'')]
+        output=io.StringIO()
+        with patch('scripts.ci.jobs.subprocess.Popen',return_value=process), patch('scripts.ci.jobs.stop_process_group') as stop, contextlib.redirect_stdout(output):
+            with self.assertRaises(JobError) as caught: execute(['dotnet','test','private-argument'],timeout=.01)
+        self.assertEqual('CI_COMMAND_TIMEOUT',caught.exception.token)
+        self.assertEqual({'reasonToken':'CI_COMMAND_TIMEOUT','commandStage':'dotnet-test'},json.loads(output.getvalue()))
+        self.assertNotIn('private-argument',output.getvalue()); stop.assert_called_once_with(process)
+
+    def test_native_suite_passes_explicit_timeout(self):
+        from scripts.ci.jobs import native_suite
+        with tempfile.TemporaryDirectory() as directory, patch('scripts.ci.jobs.execute') as run:
+            native_suite(['dotnet','test'],[],'backend','trx',Path(directory)/'missing',timeout=6600)
+        run.assert_called_once_with(['dotnet','test'],env=None,timeout=6600)
+
+    def test_integration_dispatch_preserves_filters_and_limits_only_backend(self):
+        from scripts.ci.jobs import run_integration_native_suite
+        with tempfile.TemporaryDirectory() as directory, patch('scripts.ci.jobs.native_suite') as run:
+            root=Path(directory)
+            run_integration_native_suite('backend',[],root)
+            args,kwargs=run.call_args
+            self.assertIn('Category!=Compose',args[0]);self.assertEqual(6600,kwargs['timeout'])
+            run.reset_mock();run_integration_native_suite('compose',[],root)
+            args,kwargs=run.call_args
+            self.assertIn('Category=Compose',args[0]);self.assertNotIn('timeout',kwargs)
+            with self.assertRaises(ValueError):run_integration_native_suite('other',[],root)
+
+    def test_timeout_unknown_stage_does_not_expose_output(self):
+        import contextlib, io, json
+        from unittest.mock import Mock
+        process=Mock(); process.communicate.side_effect=[subprocess.TimeoutExpired('private',.01),(b'private-output',b'private-error')]
+        output=io.StringIO()
+        with patch('scripts.ci.jobs.subprocess.Popen',return_value=process), patch('scripts.ci.jobs.stop_process_group'), contextlib.redirect_stdout(output):
+            with self.assertRaises(JobError): execute(['unknown','private'],timeout=.01)
+        self.assertEqual({'reasonToken':'CI_COMMAND_TIMEOUT','commandStage':'other'},json.loads(output.getvalue()))
+        self.assertNotIn('private',output.getvalue())
+
     def test_timeout_terminates_child_that_ignores_term(self):
         self.assert_timeout_terminates_ready_child(startup_delay=0)
 

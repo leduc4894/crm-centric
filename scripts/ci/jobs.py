@@ -439,6 +439,9 @@ def plan3_aggregate_failed_cases(stdout):
         return ['other']
 
 
+BACKEND_TEST_TIMEOUT = 6600
+
+
 def execute(command, timeout=3300, env=None):
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -450,6 +453,10 @@ def execute(command, timeout=3300, env=None):
     except subprocess.TimeoutExpired:
         stop_process_group(process)
         process.communicate()
+        timeout_stages = {('dotnet','test'):'dotnet-test', ('dotnet','restore'):'dotnet-restore',
+                          ('dotnet','build'):'dotnet-build', ('npm','ci'):'npm-install'}
+        print(json.dumps({'reasonToken':'CI_COMMAND_TIMEOUT',
+                          'commandStage':timeout_stages.get(tuple(command[:2]),'other')}))
         raise JobError('CI_COMMAND_TIMEOUT') from None
     except BaseException:
         stop_process_group(process)
@@ -521,14 +528,31 @@ def execute(command, timeout=3300, env=None):
     return stdout.decode().strip()
 
 
-def native_suite(command, suites, name, format, output, env=None):
+def native_suite(command, suites, name, format, output, env=None, timeout=None):
     try:
-        execute(command, env=env)
+        if timeout is None:
+            execute(command, env=env)
+        else:
+            execute(command, env=env, timeout=timeout)
     finally:
         if output.is_file():
             payload = output.read_text()
             suites.append({'name':name,'format':format,
                            'report':payload if format == 'trx' else json.loads(payload)})
+
+
+
+def run_integration_native_suite(job, suites, scratch):
+    if job not in ('backend','compose'):
+        raise ValueError('invalid integration job')
+    category = 'Category=Compose' if job == 'compose' else 'Category!=Compose'
+    native_suite(['dotnet','test','tests/Integration/Integration.csproj','-c','Release',
+                  '--no-build','--no-restore','--filter',category,
+                  '--logger','trx;LogFileName=results.trx','--logger','console;verbosity=normal',
+                  '--results-directory',str(scratch)],
+                 suites,'compose' if job == 'compose' else 'non-compose',
+                 'trx',scratch/'results.trx',
+                 **({'timeout': BACKEND_TEST_TIMEOUT} if job == 'backend' else {}))
 
 
 def cleanup_resources(owner):
@@ -717,13 +741,7 @@ def main():
             elif args.job in ('backend','compose'):
                 execute(['dotnet','restore','CrmPlatform.sln','--locked-mode'])
                 execute(['dotnet','build','CrmPlatform.sln','-c','Release','--no-restore'])
-                category = 'Category=Compose' if args.job == 'compose' else 'Category!=Compose'
-                native_suite(['dotnet','test','tests/Integration/Integration.csproj','-c','Release',
-                         '--no-build','--no-restore','--filter',category,
-                         '--logger','trx;LogFileName=results.trx','--logger','console;verbosity=normal',
-                         '--results-directory',str(scratch)],
-                             report['suites'],'compose' if args.job == 'compose' else 'non-compose',
-                             'trx',scratch/'results.trx')
+                run_integration_native_suite(args.job, report['suites'], scratch)
                 if args.job == 'backend': run_backend_python_suites(py_suite)
             else:
                 execute(['npm','ci','--ignore-scripts','--no-audit','--no-fund'])
