@@ -78,7 +78,7 @@ def apply(store, checkpoint, namespace, action, method, path, body):
                 db.execute('INSERT INTO effects VALUES (?, ?, ?, ?)', (namespace, action, data['email'], data['courseId']))
                 db.commit()
                 return 200
-    except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+    except (ValueError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError):
         return 400
     except (sqlite3.Error, OSError):
         return 503
@@ -191,7 +191,7 @@ def main(argv=None):
         with server:
             server.serve_forever()
         return 0
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError):
         print(json.dumps({'reason': 'RECEIVER_FAILED', 'correlationId': str(uuid.uuid4())}), file=sys.stderr)
         return 1
 

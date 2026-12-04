@@ -120,7 +120,7 @@ class ReceiverStoreTests(unittest.TestCase):
 
     def test_invalid_input_does_not_apply_effect(self):
         for body in [b'{"email":"a@example.invalid","email":"b@example.invalid","courseId":"c"}',
-                     b'{"email":"bad","courseId":"c"}']:
+                     b'{"email":"bad","courseId":"c"}', b'[' * 50000 + b'0' + b']' * 50000]:
             self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', body), 400)
         self.assertEqual(count_effects(self.store), 0)
 

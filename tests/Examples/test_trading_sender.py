@@ -245,11 +245,17 @@ class TradingSenderTests(unittest.TestCase):
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
         receipts = [b'{}', b'{\"inboxId\":\"bad\",\"status\":\"accepted\"}',
                     b'{\"inboxId\":\"11111111-1111-4111-8111-111111111111\",\"status\":\"queued\"}',
-                    b' ' * 8193]
+                    b' ' * 8193, b'[' * 1500 + b'0' + b']' * 1500]
         for receipt in receipts:
             with self.subTest(receipt=receipt[:40]):
                 self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, receipt), 1), 'pending')
                 self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
+
+    def test_deep_json_is_rejected_without_enqueuing(self):
+        body = b'{"data":' + b'[' * 50000 + b'0' + b']' * 50000 + b'}'
+        with self.assertRaises(ValueError):
+            sender.enqueue(self.db, body)
+        self.assertEqual(sender.pending(self.db), [])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

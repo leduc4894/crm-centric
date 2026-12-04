@@ -52,7 +52,7 @@ def _validate(body):
         if isinstance(data['lot'], bool) or not isinstance(data['lot'], (int, float)) or not math.isfinite(data['lot']):
             raise ValueError('invalid lot')
         return event
-    except (UnicodeError, json.JSONDecodeError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+    except (UnicodeError, json.JSONDecodeError, TypeError, KeyError, AttributeError, OverflowError, RecursionError) as exc:
         raise ValueError('invalid event') from exc
 
 
@@ -197,7 +197,7 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
                     inbox = receipt['inboxId']
                     if str(uuid.UUID(inbox)) != inbox or receipt['status'] not in ('accepted', 'duplicate'):
                         raise ValueError('invalid receipt')
-                except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):
+                except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
                     state, reason = 'pending', 'RECEIPT_INVALID'
                 else:
                     state, reason = 'delivered', 'ACCEPTED'
@@ -243,7 +243,7 @@ def main(argv=None):
             result = {'state': deliver(args.db, config, secret)}
         print(json.dumps(result, separators=(',', ':')))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError):
         print(json.dumps({'reason': 'SENDER_FAILED', 'correlationId': str(uuid.uuid4())}), file=sys.stderr)
         return 1
 
