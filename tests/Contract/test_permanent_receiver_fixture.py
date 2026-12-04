@@ -6,6 +6,7 @@ from pathlib import Path
 import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -68,6 +69,24 @@ class PermanentReceiverContractTests(unittest.TestCase):
         with sqlite3.connect(self.db) as connection:
             self.assertEqual(1,connection.execute('SELECT count(*) FROM effects').fetchone()[0])
             self.assertEqual(1,connection.execute('SELECT count(*) FROM dedup').fetchone()[0])
+
+    def test_old_sender_resuming_after_new_request_has_one_effect(self):
+        action = '8d22cb4b-4977-4bce-8358-943559ac8d39'
+        ready = threading.Event()
+        resume = threading.Event()
+        def old_sender():
+            ready.set()
+            if not resume.wait(timeout=5): raise TimeoutError('fixture barrier timed out')
+            return self.send(action)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            prior = pool.submit(old_sender)
+            self.assertTrue(ready.wait(timeout=5))
+            self.assertEqual(200,self.send(action))
+            resume.set()
+            self.assertEqual(200,prior.result(timeout=5))
+        import sqlite3
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(1,connection.execute('SELECT count(*) FROM effects').fetchone()[0])
 
     def test_changed_body_rejected_without_second_effect(self):
         action = '5d22cb4b-4977-4bce-8358-943559ac8d39'
