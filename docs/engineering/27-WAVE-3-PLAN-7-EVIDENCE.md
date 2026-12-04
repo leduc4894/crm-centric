@@ -7,7 +7,7 @@ Baseline 2026-12-04: branch `wave-3`, source `e7d6e641a5d84d7f229c002196a4dab487
 | Finding from Plans 1–6 | Plan 7 work | Status |
 | --- | --- | --- |
 | Actual-base compatibility and consumers | Task 5 | OPEN |
-| Finite receiver dedup and uncertain sends | Task 2 | OPEN: safety proof and review required; current fail-closed fence remains |
+| Finite receiver dedup and uncertain sends | Task 2 | BLOCKED: [ADR-030 analysis](../architecture/20-ADR-030-FINITE-RECEIVER-FENCING-DRAFT.md); no verified receiver fence or restore continuity, existing fail-closed behavior retained |
 | Independent review, remote E2E, restore, worker security | Task 6 | NOT RUN |
 | Receiver crash and sender concurrency coverage | Task 3 | OPEN |
 | Leap-second parity | Task 4 | OPEN |
