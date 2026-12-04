@@ -4,13 +4,14 @@ using System.Text;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration;
 
-public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null, bool enableDirectConnectionLifecycle = false) : IAsyncLifetime
+public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null, bool enableDirectConnectionLifecycle = false, string? initialMigration = null) : IAsyncLifetime
 {
     protected readonly PostgresFixture db = new(durableCommits: durableCommits);
     protected readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
@@ -22,7 +23,14 @@ public abstract class DefinitionEndpointFixture(bool durableCommits = false, str
         await db.InitializeAsync(); issuer = await FakeOidcIssuer.StartAsync();
         await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
         await using var ctx = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
-        await ctx.Database.MigrateAsync(); await DatabaseRoleGrants.ApplyAsync(c, db.ApplicationRole, default);
+        if (initialMigration is null)
+        { await ctx.Database.MigrateAsync(); await DatabaseRoleGrants.ApplyAsync(c, db.ApplicationRole, default); }
+        else
+        {
+            await ctx.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync(initialMigration);
+            await using var grant = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", c);
+            await grant.ExecuteNonQueryAsync();
+        }
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO platform.tenants VALUES (@t,'A','active',now()),(@o,'B','active',now());
             INSERT INTO platform.memberships VALUES
