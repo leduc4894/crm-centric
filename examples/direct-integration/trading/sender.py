@@ -68,6 +68,9 @@ def _connect(path):
         connection.execute("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
         connection.execute("ALTER TABLE outbox ADD COLUMN reason TEXT NOT NULL DEFAULT 'QUEUED'")
         connection.commit()
+    if 'binding' not in columns:
+        connection.execute('ALTER TABLE outbox ADD COLUMN binding TEXT')
+        connection.commit()
     return connection
 
 
@@ -138,12 +141,24 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
     now = int(time.time()) if timestamp is None else timestamp
     with contextlib.closing(_connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("SELECT id, body FROM outbox WHERE state = 'pending' ORDER BY rowid LIMIT 1").fetchone()
+        row = db.execute("SELECT id, body, binding FROM outbox WHERE state = 'pending' ORDER BY rowid LIMIT 1").fetchone()
         if row is None:
             db.commit()
             return 'empty'
-        event_id, body = row
+        event_id, body, pinned = row
         signature = sign(key, config['connection_id'], config['key_id'], now, event_id, config['schema_version'], body)
+        binding = json.dumps([config['endpoint'], config['connection_id'], config['schema_version']], separators=(',', ':'))
+        if pinned is not None and pinned != binding:
+            raise ValueError('delivery binding changed')
+        if pinned is None:
+            db.execute('UPDATE outbox SET binding = ? WHERE id = ?', (binding, event_id))
+            # Persist the identity before a request can possibly leave the process.
+            db.commit()
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT state, binding FROM outbox WHERE id = ?', (event_id,)).fetchone()
+            if current != ('pending', binding):
+                db.commit()
+                return 'empty'
         headers = {'Content-Type': 'application/cloudevents+json', 'X-Connection-Id': config['connection_id'],
                    'X-Webhook-Key-Id': config['key_id'], 'X-Event-Id': event_id,
                    'X-Event-Timestamp': str(now), 'X-Event-Schema-Version': str(config['schema_version']),
