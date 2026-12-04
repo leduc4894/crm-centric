@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -29,7 +30,8 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
 {
     private readonly PostgresFixture db = new(durableCommits:true);
     private readonly OpenBaoFixture bao = new();
-    private readonly Guid tenant=Guid.NewGuid(), connection=Guid.NewGuid(), operation=Guid.NewGuid();
+    private readonly Guid tenant=Guid.NewGuid(), operation=Guid.NewGuid();
+    private Guid connection;
     private readonly byte[] hmac=Enumerable.Repeat((byte)42,32).ToArray(), dedupKey=Enumerable.Repeat((byte)41,32).ToArray();
     private readonly string directory=Path.Combine(Path.GetTempPath(),"trading-ingress-"+Guid.NewGuid().ToString("N"));
     private HttpClient admin=null!;
@@ -62,9 +64,8 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
         await Configure("sys/mounts/secret",new {type="kv",options=new {version="2"}});
         await Configure("secret/data/platform/direct-inbox-dedup/v1",new {data=new {value=Convert.ToBase64String(dedupKey)},options=new {cas=0}});
         await Configure("sys/mounts/inbox-transit",new {type="transit"});await Configure("inbox-transit/keys/inbox",new {type="aes256-gcm96"});await Configure("sys/auth/approle",new {type="approle"});
-        var secretPath=$"secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{operation:D}";
-        await Configure(secretPath,new {data=new {operation_id=operation,value=Convert.ToBase64String(hmac)},options=new {cas=0}});
-        inbound=await Identity("test-binding",secretPath,"read");dedup=await Identity("test-dedup","secret/data/platform/direct-inbox-dedup/v1","read");encrypt=await Identity("test-encrypt","inbox-transit/encrypt/inbox","update");
+        await using var issuer=await FakeOidcIssuer.StartAsync();
+        var issuerText=issuer.Issuer.AbsoluteUri;
         await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
         {
             await owner.OpenAsync();await using(var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options))await ctx.Database.MigrateAsync();
@@ -72,10 +73,34 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
             await using(var insert=new NpgsqlCommand("INSERT INTO platform.tenants VALUES($1,'A','active',now())",owner)){insert.Parameters.AddWithValue(tenant);await insert.ExecuteNonQueryAsync();}
             await using(var insert=new NpgsqlCommand("INSERT INTO integration.direct_inbox_dedup_authority(singleton,key_version,fingerprint) VALUES(true,1,$1)",owner)){insert.Parameters.AddWithValue(DirectInboxDedupKey.Fingerprint(dedupKey));await insert.ExecuteNonQueryAsync();}
             await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx,tenant);
-            foreach(var sql in new[]{"INSERT INTO integration.direct_connections(tenant_id,id,name,base_url,state) VALUES($1,$2,'test','https://example.test','active')", "INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),'test','test','inbound-hmac',decode(repeat('00',32),'hex'),1,'published')", "INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'synthetic','active')", "INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'trading','example.trading.threshold-reached.v1','/email','{\"type\":\"object\",\"required\":[\"email\"]}'::jsonb)"})
-            { await using var cmd=new NpgsqlCommand(sql,owner,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);if(sql.Contains("$3"))cmd.Parameters.AddWithValue(operation);await cmd.ExecuteNonQueryAsync(); }
+            await using(var membership=new NpgsqlCommand("INSERT INTO platform.memberships VALUES($1,gen_random_uuid(),$2,'owner','owner','active',1)",owner,tx)){membership.Parameters.AddWithValue(tenant);membership.Parameters.AddWithValue(issuerText);await membership.ExecuteNonQueryAsync();}
+            await using(var staff=new NpgsqlCommand("INSERT INTO platform.staff_bindings VALUES($1,'owner','active','ticket')",owner,tx)){staff.Parameters.AddWithValue(issuerText);await staff.ExecuteNonQueryAsync();}
             await tx.CommitAsync();
         }
+        await using(var factory=new ApiFactory(new Dictionary<string,string?> { ["DirectConnections:LifecycleEnabled"]="true",["ConnectionStrings:Platform"]=db.ApplicationConnectionString,["Oidc:Issuer"]=issuerText,["Oidc:MetadataAddress"]=new Uri(issuer.Issuer,".well-known/openid-configuration").AbsoluteUri }))
+        {
+            using var client=factory.CreateClient();client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",issuer.IssueToken(new(){Subject="owner",Role="owner",Scope="integrations.install"}));client.DefaultRequestHeaders.Add("X-Tenant-Id",tenant.ToString());
+            using(var created=await client.PostAsJsonAsync("/api/v1/integrations/connections",new{name="Trading fixture",baseUrl="https://example.test"}))
+            {Assert.Equal(HttpStatusCode.Created,created.StatusCode);var doc=await created.Content.ReadFromJsonAsync<JsonElement>();connection=doc.GetProperty("id").GetGuid();}
+            var schema=JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(ContainerImages.Root,"examples/direct-integration/contracts/trading-data.schema.json")))!;
+            var body=new JsonObject {["source"]="trading",["type"]="example.trading.threshold-reached.v1",["schemaVersion"]=1,["emailPointer"]="/email",["dataSchema"]=schema};
+            using(var request=new HttpRequestMessage(HttpMethod.Put,$"/api/v1/integrations/connections/{connection:D}/event-catalog/1"))
+            {request.Headers.IfMatch.Add(new EntityTagHeaderValue("\"v1\""));request.Content=JsonContent.Create(body);using var response=await client.SendAsync(request);Assert.Equal(HttpStatusCode.Created,response.StatusCode);}
+            await using(var owner=new NpgsqlConnection(db.MigrationConnectionString))
+            {
+                await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await Tenant(owner,tx,tenant);
+                await using(var insert=new NpgsqlCommand("INSERT INTO integration.direct_credential_operations(tenant_id,connection_id,id,idempotency_key,actor_issuer,actor_subject,slot,fingerprint,expected_version,state) VALUES($1,$2,$3,gen_random_uuid(),$4,'owner','inbound-hmac',decode(repeat('00',32),'hex'),2,'published')",owner,tx))
+                {insert.Parameters.AddWithValue(tenant);insert.Parameters.AddWithValue(connection);insert.Parameters.AddWithValue(operation);insert.Parameters.AddWithValue(issuerText);await insert.ExecuteNonQueryAsync();}
+                await using(var insert=new NpgsqlCommand("INSERT INTO integration.direct_credential_bindings(tenant_id,connection_id,slot,version,reference_id,public_key_id,status) VALUES($1,$2,'inbound-hmac',1,$3,'synthetic','active')",owner,tx))
+                {insert.Parameters.AddWithValue(tenant);insert.Parameters.AddWithValue(connection);insert.Parameters.AddWithValue(operation);await insert.ExecuteNonQueryAsync();}
+                await tx.CommitAsync();
+            }
+            using(var request=new HttpRequestMessage(HttpMethod.Post,$"/api/v1/integrations/connections/{connection:D}/activate"))
+            {request.Headers.IfMatch.Add(new EntityTagHeaderValue("\"v2\""));using var response=await client.SendAsync(request);Assert.Equal(HttpStatusCode.OK,response.StatusCode);}
+        }
+        var secretPath=$"secret/data/direct/{tenant:D}/{connection:D}/inbound-hmac/{operation:D}";
+        await Configure(secretPath,new {data=new {operation_id=operation,value=Convert.ToBase64String(hmac)},options=new {cas=0}});
+        inbound=await Identity("test-binding",secretPath,"read");dedup=await Identity("test-dedup","secret/data/platform/direct-inbox-dedup/v1","read");encrypt=await Identity("test-encrypt","inbox-transit/encrypt/inbox","update");
         var login="sim_ingress_"+Guid.NewGuid().ToString("N");var password=Guid.NewGuid().ToString("N");
         await using(var root=new NpgsqlConnection(db.AdminConnectionString)){await root.OpenAsync();await PostgresFixture.ExecuteAsync(root,$"CREATE ROLE crm_direct_inbox_ingress NOLOGIN; CREATE ROLE {PostgresFixture.Quote(login)} LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS; GRANT crm_direct_inbox_ingress TO {PostgresFixture.Quote(login)}; GRANT CONNECT ON DATABASE {PostgresFixture.Quote(db.DatabaseName)} TO {PostgresFixture.Quote(login)}");}
         await using(var owner=new NpgsqlConnection(db.MigrationConnectionString)){await owner.OpenAsync();await PostgresFixture.ExecuteAsync(owner,"GRANT USAGE ON SCHEMA platform TO crm_direct_inbox_ingress; GRANT EXECUTE ON FUNCTION platform.ingress_direct_inbox_probe(uuid,uuid,uuid,bigint,bytea,bytea,integer),platform.ingress_direct_inbox_admit(uuid,uuid,uuid,bigint,uuid,bytea,bytea,integer,text) TO crm_direct_inbox_ingress");}
@@ -199,6 +224,9 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
         }
         await Run("enqueue",true);var result=await Run("deliver",false);using var json=JsonDocument.Parse(result);return json.RootElement.GetProperty("state").GetString()!;
     }
+
+    internal async Task<int> CatalogAuditCountAsync()
+    {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);await using var cmd=new NpgsqlCommand("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND action='connection.event_catalog_created'",c,tx);cmd.Parameters.AddWithValue(tenant);return Convert.ToInt32(await cmd.ExecuteScalarAsync());}
 
     internal async Task<int> InboxCountAsync()
     {await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();await Tenant(c,tx,tenant);await using var cmd=new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_inbox WHERE tenant_id=$1",c,tx);cmd.Parameters.AddWithValue(tenant);return Convert.ToInt32(await cmd.ExecuteScalarAsync());}

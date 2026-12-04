@@ -52,4 +52,11 @@ public sealed class TradingIngressProcessTests
         Assert.Equal("stopped",status);
         Assert.Equal(0,await harness.InboxCountAsync());
     }
+    [Fact]
+    public async Task TradingCatalogCreatedByAuthorizedOperator()
+    {
+        await using var harness=new TradingIngressHarness(dropFirstAck:false);
+        await harness.StartAsync();
+        Assert.Equal(1,await harness.CatalogAuditCountAsync());
+    }
 }
