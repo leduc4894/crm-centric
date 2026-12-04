@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Platform.Infrastructure.Integrations;
 
 namespace Integration.Fixtures;
@@ -22,6 +23,7 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
     private readonly bool dropFirstAck;
     private readonly string? proxyMode;
     private IPEndPoint? listener;
+    private int receiverPort;
     private string Db => Path.Combine(directory,"receiver.sqlite");
     private string Cert => Path.Combine(directory,"cert.pem");
     private string Key => Path.Combine(directory,"key.pem");
@@ -68,6 +70,7 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
         process=Process.Start(start) ?? throw new InvalidOperationException("LMS_START_FAILED");
         var line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
         if(line is null || !line.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(line.AsSpan(6),out var port)) throw new InvalidOperationException("LMS_START_FAILED");
+        receiverPort=port;
         listener=new(IPAddress.Loopback,port);
         if(dropFirstAck || proxyMode is not null)
         {
@@ -80,6 +83,20 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
             if(ready is null || !ready.StartsWith("READY ",StringComparison.Ordinal) || !int.TryParse(ready.AsSpan(6),out var proxyPort))throw new InvalidOperationException("LMS_PROXY_START_FAILED");
             listener=new(IPAddress.Loopback,proxyPort);
         }
+    }
+    internal async Task StopReceiverAsync()
+    {
+        if(process is not null){if(!process.HasExited)process.Kill(entireProcessTree:true);await process.WaitForExitAsync();process.Dispose();process=null;}
+    }
+    internal async Task RestartReceiverAsync()
+    {
+        await StopReceiverAsync();
+        var config=Path.Combine(directory,"config.json");var data=JsonNode.Parse(await File.ReadAllTextAsync(config))!;data["port"]=receiverPort;await File.WriteAllTextAsync(config,data.ToJsonString());
+        var start=new ProcessStartInfo("python3"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+        foreach(var arg in new[]{Script(),"serve","--config",config})start.ArgumentList.Add(arg);
+        process=Process.Start(start) ?? throw new InvalidOperationException("LMS_RESTART_FAILED");
+        var ready=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        if(ready!=$"READY {receiverPort}")throw new InvalidOperationException("LMS_RESTART_FAILED");
     }
     internal EndpointPolicy Policy(Func<CancellationToken,Task>? beforeDial=null) => new(
         (_,_)=>Task.FromResult<IPAddress[]>([IPAddress.Parse("8.8.8.8")]),

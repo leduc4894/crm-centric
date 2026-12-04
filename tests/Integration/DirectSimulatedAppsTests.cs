@@ -33,6 +33,12 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
 
     [Fact] public Task FiniteLmsLostAckRemainsUnknown() => SendToLms(true,false);
     [Fact] public Task RestoredStaleLmsCannotReportSuccess() => SendToLms(true,true,restore:true);
+    [Fact] public Task ForeignTenantCannotInspectOrTrigger() => SendToLms(false,tenantIsolation:true);
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DisabledConnectionOrRevokedCredentialCannotSend(bool revoke) => SendToLms(false,lifecycleFence:revoke ? "revoke" : "disable");
+    [Fact] public Task OfflineLmsPreservesIntentAndRecovers() => SendToLms(false,offline:true);
     [Theory]
     [InlineData("invalid")]
     [InlineData("accepted")]
@@ -55,7 +61,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
         command.Parameters.AddWithValue(tenant);Assert.Equal(1L,await command.ExecuteScalarAsync());
     }
 
-    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null)
+    private async Task SendToLms(bool dropFirstAck,bool permanent=true,bool restore=false,string? proxyMode=null,bool tenantIsolation=false,string? lifecycleFence=null,bool offline=false)
     {
         await using var server = new SimulatedLmsProcessFixture(dropFirstAck,proxyMode); await server.StartAsync();
         var fixture = new DirectActionTransitFixture(); await fixture.InitializeAsync();
@@ -99,9 +105,37 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             await using var source = NpgsqlDataSource.Create(cs);
             await using(var c = await source.OpenConnectionAsync()) await DirectActionWorkerRoleGrants.ValidateSelfAsync(c, default);
             var dispatcher = new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
+            if(tenantIsolation)
+            {
+                await using(var restricted=await source.OpenConnectionAsync())
+                {await using var query=new NpgsqlCommand("SELECT count(*) FROM integration.direct_action_outbox",restricted);var denied=await Assert.ThrowsAsync<PostgresException>(()=>query.ExecuteScalarAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);}
+                await using(var restricted=await source.OpenConnectionAsync())
+                {await using var tx=await restricted.BeginTransactionAsync();await SetTenant(restricted,tx,other);await using var query=new NpgsqlCommand("SELECT * FROM platform.claim_direct_action($1,'fixture',60)",restricted,tx);query.Parameters.AddWithValue(other);var denied=await Assert.ThrowsAsync<PostgresException>(()=>query.ExecuteNonQueryAsync());Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,denied.SqlState);}
+                var forbidden=await Assert.ThrowsAsync<DirectActionDispatchException>(()=>dispatcher.ClaimAsync(other,"fixture",TimeSpan.FromSeconds(60),default));
+                Assert.Equal("DIRECT_ACTION_STORAGE_UNAVAILABLE",forbidden.Message);Assert.NotEqual(Guid.Empty,forbidden.CorrelationId);
+            }
             if(restore)await server.SnapshotStoreAsync();
             var claim=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default); Assert.NotNull(claim);
+            if(lifecycleFence is not null)
+            {
+                await using var owner=new NpgsqlConnection(db.MigrationConnectionString);await owner.OpenAsync();await using var tx=await owner.BeginTransactionAsync();await SetTenant(owner,tx,tenant);
+                var sql=lifecycleFence=="revoke" ? "UPDATE integration.direct_credential_bindings SET status='revoked' WHERE tenant_id=$1 AND connection_id=$2 AND slot='outbound-api-key'" : "UPDATE integration.direct_connections SET state='disabled',version=version+1 WHERE tenant_id=$1 AND id=$2";
+                await using var command=new NpgsqlCommand(sql,owner,tx);command.Parameters.AddWithValue(tenant);command.Parameters.AddWithValue(connection);await command.ExecuteNonQueryAsync();await tx.CommitAsync();
+            }
+            if(offline)await server.StopReceiverAsync();
             var result=await dispatcher.DispatchAsync(tenant,claim.ActionId,claim.LeaseToken,default);
+            if(lifecycleFence is not null)
+            {
+                Assert.Contains(result.Status,new[]{"inactive","unavailable"});Assert.NotEqual(Guid.Empty,result.CorrelationId);Assert.Equal(0,await server.EffectCountAsync());return;
+            }
+            if(offline)
+            {
+                Assert.Equal("retry_wait",result.Status);Assert.Equal(0,await server.EffectCountAsync());
+                await server.RestartReceiverAsync();await Task.Delay(TimeSpan.FromMilliseconds(1100));
+                dispatcher=new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
+                var recovered=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(recovered);Assert.Equal(claim.ActionId,recovered.ActionId);
+                result=await dispatcher.DispatchAsync(tenant,recovered.ActionId,recovered.LeaseToken,default);
+            }
             if(proxyMode is not null)
             {
                 Assert.Equal("outcome_unknown",result.Status);
@@ -121,6 +155,8 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
             {
                 Assert.Equal("retry_wait",result.Status);
                 if(restore)await server.SnapshotStoreAsync(restore:true);
+                await server.RestartReceiverAsync();
+                dispatcher=new DirectActionDispatcher(source,transit,server.Policy(),(_,_)=>store);
                 await Task.Delay(TimeSpan.FromMilliseconds(1100));
                 var retry=await dispatcher.ClaimAsync(tenant,"fixture",TimeSpan.FromSeconds(60),default);Assert.NotNull(retry);
                 Assert.Equal(claim.ActionId,retry.ActionId);
