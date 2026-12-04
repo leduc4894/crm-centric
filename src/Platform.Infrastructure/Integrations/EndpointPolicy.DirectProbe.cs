@@ -38,6 +38,12 @@ public sealed partial class EndpointPolicy
             }
             finally { CryptographicOperations.ZeroMemory(buffer); }
         }
+        catch (HttpRequestException ex) when (ex.Message is not ("DIRECT_PROBE_REDIRECT_DENIED" or "DIRECT_PROBE_FAILED" or "DIRECT_PROBE_RESPONSE_TOO_LARGE") || ex.InnerException is not null)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested) throw new OperationCanceledException(deadline.Token);
+            throw new HttpRequestException("DIRECT_PROBE_RESPONSE_INTERRUPTED");
+        }
         catch (IOException)
         {
             ct.ThrowIfCancellationRequested();

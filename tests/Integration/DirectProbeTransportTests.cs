@@ -85,6 +85,16 @@ public sealed class DirectProbeTransportTests
     }
 
     [Fact]
+    public async Task AbortedBeforeResponseHeadersReturnsSanitizedTransportFailure()
+    {
+        await using var server = new ManifestHttpsFixture(ctx => { ctx.Abort(); return Task.CompletedTask; });
+        await server.StartAsync();
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => Probe(server.Policy(), ManifestHttpsFixture.Source, [ManifestHttpsFixture.Source], "fixture-key"u8.ToArray()));
+        Assert.Equal("DIRECT_PROBE_RESPONSE_INTERRUPTED", error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
     public async Task CallerCancellationRemainsCancellationDuringHttpsBody()
     {
         var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
