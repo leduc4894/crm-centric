@@ -1,4 +1,11 @@
 import type { components, operations } from '@crm-centric/crm-client';
+type ActionPage = operations['listDirectActionDeliveries']['responses'][200]['content']['application/json'];
+const actionPage: ActionPage = { items: [], nextCursor: null };
+// @ts-expect-error Cursor presence is required, even on the last page.
+const invalidActionPage: ActionPage = { items: [] };
+// @ts-expect-error Delivery status pages never contain action payloads.
+const actionPageWithPayload: ActionPage = { items: [], nextCursor: null, payload: {} };
+void [actionPage, invalidActionPage, actionPageWithPayload];
 type Create = components['schemas']['CreateContact'];
 type Update = components['schemas']['UpdateContact'];
 type Rule = components['schemas']['AutomationRule'];

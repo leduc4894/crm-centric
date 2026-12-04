@@ -8,6 +8,14 @@ internal static class DirectActionDeliveryConsumerChecks
     [ModuleInitializer]
     internal static void Run()
     {
+foreach (var (payload, valid) in new[] {
+    ("{\"items\":[],\"nextCursor\":null}", true),
+    ("{\"items\":[]}", false),
+    ("{\"items\":[],\"nextCursor\":null,\"payload\":{}}", false)
+}) {
+    using var page = ParsedJsonDocument<Crm.Client.Models.DirectActionDeliveryPage>.Parse(payload);
+    Check(page.RootElement.EvaluateSchema() == valid);
+}
 // Contract v2 is exercised through the generated .NET package, including its
 // default and conditional receiver capability, not just the source schema.
 foreach (var (payload, valid) in new[] {
