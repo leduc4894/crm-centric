@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ActionDelivery } from './ActionDelivery';
 const tenant = '11111111-1111-4111-a111-111111111111';
 const action = '22222222-2222-4222-a222-222222222222';
-const scope = { tenantId: tenant, token: 'fixture-token', signal: new AbortController().signal, current: () => true, invalidate() {}, denyMembership() {} };
+const scope = { secure: true, tenantId: tenant, token: 'fixture-token', signal: new AbortController().signal, current: () => true, invalidate() {}, denyMembership() {} };
 const item = { actionId: action, state: 'outcome_unknown', attemptCount: 1, reasonToken: 'DIRECT_ACTION_OUTCOME_UNKNOWN', correlationId: tenant, payload: 'hidden-payload' };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('lists safe statuses and requires explicit verified outcome with version and idempotency', async () => {
@@ -74,4 +74,35 @@ it('reports refused rescheduling without a blind retry', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain('ACTION_RECONCILIATION_FENCING_REQUIRED');
   expect(posts).toBe(1);
   expect(screen.queryByRole('button', { name: 'Xác nhận chưa áp dụng' })).toBeNull();
+});
+
+it('fails closed when HTTPS is unavailable without sending credentials', async () => {
+  const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+  render(<ActionDelivery scope={{ ...scope, secure: false }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tải hành động gửi đi' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('WEB_CONNECTION_HTTPS_REQUIRED');
+  expect(alert.textContent).toMatch(/Mã đối soát: [0-9a-f-]{36}/i);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain('fixture-token');
+});
+it('does not inspect or reconcile if the connection becomes insecure', async () => {
+  const fetchMock = vi.fn(async (r: Request) => r.url.endsWith(action) ? Response.json(item,{headers:{ETag:'"v1"'}}) : Response.json({items:[item],nextCursor:null}));
+  vi.stubGlobal('fetch', fetchMock);
+  const view = render(<ActionDelivery scope={scope} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tải hành động gửi đi' }));
+  await screen.findByRole('button', { name: 'Đối soát ' + action });
+  view.rerender(<ActionDelivery scope={{ ...scope, secure: false }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Đối soát ' + action }));
+  expect((await screen.findByRole('alert')).textContent).toContain('WEB_CONNECTION_HTTPS_REQUIRED');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  view.rerender(<ActionDelivery scope={scope} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Đối soát ' + action }));
+  await screen.findByText(/Kết quả chưa xác định/);
+  fireEvent.change(screen.getByLabelText('Lý do đã xác minh'), { target: { value: 'Lý do riêng tư' } });
+  view.rerender(<ActionDelivery scope={{ ...scope, secure: false }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Xác nhận đã áp dụng' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('WEB_CONNECTION_HTTPS_REQUIRED');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).not.toContain('Lý do riêng tư');
 });

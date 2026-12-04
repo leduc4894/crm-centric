@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { components } from '@crm-centric/crm-client';
 import { createCrmClient, CrmError } from '../contacts/crmClient';
-type Scope = Omit<Parameters<typeof createCrmClient>[0], 'origin'>;
+type Scope = Omit<Parameters<typeof createCrmClient>[0], 'origin'> & { secure: boolean };
 type Delivery = components['schemas']['DirectActionDeliveryStatus'];
 export function ActionDelivery({ scope }: { scope: Scope }) {
   const [rows, setRows] = useState<Delivery[] | null>(null);
@@ -12,7 +12,10 @@ export function ActionDelivery({ scope }: { scope: Scope }) {
   const mounted = useRef(false), lock = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const current = () => mounted.current && !scope.signal.aborted && scope.current?.() !== false;
-  const api = () => createCrmClient({ ...scope, origin: location.origin, current });
+  const api = () => {
+    if (!scope.secure) throw new CrmError('WEB_CONNECTION_HTTPS_REQUIRED');
+    return createCrmClient({ ...scope, origin: location.origin, current });
+  };
   async function run(fn: () => Promise<void>) {
     if (!current() || lock.current) return;
     lock.current = true; setBusy(true); setFailure(null); setNotice('');
@@ -55,6 +58,6 @@ export function ActionDelivery({ scope }: { scope: Scope }) {
       </fieldset>}
     </div>}
     {notice && <p role="status">{notice}</p>}
-    {failure && <p role="alert">{failure.status === 412 ? 'Dữ liệu đã thay đổi; hãy kiểm tra lại.' : failure.status === 403 ? 'Bạn không có quyền đối soát.' : failure.status === 409 ? 'Không thể ghi kết quả với trạng thái hoặc quyền hiện tại; hãy kiểm tra lại.' : 'Không thể hoàn tất thao tác; hãy kiểm tra lại trước khi thử tiếp.'} {failure.reasonToken} · Mã đối soát: {failure.correlationId}</p>}
+    {failure && <p role="alert">{failure.reasonToken === 'WEB_CONNECTION_HTTPS_REQUIRED' ? 'Cần truy cập CRM qua HTTPS để quản lý hành động.' : failure.status === 412 ? 'Dữ liệu đã thay đổi; hãy kiểm tra lại.' : failure.status === 403 ? 'Bạn không có quyền đối soát.' : failure.status === 409 ? 'Không thể ghi kết quả với trạng thái hoặc quyền hiện tại; hãy kiểm tra lại.' : 'Không thể hoàn tất thao tác; hãy kiểm tra lại trước khi thử tiếp.'} {failure.reasonToken} · Mã đối soát: {failure.correlationId}</p>}
   </section>;
 }
