@@ -263,6 +263,21 @@ class TradingSenderTests(unittest.TestCase):
         self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 408, 1), 'pending')
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
+    def test_secret_file_with_broad_permissions_fails_closed(self):
+        secret = pathlib.Path(self.temp.name) / 'unsafe-secret'
+        secret.write_bytes(bytes(range(32)))
+        secret.chmod(0o644)
+        config = pathlib.Path(self.temp.name) / 'unsafe-config.json'
+        config.write_text(json.dumps({'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1, 'secret_file': str(secret)}))
+        sender.enqueue(self.db, self.body)
+        result = subprocess.run([sys.executable, str(PATH), 'deliver', '--db', str(self.db), '--config', str(config)], capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        error = json.loads(result.stderr)
+        self.assertEqual(error['reason'], 'SENDER_FAILED')
+        self.assertEqual(str(uuid.UUID(error['correlationId'])), error['correlationId'])
+        self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
+        self.assertNotIn(b'person@example.invalid', result.stdout + result.stderr)
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 

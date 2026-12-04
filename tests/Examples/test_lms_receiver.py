@@ -224,6 +224,18 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         with self.assertRaises(ValueError):
             receiver.create_server(('127.0.0.1', 0), '', '', self.store, self.checkpoint, ['not-a-mapping'])
 
+    def test_broad_credential_file_permissions_fail_closed(self):
+        mapping = pathlib.Path(self.tmp.name) / 'unsafe-mapping.json'
+        mapping.write_text(json.dumps({'synthetic-private-key': 'tenant-a'}))
+        mapping.chmod(0o644)
+        config = pathlib.Path(self.tmp.name) / 'unsafe-config.json'
+        config.write_text(json.dumps({'store': str(self.store), 'checkpoint': str(self.checkpoint), 'credentials_file': str(mapping)}))
+        result = subprocess.run([sys.executable, str(PATH), 'serve', '--config', str(config)], capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(b'READY', result.stdout)
+        self.assertNotIn(b'synthetic-private-key', result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stderr)['reason'], 'RECEIVER_FAILED')
+
     def test_missing_checkpoint_fails_closed(self):
         self.checkpoint.unlink()
         self.assertEqual(receiver.apply(self.store, self.checkpoint, 'tenant-a', self.action, 'POST', '/actions/grant', self.body), 503)
