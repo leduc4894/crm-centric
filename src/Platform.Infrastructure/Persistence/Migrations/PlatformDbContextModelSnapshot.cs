@@ -76,7 +76,7 @@ namespace Platform.Infrastructure.Persistence.Migrations
 
                     b.ToTable("entries", "audit", t =>
                         {
-                            t.HasCheckConstraint("entries_action_check", "action IN ('tenant.created','membership.updated','invite.created','invite.revoked','invite.accepted','contact.created','contact.updated','contact.deleted','tag.created','custom_field.created')");
+                            t.HasCheckConstraint("entries_action_check", "action IN ('tenant.created','membership.updated','invite.created','invite.revoked','invite.accepted','contact.created','contact.updated','contact.deleted','tag.created','custom_field.created','secret.binding.created','secret.binding.activated','secret.binding.pending','secret.binding.reconcile','secret.binding.revoked','secret.binding.recovered','secret.binding.quarantined','installation.approved','installation.staged','installation.publisher_revoked','installation.activated','installation.challenge_restarted','installation.disabled','installation.rotation_requested','installation.reapproval_requested','connection.created','connection.credential_reserved','connection.credential_published','connection.credential_failed','connection.credential_retry_required','connection.credential_revoked','connection.event_catalog_created','connection.activated','connection.disabled','connection.action_catalog_created','connection.retired','event.attached')");
 
                             t.HasCheckConstraint("entries_actor_issuer_check", "char_length(actor_issuer) BETWEEN 1 AND 2048");
 
