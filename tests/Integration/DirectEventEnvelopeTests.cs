@@ -24,6 +24,7 @@ public sealed class DirectEventEnvelopeTests
     [InlineData("1990-12-31T23:59:60Z")]
     [InlineData("1990-12-31T15:59:60-08:00")]
     [InlineData("1991-01-01T00:59:60+01:00")]
+    [InlineData("2016-12-31T23:59:60Z")]
     [InlineData("2017-01-01T00:59:60+01:00")]
     public void Valid_rfc3339_timestamps_are_accepted(string time)
     {
@@ -39,6 +40,7 @@ public sealed class DirectEventEnvelopeTests
     [InlineData("1990-12-30T23:59:60Z")]
     [InlineData("1990-12-31T23:58:60Z")]
     [InlineData("2014-12-31T23:59:60Z")]
+    [InlineData("2017-12-31T23:59:60Z")]
     public void Invalid_rfc3339_calendar_or_offset_is_rejected(string time)
     {
         var body = Encoding.UTF8.GetBytes($"{{\"specversion\":\"1.0\",\"id\":\"evt-1\",\"source\":\"lms\",\"type\":\"registered\",\"time\":\"{time}\",\"data\":{{}}}}");
