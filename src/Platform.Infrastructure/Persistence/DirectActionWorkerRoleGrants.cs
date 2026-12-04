@@ -13,6 +13,8 @@ internal static class DirectActionWorkerRoleGrants
             'platform.claim_direct_action(uuid,text,integer)',
             'platform.read_direct_action_lease(uuid,uuid,uuid)',
             'platform.read_direct_action_contract(uuid,uuid,uuid)',
+            'platform.read_direct_action_attempt_context(uuid,uuid,uuid)',
+            'platform.permit_direct_action_permanent_v1(uuid,uuid,uuid)',
             'platform.permit_direct_action(uuid,uuid,uuid)',
             'platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid)',
             'platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid)',

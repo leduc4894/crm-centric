@@ -23,6 +23,7 @@ The candidate role validator requires exactly the following checked functions, w
 - `platform.list_direct_action_worker_tenants(uuid,integer)` and `platform.recover_direct_action_batch(uuid,integer)`
 - `platform.claim_direct_action(uuid,text,integer)` and `platform.read_direct_action_lease(uuid,uuid,uuid)`
 - `platform.read_direct_action_contract(uuid,uuid,uuid)` and `platform.permit_direct_action(uuid,uuid,uuid)`
+- `platform.read_direct_action_attempt_context(uuid,uuid,uuid)` and `platform.permit_direct_action_permanent_v1(uuid,uuid,uuid)` are candidate checked functions; provisioning them is not authorization to enable permanent-dedup delivery, whose enqueue and replay remain fenced pending review and evidence.
 - `platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid)` and `platform.finish_direct_action_before_permit(uuid,uuid,uuid,text,uuid)`
 - `platform.read_direct_action_retry_context(uuid,uuid,uuid,uuid)`, `platform.retry_direct_action(uuid,uuid,uuid,uuid,integer,uuid)` and `platform.recover_direct_action(uuid,uuid)`
 

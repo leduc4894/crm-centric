@@ -66,6 +66,7 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
     [InlineData("platform.recover_direct_action(uuid,uuid)")]
     [InlineData("platform.complete_direct_action(uuid,uuid,uuid,uuid,text,uuid)")]
     [InlineData("platform.read_direct_action_contract(uuid,uuid,uuid)")]
+    [InlineData("platform.read_direct_action_attempt_context(uuid,uuid,uuid)")]
     [InlineData("platform.claim_direct_action(uuid,text,integer)")]
     [InlineData("platform.read_direct_action_lease(uuid,uuid,uuid)")]
     [InlineData("platform.permit_direct_action(uuid,uuid,uuid)")]

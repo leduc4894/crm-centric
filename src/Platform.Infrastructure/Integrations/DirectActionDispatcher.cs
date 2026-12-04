@@ -55,6 +55,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             LeasedAction? action;
             byte[]? inputSchema = null, outputSchema = null;
             string? completion = null;
+            bool? permanentDedup = null, priorPotentiallySent = null;
             await using(var connection=await database.OpenConnectionAsync(ct))
             await using(var tx=await connection.BeginTransactionAsync(ct))
             {
@@ -72,9 +73,16 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                     await using var reader = await schema.ExecuteReaderAsync(ct);
                     if (await reader.ReadAsync(ct)) {inputSchema=Encoding.UTF8.GetBytes(reader.GetString(0));outputSchema=Encoding.UTF8.GetBytes(reader.GetString(1));completion=reader.GetString(2);}
                 }
+                if (action is not null)
+                {
+                    await using var attemptContext = new NpgsqlCommand("SELECT permanent_dedup_v1,prior_potentially_sent FROM platform.read_direct_action_attempt_context($1,$2,$3)", connection, tx);
+                    foreach(var v in new[]{tenantId,actionId,leaseToken}) attemptContext.Parameters.AddWithValue(v);
+                    await using var reader = await attemptContext.ExecuteReaderAsync(ct);
+                    if (await reader.ReadAsync(ct)) { permanentDedup=reader.GetBoolean(0); priorPotentiallySent=reader.GetBoolean(1); }
+                }
                 await tx.CommitAsync(ct);
             }
-            if(action is null || inputSchema is null || outputSchema is null || completion is null) return Fail("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE");
+            if(action is null || inputSchema is null || outputSchema is null || completion is null || permanentDedup is null || priorPotentiallySent is null) return Fail("unavailable","DIRECT_ACTION_LEASE_UNAVAILABLE");
             var secret=await resolveSecret(tenantId,action.Connection).ReadAsync(action.Credential,ct);
             if(secret.Status!=SecretStatus.Success || secret.OperationId!=action.Credential) return await BeforePermit("pending","DIRECT_ACTION_CREDENTIAL_UNAVAILABLE");
             key=secret.Value.ToArray();
@@ -89,7 +97,7 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             await using(var tx=await connection.BeginTransactionAsync(ct))
             {
                 await SetTenant(connection,tx,tenantId,ct);
-                await using var command=new NpgsqlCommand("SELECT status,permit_id FROM platform.permit_direct_action($1,$2,$3)",connection,tx);
+                await using var command=new NpgsqlCommand(permanentDedup.Value ? "SELECT status,permit_id FROM platform.permit_direct_action_permanent_v1($1,$2,$3)" : "SELECT status,permit_id FROM platform.permit_direct_action($1,$2,$3)",connection,tx);
                 foreach(var v in new[]{tenantId,actionId,leaseToken})command.Parameters.AddWithValue(v);
                 await using(var reader=await command.ExecuteReaderAsync(ct))
                 {status=await reader.ReadAsync(ct) ? reader.GetString(0) : "unavailable"; if(status=="permitted" && !reader.IsDBNull(1)) permit=reader.GetGuid(1);}
@@ -118,8 +126,8 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
             var retryStatus=-1;
             try
             {
-                response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,action.Guarantee=="receiver_idempotent",ct,latestSocketStart);
-                outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body,priorPotentiallySent: false);
+                response=await policy.SendDirectActionAsync(new Uri(action.Origin),action.Method,action.Path,body,key,actionId,(permanentDedup.Value || action.Guarantee=="receiver_idempotent"),ct,latestSocketStart);
+                outcome=DirectActionOutcome.Classify(response.StatusCode,completion,outputSchema,response.Body,priorPotentiallySent: priorPotentiallySent.Value);
                 if(response.StatusCode==429 || response.StatusCode is >=500 and <=599) retryStatus=response.StatusCode;
             }
             catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or UriFormatException)
