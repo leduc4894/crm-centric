@@ -126,4 +126,61 @@ public sealed class DirectActionCatalogTests() : DefinitionEndpointFixture(durab
         }
         using var denied=await Send(HttpMethod.Put,route,Body,subject:"agent",match:["\"v1\""],scope:Scope);Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
     }
+    [Fact]
+    public async Task V3PermanentDedupRequiresExplicitImmutableTenantScopedAttestation()
+    {
+        using var created = await Send(HttpMethod.Post, BasePath, "{\"name\":\"Synthetic\",\"baseUrl\":\"https://example.test\"}", scope: Scope);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = doc.RootElement.GetProperty("id").GetGuid();
+        var route = $"/api/v3/integrations/connections/{id:D}/action-catalog/1";
+        using var missing = await Send(HttpMethod.Put, route, Body, match: ["\"v1\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        foreach (var invalid in new[] { "{\"mode\":\"receiver_idempotent\"}", "{\"mode\":\"receiver_permanent_dedup_v1\",\"dedupRetentionSeconds\":86400}", "{\"mode\":\"receiver_permanent_dedup_v1\",\"extra\":true}" })
+        {
+            using var bad = await Send(HttpMethod.Put, route, Body[..^1] + ",\"deliveryCapability\":" + invalid + "}", match: ["\"v1\""], scope: Scope);
+            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        }
+
+        var body = Body[..^1] + ",\"deliveryCapability\":{\"mode\":\"receiver_permanent_dedup_v1\"}}";
+        using var denied = await Send(HttpMethod.Put, route, body, subject: "agent", match: ["\"v1\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var saved = await Send(HttpMethod.Put, route, body, match: ["\"v1\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+        using var read = await Send(HttpMethod.Get, route, scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        using var result = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
+        Assert.Equal("receiver_permanent_dedup_v1", result.RootElement.GetProperty("deliveryCapability").GetProperty("mode").GetString());
+        using var duplicate = await Send(HttpMethod.Put, route, body, match: ["\"v2\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var foreign = await Send(HttpMethod.Get, route, subject: "other", selected: other.ToString(), scope: Scope);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var tx = await owner.BeginTransactionAsync();
+        await using (var setting = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", owner, tx))
+        { setting.Parameters.AddWithValue(tenant.ToString()); await setting.ExecuteNonQueryAsync(); }
+        await using var insert = new NpgsqlCommand("INSERT INTO integration.direct_action_outbox(tenant_id,id,connection_id,catalog_version) VALUES($1,$2,$3,1)", owner, tx);
+        insert.Parameters.AddWithValue(tenant); insert.Parameters.AddWithValue(Guid.NewGuid()); insert.Parameters.AddWithValue(id);
+        var fenced = await Assert.ThrowsAsync<PostgresException>(() => insert.ExecuteNonQueryAsync());
+        Assert.Equal("DIRECT_ACTION_PERMANENT_NOT_READY", fenced.MessageText);
+    }
+
+    [Fact]
+    public async Task V2AttestationIsNeverRetroactivelyUpgradedToPermanent()
+    {
+        using var created = await Send(HttpMethod.Post, BasePath, "{\"name\":\"Legacy\",\"baseUrl\":\"https://example.test\"}", scope: Scope);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = doc.RootElement.GetProperty("id").GetGuid();
+        var v2 = $"/api/v2/integrations/connections/{id:D}/action-catalog/1";
+        var v3 = $"/api/v3/integrations/connections/{id:D}/action-catalog/1";
+        var finite = Body[..^1] + ",\"deliveryCapability\":{\"deliveryGuarantee\":\"receiver_idempotent\",\"dedupRetentionSeconds\":86400}}";
+        using var saved = await Send(HttpMethod.Put, v2, finite, match: ["\"v1\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+        using var read = await Send(HttpMethod.Get, v3, scope: Scope);
+        Assert.Equal(HttpStatusCode.NotFound, read.StatusCode);
+        var permanent = Body[..^1] + ",\"deliveryCapability\":{\"mode\":\"receiver_permanent_dedup_v1\"}}";
+        using var upgrade = await Send(HttpMethod.Put, v3, permanent, match: ["\"v2\""], scope: Scope);
+        Assert.Equal(HttpStatusCode.Conflict, upgrade.StatusCode);
+    }
+
 }
