@@ -1,6 +1,10 @@
 import importlib.util
 import json
 import pathlib
+import os
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 import subprocess
 import sys
@@ -90,6 +94,36 @@ class TradingSenderTests(unittest.TestCase):
         self.assertIn(b'event-1', status.stdout)
         self.assertNotIn(b'person@example.invalid', status.stdout + result.stdout + status.stderr + result.stderr)
         self.assertNotIn(b'lot', status.stdout + result.stdout + status.stderr + result.stderr)
+
+    def test_https_transport_validates_certificate_and_keeps_pending_on_failure(self):
+        cert = pathlib.Path(self.temp.name) / 'cert.pem'
+        key = pathlib.Path(self.temp.name) / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        received = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_POST(self):
+                received.append(self.rfile.read(int(self.headers['Content-Length'])))
+                self.send_response(202)
+                self.end_headers()
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32))), 'pending')
+        self.assertEqual(received, [])
+        old = os.environ.get('SSL_CERT_FILE')
+        self.addCleanup(lambda: os.environ.pop('SSL_CERT_FILE', None) if old is None else os.environ.__setitem__('SSL_CERT_FILE', old))
+        os.environ['SSL_CERT_FILE'] = str(cert)
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32))), 'delivered')
+        self.assertEqual(received, [self.body])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
