@@ -2,6 +2,8 @@ import importlib.util
 import json
 import pathlib
 import tempfile
+import subprocess
+import sys
 import unittest
 
 PATH = pathlib.Path(__file__).resolve().parents[2] / 'examples/direct-integration/trading/sender.py'
@@ -79,6 +81,15 @@ class TradingSenderTests(unittest.TestCase):
         jsonschema.validate(event['data'], data_schema)
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate({'email': 'person@example.invalid', 'lot': 'ten'}, data_schema)
+
+    def test_cli_enqueues_from_stdin_and_status_omits_private_data(self):
+        result = subprocess.run([sys.executable, str(PATH), 'enqueue', '--db', str(self.db)], input=self.body, capture_output=True)
+        self.assertEqual(result.returncode, 0)
+        status = subprocess.run([sys.executable, str(PATH), 'status', '--db', str(self.db)], capture_output=True)
+        self.assertEqual(status.returncode, 0)
+        self.assertIn(b'event-1', status.stdout)
+        self.assertNotIn(b'person@example.invalid', status.stdout + result.stdout + status.stderr + result.stderr)
+        self.assertNotIn(b'lot', status.stdout + result.stdout + status.stderr + result.stderr)
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

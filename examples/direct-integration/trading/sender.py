@@ -162,3 +162,43 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
         db.execute('UPDATE outbox SET state = ?, reason = ? WHERE id = ?', (state, reason, event_id))
         db.commit()
         return state
+
+
+def main(argv=None):
+    import argparse
+    import os
+    import stat
+    import sys
+    parser = argparse.ArgumentParser(description='Synthetic Trading direct-event sender')
+    parser.add_argument('command', choices=('enqueue', 'deliver', 'status'))
+    parser.add_argument('--db', required=True)
+    parser.add_argument('--config')
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'enqueue':
+            enqueue(args.db, sys.stdin.buffer.read(MAX_BODY + 1))
+            result = {'state': 'queued'}
+        elif args.command == 'status':
+            result = [{'id': event_id, 'state': state, 'reason': reason} for event_id, state, reason in status(args.db)]
+        else:
+            if not args.config:
+                raise ValueError('missing configuration')
+            with open(args.config, encoding='utf-8') as stream:
+                config = json.load(stream, object_pairs_hook=_unique)
+            key_path = config.pop('secret_file')
+            descriptor = os.open(key_path, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, 'rb') as stream:
+                file_stat = os.fstat(stream.fileno())
+                if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_mode & 0o077:
+                    raise ValueError('invalid secret permissions')
+                secret = stream.read(33)
+            result = {'state': deliver(args.db, config, secret)}
+        print(json.dumps(result, separators=(',', ':')))
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        print(json.dumps({'reason': 'SENDER_FAILED', 'correlationId': str(uuid.uuid4())}), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
