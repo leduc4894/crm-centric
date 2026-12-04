@@ -392,6 +392,31 @@ def browser_failure_diagnostic(env, stdout, stderr):
             'browserCommands':commands,'browserStatuses':sorted(statuses)}
 
 
+def compatibility_failure_reason(stdout):
+    allowed = {'CONTRACT_BASE_UNAVAILABLE', 'CONTRACT_POLICY_REVIEW_REQUIRED',
+               'SDK_TOOLCHAIN_REVIEW_REQUIRED', 'CONTRACT_TOOL_UNAVAILABLE',
+               'CONTRACT_INPUT_INVALID', 'CONTRACT_INPUT_REVIEW_REQUIRED',
+               'CONTRACT_DIFF_ERROR', 'CONTRACT_TOOL_ERROR', 'CONTRACT_BREAKING',
+               'SDK_SURFACE_INCOMPATIBLE', 'SECURITY_REVIEW_REQUIRED',
+               'SCHEMA_COMPATIBILITY_REVIEW_REQUIRED'}
+    if len(stdout) > 1024 * 1024:
+        return 'other'
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result: raise ValueError('duplicate key')
+            result[key] = value
+        return result
+    def reject_constant(_):
+        raise ValueError('non-finite constant')
+    try:
+        value = json.loads(stdout, object_pairs_hook=unique, parse_constant=reject_constant)
+        reason = value.get('reason') if isinstance(value, dict) else None
+        return reason if isinstance(reason, str) and reason in allowed else 'other'
+    except (ValueError, UnicodeError, RecursionError):
+        return 'other'
+
+
 def execute(command, timeout=3300, env=None):
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -457,6 +482,7 @@ def execute(command, timeout=3300, env=None):
             }
             stage = browser_stages.get(tuple(command[5:8]), browser_stages.get(tuple(command[5:7]), stage))
         diagnostic={'reasonToken':'CI_COMMAND_FAILED','commandStage':stage}
+        if stage == 'contract-compatibility': diagnostic['compatibilityReason'] = compatibility_failure_reason(stdout)
         if stage == 'browser-vitest': diagnostic['vitestFailedFiles'] = vitest_failure_files(command)
         if stage in ('browser-provider','browser-contacts'):
             diagnostic.update(browser_failure_diagnostic(env,stdout,stderr))

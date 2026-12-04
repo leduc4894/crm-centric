@@ -128,7 +128,9 @@ class ProcessTests(unittest.TestCase):
                 stream = io.StringIO()
                 with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
                     with self.assertRaises(JobError): execute(command)
-                self.assertEqual({'reasonToken': 'CI_COMMAND_FAILED', 'commandStage': stage}, json.loads(stream.getvalue()))
+                expected = {'reasonToken': 'CI_COMMAND_FAILED', 'commandStage': stage}
+                if stage == 'contract-compatibility': expected['compatibilityReason'] = 'other'
+                self.assertEqual(expected, json.loads(stream.getvalue()))
                 self.assertNotIn('private', stream.getvalue())
 
     def test_reviewed_contract_break_emits_safe_run_bound_diagnostic(self):
@@ -306,6 +308,22 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['COMPOSE_LOCAL_STACK_FAILURE_TESTS_FAILED'], diagnostic['dotnetTests'])
         self.assertEqual(['Parallel_projects_do_not_share_resources'], diagnostic['dotnetMethods'])
         self.assertNotIn('private-sentinel', stream.getvalue())
+
+    def test_compatibility_failure_reports_only_allowlisted_reason(self):
+        import contextlib, io, json, sys
+        cases = [(b'{"reason":"SDK_TOOLCHAIN_REVIEW_REQUIRED","detail":"private-sentinel"}', 'SDK_TOOLCHAIN_REVIEW_REQUIRED'),
+                 (b'{"reason":"private-sentinel"}', 'other'),
+                 (b'{"reason":"SDK_TOOLCHAIN_REVIEW_REQUIRED","reason":"CONTRACT_TOOL_ERROR"}', 'other'),
+                 (b'{"reason":"CONTRACT_TOOL_ERROR","nested":{"value":NaN}}', 'other'),
+                 (b'x' * (1024 * 1024 + 1), 'other')]
+        for stdout, expected in cases:
+            process = unittest.mock.Mock(returncode=1)
+            process.communicate.return_value = (stdout, b'private-sentinel')
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
+                with self.assertRaises(JobError): execute([sys.executable, 'scripts/contracts/compatibility.py'])
+            self.assertEqual(expected, json.loads(stream.getvalue())['compatibilityReason'])
+            self.assertNotIn('private-sentinel', stream.getvalue())
 
     def test_plan3_failure_reports_only_bounded_nested_step_and_reason(self):
         import contextlib,io,json
