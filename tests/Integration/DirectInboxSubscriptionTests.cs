@@ -110,26 +110,6 @@ public sealed class DirectInboxSubscriptionTests() : DefinitionEndpointFixture(d
         await using var reader=await check.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal("no_subscription",reader.GetString(0));Assert.Equal(1L,reader.GetInt64(1));Assert.Equal(0L,reader.GetInt64(2));Assert.Equal(2L,reader.GetInt64(3));
     }
 
-    [Fact]
-    public async Task Existing_connections_are_backfilled_with_empty_versioned_sets()
-    {
-        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
-        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var migrator=ctx.GetService<IMigrator>();await migrator.MigrateAsync("20261201071000_DirectInboxSnapshot");
-        var first=Guid.NewGuid();var second=Guid.NewGuid();
-        foreach(var pair in new[]{(tenant,first),(other,second)})
-        {
-            await using var tx=await c.BeginTransactionAsync();await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(pair.Item1.ToString());await set.ExecuteNonQueryAsync();}
-            await using var insert=new NpgsqlCommand("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url) VALUES($1,$2,'test','https://example.test')",c,tx);insert.Parameters.AddWithValue(pair.Item1);insert.Parameters.AddWithValue(pair.Item2);await insert.ExecuteNonQueryAsync();await tx.CommitAsync();
-        }
-        await migrator.MigrateAsync();
-        foreach(var pair in new[]{(tenant,first),(other,second)})
-        {
-            await using var tx=await c.BeginTransactionAsync();await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(pair.Item1.ToString());await set.ExecuteNonQueryAsync();}
-            await using var query=new NpgsqlCommand("SELECT r.revision,(SELECT count(*) FROM integration.direct_event_subscriptions s WHERE (s.tenant_id,s.connection_id)=(r.tenant_id,r.connection_id)) FROM integration.direct_event_subscription_revision r WHERE (r.tenant_id,r.connection_id)=($1,$2)",c,tx);
-            query.Parameters.AddWithValue(pair.Item1);query.Parameters.AddWithValue(pair.Item2);await using var reader=await query.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal(1L,reader.GetInt64(0));Assert.Equal(0L,reader.GetInt64(1));
-        }
-    }
 
     [Theory]
     [InlineData("probe_direct_inbox(uuid,uuid,uuid,bigint,bytea,bytea,integer)",false)]
@@ -156,4 +136,70 @@ public sealed class DirectInboxSubscriptionTests() : DefinitionEndpointFixture(d
     {await using var cmd=new NpgsqlCommand("SELECT revision FROM integration.direct_event_subscription_revision WHERE tenant_id=$1 AND connection_id=$2",c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(id);var result=await cmd.ExecuteScalarAsync();return result is long value?value:0;}
     private async Task Catalog(NpgsqlConnection c,NpgsqlTransaction tx,Guid id)
     {await using var cmd=new NpgsqlCommand("INSERT INTO integration.direct_event_catalog(tenant_id,connection_id,schema_version,source,event_type,email_pointer,data_schema) VALUES($1,$2,1,'urn:test','test','/email','{}'::jsonb)",c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(id);await cmd.ExecuteNonQueryAsync();}
+}
+
+public sealed class HistoricalDirectInboxSubscriptionTests() : DefinitionEndpointFixture(durableCommits: true, initialMigration: "20261201071000_DirectInboxSnapshot")
+{
+    [Fact]
+    public async Task Existing_connections_are_backfilled_with_empty_versioned_sets()
+    {
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString);await c.OpenAsync();
+        await using var ctx=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var migrator=ctx.GetService<IMigrator>();
+        var first=Guid.NewGuid();var second=Guid.NewGuid();
+        foreach(var pair in new[]{(tenant,first),(other,second)})
+        {
+            await using var tx=await c.BeginTransactionAsync();await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(pair.Item1.ToString());await set.ExecuteNonQueryAsync();}
+            await using var insert=new NpgsqlCommand("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url) VALUES($1,$2,'test','https://example.test')",c,tx);insert.Parameters.AddWithValue(pair.Item1);insert.Parameters.AddWithValue(pair.Item2);await insert.ExecuteNonQueryAsync();await tx.CommitAsync();
+        }
+        await migrator.MigrateAsync();
+        foreach(var pair in new[]{(tenant,first),(other,second)})
+        {
+            await using var tx=await c.BeginTransactionAsync();await using(var set=new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)",c,tx)){set.Parameters.AddWithValue(pair.Item1.ToString());await set.ExecuteNonQueryAsync();}
+            await using var query=new NpgsqlCommand("SELECT r.revision,(SELECT count(*) FROM integration.direct_event_subscriptions s WHERE (s.tenant_id,s.connection_id)=(r.tenant_id,r.connection_id)) FROM integration.direct_event_subscription_revision r WHERE (r.tenant_id,r.connection_id)=($1,$2)",c,tx);
+            query.Parameters.AddWithValue(pair.Item1);query.Parameters.AddWithValue(pair.Item2);await using var reader=await query.ExecuteReaderAsync();Assert.True(await reader.ReadAsync());Assert.Equal(1L,reader.GetInt64(0));Assert.Equal(0L,reader.GetInt64(1));
+        }
+    }
+
+}
+
+public sealed class HistoricalSubscriptionRevisionRollbackTests
+{
+    [Fact]
+    public async Task Rollback_preserves_existing_subscription_revision()
+    {
+        var db = new Integration.Fixtures.PostgresFixture(durableCommits: true);
+        await db.InitializeAsync();
+        try
+        {
+            await using var connection = new NpgsqlConnection(db.MigrationConnectionString);
+            await connection.OpenAsync();
+            await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+                .UseNpgsql(connection, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            var migrator = context.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261201072000_DirectSubscriptionRevisionFence");
+            var tenant = Guid.NewGuid(); var id = Guid.NewGuid();
+            await using (var tx = await connection.BeginTransactionAsync())
+            {
+                await using (var seed = new NpgsqlCommand("INSERT INTO platform.tenants VALUES($1,'A','active',now())", connection, tx))
+                { seed.Parameters.AddWithValue(tenant); await seed.ExecuteNonQueryAsync(); }
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", connection, tx))
+                { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using (var insert = new NpgsqlCommand("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url) VALUES($1,$2,'test','https://example.test')", connection, tx))
+                { insert.Parameters.AddWithValue(tenant); insert.Parameters.AddWithValue(id); await insert.ExecuteNonQueryAsync(); }
+                await tx.CommitAsync();
+            }
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync("20261201071000_DirectInboxSnapshot"));
+            Assert.Equal("P0001", blocked.SqlState);
+            Assert.Equal("DIRECT_SUBSCRIPTION_REVISION_ROLLBACK_UNSAFE", blocked.MessageText);
+            Assert.Contains("20261201072000_DirectSubscriptionRevisionFence", await context.Database.GetAppliedMigrationsAsync());
+            await using var txVerify = await connection.BeginTransactionAsync();
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", connection, txVerify))
+            { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var verify = new NpgsqlCommand("SELECT revision FROM integration.direct_event_subscription_revision WHERE tenant_id=$1 AND connection_id=$2", connection, txVerify);
+            verify.Parameters.AddWithValue(tenant); verify.Parameters.AddWithValue(id);
+            Assert.Equal(1L, await verify.ExecuteScalarAsync());
+        }
+        finally { await db.DisposeAsync(); }
+    }
 }

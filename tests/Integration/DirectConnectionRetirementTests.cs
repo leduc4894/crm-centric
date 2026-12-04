@@ -1,3 +1,4 @@
+using Integration.Fixtures;
 using System.Net;
 using System.Text.Json;
 using Npgsql;
@@ -264,29 +265,6 @@ public sealed class DirectConnectionRetirementTests() : DefinitionEndpointFixtur
         Assert.Equal(HttpStatusCode.OK,response.StatusCode);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Downgrade_refuses_to_lose_retirement_evidence(bool hasRetirement)
-    {
-        if (hasRetirement)
-        {
-            using var created=await Send(HttpMethod.Post,BasePath,"{\"name\":\"Downgrade\",\"baseUrl\":\"https://fixture.example.test\"}",scope:Scope);
-            using var json=JsonDocument.Parse(await created.Content.ReadAsStringAsync()); var id=json.RootElement.GetProperty("id").GetGuid();
-            using var retired=await Send(HttpMethod.Post,$"{BasePath}/{id:D}/retire",match:["\"v1\""],scope:Scope);
-            Assert.Equal(HttpStatusCode.OK,retired.StatusCode);
-        }
-        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
-        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
-        var migrator=context.GetService<IMigrator>();
-        if (hasRetirement)
-        {
-            var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201081000_DirectInboxIsolationFence"));
-            Assert.Equal("DIRECT_RETIREMENT_ROLLBACK_UNSAFE",error.MessageText);
-        }
-        else await migrator.MigrateAsync("20261201081000_DirectInboxIsolationFence");
-    }
-
     private static async Task WaitForLock(NpgsqlConnection observer, int pid)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -305,4 +283,58 @@ public sealed class DirectConnectionRetirementTests() : DefinitionEndpointFixtur
         foreach (var arg in args) cmd.Parameters.AddWithValue(arg);
         return await cmd.ExecuteScalarAsync();
     }
+}
+
+public sealed class DirectConnectionRetirementHistoricalTests() : DefinitionEndpointFixture(durableCommits: true, enableDirectConnectionLifecycle: true, initialMigration: "20261201082000_DirectConnectionRetirement")
+{
+    private const string Scope = "integrations.install";
+    private const string BasePath = "/api/v1/integrations/connections";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Downgrade_refuses_to_lose_retirement_evidence(bool hasRetirement)
+    {
+        await using (var grantConnection = new NpgsqlConnection(db.MigrationConnectionString))
+        {
+            await grantConnection.OpenAsync();
+            await PostgresFixture.ExecuteAsync(grantConnection, $"GRANT EXECUTE ON FUNCTION platform.read_direct_connection_retirement(uuid,uuid,text,text), platform.retire_direct_connection(uuid,uuid,bigint,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}");
+        }
+        Guid? retiredId = null;
+        if (hasRetirement)
+        {
+            using var created=await Send(HttpMethod.Post,BasePath,"{\"name\":\"Downgrade\",\"baseUrl\":\"https://fixture.example.test\"}",scope:Scope);
+            using var json=JsonDocument.Parse(await created.Content.ReadAsStringAsync()); var id=json.RootElement.GetProperty("id").GetGuid(); retiredId = id;
+            using var retired=await Send(HttpMethod.Post,$"{BasePath}/{id:D}/retire",match:["\"v1\""],scope:Scope);
+            Assert.Equal(HttpStatusCode.OK,retired.StatusCode);
+        }
+        await using var c=new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
+        await using var context=new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c,p=>p.MigrationsHistoryTable(PlatformDbContext.HistoryTable,PlatformDbContext.HistorySchema)).Options);
+        var migrator=context.GetService<IMigrator>();
+        if (hasRetirement)
+        {
+            var error=await Assert.ThrowsAsync<PostgresException>(()=>migrator.MigrateAsync("20261201081000_DirectInboxIsolationFence"));
+            Assert.Equal("DIRECT_RETIREMENT_ROLLBACK_UNSAFE",error.MessageText);
+            await using var check = new NpgsqlCommand("""
+                SELECT set_config('crm.tenant_id',$1,false);
+                """, c);
+            check.Parameters.AddWithValue(tenant.ToString());
+            await check.ExecuteNonQueryAsync();
+            await using var evidence = new NpgsqlCommand("SELECT EXISTS(SELECT FROM integration.direct_connections WHERE tenant_id=$1 AND id=$2 AND retired_at IS NOT NULL)",c);
+            evidence.Parameters.AddWithValue(tenant);
+            evidence.Parameters.AddWithValue(retiredId!.Value);
+            Assert.Equal(true,await evidence.ExecuteScalarAsync());
+            await using var audit = new NpgsqlCommand("SELECT EXISTS(SELECT FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='connection.retired')",c);
+            audit.Parameters.AddWithValue(tenant);
+            audit.Parameters.AddWithValue(retiredId.Value);
+            Assert.Equal(true,await audit.ExecuteScalarAsync());
+        }
+        else
+        {
+            await migrator.MigrateAsync("20261201081000_DirectInboxIsolationFence");
+            await using var check = new NpgsqlCommand("SELECT NOT EXISTS(SELECT FROM information_schema.columns WHERE table_schema='integration' AND table_name='direct_connections' AND column_name='retired_at')",c);
+            Assert.Equal(true,await check.ExecuteScalarAsync());
+        }
+    }
+
 }

@@ -152,7 +152,8 @@ public sealed partial class InstallationChallengeWorkerTests : SecretStoreIntegr
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var migration = new PlatformDbContext(options);
         var blocked = await Assert.ThrowsAsync<PostgresException>(() => migration.GetService<IMigrator>().MigrateAsync("20261201040000_OperatorProvisionAuthority"));
-        Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        Assert.Equal("P0001", blocked.SqlState);
+        Assert.Equal("DIRECT_ACTION_LIST_ROLLBACK_UNSAFE", blocked.MessageText);
         Assert.Equal(1L, await Sql("SELECT count(*) FROM audit.entries WHERE tenant_id=$1 AND target_id=$2 AND action='installation.reapproval_requested'", tenant, installation));
     }
 

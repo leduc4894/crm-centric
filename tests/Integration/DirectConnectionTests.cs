@@ -1,3 +1,4 @@
+using Integration.Fixtures;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -54,29 +55,6 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         }
     }
 
-    [Fact]
-    public async Task ListMigrationRollbackAndUpgradePreserveConnections()
-    {
-        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
-        await owner.OpenAsync();
-        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
-            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
-        await using var context = new PlatformDbContext(options);
-        var migrator = context.GetService<IMigrator>();
-        // Create the fixture before subscription revision backfill exists; later
-        // migrations deliberately refuse to roll back across retained revisions.
-        await migrator.MigrateAsync("20261201062000_DirectConnectionList");
-        using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        await migrator.MigrateAsync("20261201061000_DirectProbeRevocationFence");
-        Assert.Equal(1, await Count("integration.direct_connections", tenant));
-        await migrator.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString).Username!, CancellationToken.None);
-        using var list = await Send(HttpMethod.Get, Path, scope: Scope);
-        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
-        using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
-        Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
-    }
 
     [Fact]
     public async Task CreateAndReadAuditedDraftWithoutDialingDestination()
@@ -151,9 +129,64 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var connectionIndex = Array.IndexOf(applied, "20261201049000_DirectConnections");
         Assert.True(connectionIndex > 0);
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(applied[connectionIndex - 1]));
-        Assert.Equal("DIRECT_SUBSCRIPTION_REVISION_ROLLBACK_UNSAFE", rollback.MessageText);
+        Assert.Equal("P0001", rollback.SqlState);
+        Assert.Equal("DIRECT_ACTION_LIST_ROLLBACK_UNSAFE", rollback.MessageText);
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }
+
+
+
+    [Fact]
+    public async Task AuditFailureRollsBackTheDraft()
+    {
+        await using var c = new NpgsqlConnection(db.MigrationConnectionString);
+        await c.OpenAsync();
+        await using var cmd = new NpgsqlCommand("ALTER TABLE audit.entries ADD CHECK(action <> 'connection.created')", c);
+        await cmd.ExecuteNonQueryAsync();
+        using var response = await Send(HttpMethod.Post,Path,Body,scope: Scope);
+        await Problem(response,HttpStatusCode.ServiceUnavailable,"DIRECT_CONNECTION_UNAVAILABLE");
+        Assert.Equal(0,await Count("integration.direct_connections",tenant));
+    }
+}
+
+public sealed class HistoricalListMigrationRollbackAndUpgradePreserveConnections() : DefinitionEndpointFixture(durableCommits: true, initialMigration: "20261201062000_DirectConnectionList")
+{
+    private const string Path = "/api/v1/integrations/connections";
+    private const string Scope = "integrations.install";
+    private const string Body = """{"name":"Trading","baseUrl":"https://api.example.test"}""";
+
+    [Fact]
+    public async Task ListMigrationRollbackAndUpgradePreserveConnections()
+    {
+        await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+        await owner.OpenAsync();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
+        await using var context = new PlatformDbContext(options);
+        await using (var auth = new NpgsqlCommand($"GRANT SELECT ON platform.memberships TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}", owner)) await auth.ExecuteNonQueryAsync();
+        var migrator = context.GetService<IMigrator>();
+        // Create the fixture before subscription revision backfill exists; later
+        // migrations deliberately refuse to roll back across retained revisions.
+
+        using var created = await Send(HttpMethod.Post, Path, Body, scope: Scope);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        await migrator.MigrateAsync("20261201061000_DirectProbeRevocationFence");
+        Assert.Equal(1, await Count("integration.direct_connections", tenant));
+        await migrator.MigrateAsync();
+        await DatabaseRoleGrants.ApplyAsync(owner, new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString).Username!, CancellationToken.None);
+        using var list = await Send(HttpMethod.Get, Path, scope: Scope);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+    }
+
+}
+
+public sealed class HistoricalDirect_connection_migration_rejects_rollback_with_a_retained_draft() : DefinitionEndpointFixture(durableCommits: true, initialMigration: "20261201050000_DirectConnectionMemberReads")
+{
+    private const string Path = "/api/v1/integrations/connections";
+    private const string Scope = "integrations.install";
+    private const string Body = """{"name":"Trading","baseUrl":"https://api.example.test"}""";
 
     [Fact]
     public async Task Direct_connection_migration_rejects_rollback_with_a_retained_draft()
@@ -162,9 +195,10 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var context = new PlatformDbContext(options);
+        await using (var auth = new NpgsqlCommand($"GRANT SELECT ON platform.memberships TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}", owner)) await auth.ExecuteNonQueryAsync();
         var migrator = context.GetService<IMigrator>();
         // Keep later revision fences out of this test so it reaches the 490 fence.
-        await migrator.MigrateAsync("20261201050000_DirectConnectionMemberReads");
+
         using var draft = await Send(HttpMethod.Post, Path, Body, scope: Scope);
         Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
         var applied = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
@@ -174,6 +208,14 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }
 
+}
+
+public sealed class HistoricalUpgradePreservesExistingDraftAndAddsVerifiedMemberReadAccess() : DefinitionEndpointFixture(durableCommits: true, initialMigration: "20261201049000_DirectConnections")
+{
+    private const string Path = "/api/v1/integrations/connections";
+    private const string Scope = "integrations.install";
+    private const string Body = """{"name":"Trading","baseUrl":"https://api.example.test"}""";
+
     [Fact]
     public async Task UpgradePreservesExistingDraftAndAddsVerifiedMemberReadAccess()
     {
@@ -182,8 +224,10 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options;
         await using var context = new PlatformDbContext(options);
+        await using (var auth = new NpgsqlCommand($"GRANT SELECT ON platform.memberships TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid) TO {PostgresFixture.Quote(db.ApplicationRole)}", owner)) await auth.ExecuteNonQueryAsync();
         var migrator = context.GetService<IMigrator>();
-        await migrator.MigrateAsync("20261201049000_DirectConnections");
+
+        await using (var grant = new NpgsqlCommand($"GRANT EXECUTE ON FUNCTION platform.read_direct_connection(uuid,uuid,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", owner)) await grant.ExecuteNonQueryAsync();
         using var draft = await Send(HttpMethod.Post, Path, Body, scope: Scope);
         Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
         var location = draft.Headers.Location!.ToString();
@@ -203,15 +247,4 @@ public sealed class DirectConnectionTests() : DefinitionEndpointFixture(durableC
         Assert.Equal(1, await Count("integration.direct_connections", tenant));
     }
 
-    [Fact]
-    public async Task AuditFailureRollsBackTheDraft()
-    {
-        await using var c = new NpgsqlConnection(db.MigrationConnectionString);
-        await c.OpenAsync();
-        await using var cmd = new NpgsqlCommand("ALTER TABLE audit.entries ADD CHECK(action <> 'connection.created')", c);
-        await cmd.ExecuteNonQueryAsync();
-        using var response = await Send(HttpMethod.Post,Path,Body,scope: Scope);
-        await Problem(response,HttpStatusCode.ServiceUnavailable,"DIRECT_CONNECTION_UNAVAILABLE");
-        Assert.Equal(0,await Count("integration.direct_connections",tenant));
-    }
 }
