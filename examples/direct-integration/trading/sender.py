@@ -122,7 +122,8 @@ def _endpoint(endpoint):
             or any(ord(c) < 33 or ord(c) > 126 for c in endpoint)):
         raise ValueError('invalid HTTPS endpoint')
     try:
-        parsed.port
+        if parsed.port == 0:
+            raise ValueError('invalid HTTPS endpoint')
     except ValueError as exc:
         raise ValueError('invalid HTTPS endpoint') from exc
     return parsed

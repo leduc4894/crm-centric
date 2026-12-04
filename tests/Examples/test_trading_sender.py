@@ -179,6 +179,12 @@ class TradingSenderTests(unittest.TestCase):
                 sender.create_event('bad-time', 'trading', 'example.trading.threshold-reached.v1', timestamp, {'email': 'person@example.invalid', 'lot': 10})
         self.assertEqual(sender.pending(self.db), [])
 
+    def test_rejects_zero_port_before_sending(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid:0/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        with self.assertRaises(ValueError):
+            sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent invalid port'), 1)
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 
