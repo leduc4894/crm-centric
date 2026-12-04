@@ -16,4 +16,29 @@ public sealed class TradingIngressProcessTests
         Assert.Equal(receipts.FirstId, receipts.RetryId);
         Assert.Equal(1, await harness.InboxCountAsync());
     }
+    [Fact]
+    public async Task ConcurrentTradingRetriesHaveOneDurableInbox()
+    {
+        await using var harness = new TradingIngressHarness(dropFirstAck:false);
+        await harness.StartAsync();
+        var receipts=await harness.SendConcurrentAsync();
+        Assert.Equal(100,receipts.Count);
+        Assert.Single(receipts, r => r.Status == "accepted");
+        Assert.Equal(99,receipts.Count(r => r.Status == "duplicate"));
+        Assert.Single(receipts.Select(r => r.Id).Distinct());
+        Assert.Equal(1,await harness.InboxCountAsync());
+    }
+    [Fact]
+    public async Task TradingReviewDoesNotSelectForeignContactAndAttachesOnce()
+    {
+        await using var harness=new TradingIngressHarness();
+        await harness.StartAsync();
+        var receipts=await harness.SendAndRetryAsync();
+        var result=await harness.ReviewAndAttachAsync(receipts.FirstId);
+        Assert.Equal("CONTACT_UNKNOWN",result.ProjectionReason);
+        Assert.Equal(412,result.StaleStatus);
+        Assert.Equal(200,result.AttachStatus);
+        Assert.Equal(200,result.ReplayStatus);
+        Assert.Equal(1,result.TimelineCount);
+    }
 }
