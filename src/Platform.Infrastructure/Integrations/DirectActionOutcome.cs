@@ -35,6 +35,17 @@ internal static class DirectActionOutcome
         return now + delay + TimeSpan.FromSeconds(10) <= expiry ? delay : null;
     }
 
+    // Permanent receiver tombstones make wall-clock time irrelevant to deduplication safety.
+    // The database, not the worker clock, decides whether the policy horizon remains open.
+    internal static TimeSpan? PermanentRetryDelay(int status, int attempt, double random, TimeSpan? retryAfter)
+    {
+        if (status != 0 && status != 429 && status is not (>= 500 and <= 599) ||
+            attempt is < 1 or >= 5 || random is < 0 or > 1 || double.IsNaN(random)) return null;
+        var delay = TimeSpan.FromSeconds(random * Math.Min(300, Math.Pow(2, attempt - 1)));
+        return retryAfter.HasValue && retryAfter.Value > delay
+            ? TimeSpan.FromSeconds(Math.Clamp(retryAfter.Value.TotalSeconds, 0, 300)) : delay;
+    }
+
     internal static bool Validate(byte[] schemaBytes, byte[] body)
     {
         if (schemaBytes is null || body is null || body.Length > 256 * 1024 || !DirectEventSchemaPolicy.IsValid(schemaBytes, "/action")) return false;

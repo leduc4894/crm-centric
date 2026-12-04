@@ -21,9 +21,10 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
     private readonly DirectActionTransit? transit;
     private readonly EndpointPolicy? policy;
     private readonly Func<Guid,Guid,IDirectOperationSecretStore>? resolveSecret;
+    private Func<DateTimeOffset> workerClock = () => DateTimeOffset.UtcNow;
     internal DirectActionDispatcher(NpgsqlDataSource db, DirectActionTransit actionTransit, EndpointPolicy endpointPolicy,
-        Func<Guid,Guid,IDirectOperationSecretStore> secretFactory) : this(db)
-        => (transit,policy,resolveSecret)=(actionTransit,endpointPolicy,secretFactory);
+        Func<Guid,Guid,IDirectOperationSecretStore> secretFactory, Func<DateTimeOffset>? clock = null) : this(db)
+    { (transit,policy,resolveSecret)=(actionTransit,endpointPolicy,secretFactory); if (clock is not null) workerClock = clock; }
 
     private sealed record LeasedAction(Guid Connection, int CatalogVersion, string Origin, string Method, string Path, string Ciphertext, byte[] Hash, Guid Credential, string Guarantee);
 
@@ -148,7 +149,11 @@ internal sealed class DirectActionDispatcher(NpgsqlDataSource database)
                         await using var reader=await context.ExecuteReaderAsync(CancellationToken.None);
                         if(await reader.ReadAsync(CancellationToken.None)) {count=checked((int)reader.GetInt64(0));first=new DateTimeOffset(reader.GetDateTime(1),TimeSpan.Zero);retention=reader.GetInt32(2);}
                     }
-                    var delay=count.HasValue && retention.HasValue ? DirectActionOutcome.RetryDelay(permanentDedup.Value ? "receiver_idempotent" : action.Guarantee,retryStatus,count.Value,first,DateTimeOffset.UtcNow,retention.Value,Random.Shared.NextDouble(),response?.RetryAfter) : null;
+                    var delay=count.HasValue && retention.HasValue
+                        ? permanentDedup.Value
+                            ? DirectActionOutcome.PermanentRetryDelay(retryStatus,count.Value,Random.Shared.NextDouble(),response?.RetryAfter)
+                            : DirectActionOutcome.RetryDelay(action.Guarantee,retryStatus,count.Value,first,workerClock(),retention.Value,Random.Shared.NextDouble(),response?.RetryAfter)
+                        : null;
                     if(delay.HasValue)
                     {
                         await using var retry=new NpgsqlCommand("SELECT platform.retry_direct_action($1,$2,$3,$4,$5,$6)",connection,tx);

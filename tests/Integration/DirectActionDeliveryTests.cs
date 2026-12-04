@@ -36,6 +36,14 @@ public sealed class DirectActionDeliveryTests
         Assert.Equal("terminal_failed", DirectActionOutcome.Classify(400, "unverified", Schema, "{}"u8.ToArray(), priorPotentiallySent: false));
     }
     [Fact]
+    public void PermanentRetryDelayIsIndependentOfWorkerWallClock()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1),DirectActionOutcome.PermanentRetryDelay(503,1,1,null));
+        Assert.Equal(TimeSpan.FromSeconds(300),DirectActionOutcome.PermanentRetryDelay(429,1,0,TimeSpan.FromHours(1)));
+        Assert.Null(DirectActionOutcome.PermanentRetryDelay(503,5,0,null));
+        Assert.Null(DirectActionOutcome.PermanentRetryDelay(409,1,0,null));
+    }
+    [Fact]
     public void RetryLimitBackoffAndRetryAfterAreBounded()
     {
         var start = DateTimeOffset.Parse("2026-12-04T00:00:00Z");
