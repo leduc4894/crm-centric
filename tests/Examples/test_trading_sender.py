@@ -86,6 +86,9 @@ class TradingSenderTests(unittest.TestCase):
         event = json.loads(self.body)
         jsonschema.validate(event, envelope)
         jsonschema.validate(event['data'], data_schema)
+        fixture = json.loads((root / 'trading-event.fixture.json').read_text())
+        jsonschema.validate(fixture, envelope)
+        jsonschema.validate(fixture['data'], data_schema)
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate({'email': 'person@example.invalid', 'lot': 'ten'}, data_schema)
 

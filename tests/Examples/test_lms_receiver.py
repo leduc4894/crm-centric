@@ -161,6 +161,7 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
         for schema in (input_schema, output_schema):
             jsonschema.Draft202012Validator.check_schema(schema)
         jsonschema.validate(json.loads(self.body), input_schema)
+        jsonschema.validate(json.loads((root / 'lms-grant-input.fixture.json').read_text()), input_schema)
         jsonschema.validate({'status': 'granted'}, output_schema)
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate({'status': 'queued'}, output_schema)
