@@ -201,7 +201,7 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
                     state, reason = 'pending', 'RECEIPT_INVALID'
                 else:
                     state, reason = 'delivered', 'ACCEPTED'
-            elif type(code) is int and (code == 429 or 500 <= code <= 599):
+            elif type(code) is int and (code in (408, 429) or 500 <= code <= 599):
                 state, reason = 'pending', f'HTTP_{code}'
             else:
                 state, reason = 'stopped', f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE'
