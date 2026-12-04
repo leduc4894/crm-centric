@@ -10,7 +10,7 @@ from scripts.ci.summary import RunIdentity, ReportError
 
 class JobReportTests(unittest.TestCase):
     def test_unittest_report_does_not_leave_bytecode_in_discovered_tests(self):
-        import subprocess, sys
+        import os, subprocess, sys
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tests = root / 'suite'
@@ -19,7 +19,10 @@ class JobReportTests(unittest.TestCase):
             (tests / 'child_helper.py').write_text('VALUE = 2\n')
             (tests / 'test_probe.py').write_text('import unittest, helper, subprocess, sys\nfrom pathlib import Path\nclass Probe(unittest.TestCase):\n def test_value(self):\n  self.assertEqual(helper.VALUE, 1)\n  subprocess.run([sys.executable, "-c", "import child_helper"], cwd=Path(__file__).parent, check=True)\n')
             output = root / 'report.json'
-            result = subprocess.run([sys.executable, '-m', 'scripts.ci.unittest_report', str(tests), str(output)], capture_output=True)
+            env = dict(os.environ)
+            env.pop('PYTHONDONTWRITEBYTECODE', None)
+            env.pop('PYTHONPYCACHEPREFIX', None)
+            result = subprocess.run([sys.executable, '-m', 'scripts.ci.unittest_report', str(tests), str(output)], capture_output=True, env=env)
             self.assertEqual(0, result.returncode)
             self.assertEqual(['passed'], [case['outcome'] for case in json.loads(output.read_text())])
             self.assertFalse(list(tests.rglob('*.pyc')))
