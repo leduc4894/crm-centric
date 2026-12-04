@@ -6,6 +6,7 @@ import ssl
 import socket
 import sqlite3
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 import subprocess
@@ -126,12 +127,12 @@ class TradingSenderTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         sender.enqueue(self.db, self.body)
         config = {'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32))), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), timestamp=1000), 'pending')
         self.assertEqual(received, [])
         old = os.environ.get('SSL_CERT_FILE')
         self.addCleanup(lambda: os.environ.pop('SSL_CERT_FILE', None) if old is None else os.environ.__setitem__('SSL_CERT_FILE', old))
         os.environ['SSL_CERT_FILE'] = str(cert)
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32))), 'delivered')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), timestamp=1001), 'delivered')
         self.assertEqual(received, [self.body])
 
     def test_real_https_lost_ack_then_process_retry_preserves_bytes_and_id(self):
@@ -169,6 +170,7 @@ class TradingSenderTests(unittest.TestCase):
         sender.enqueue(self.db, self.body)
         env = dict(os.environ, SSL_CERT_FILE=str(cert))
         first = subprocess.run([sys.executable, str(PATH), 'deliver', '--db', str(self.db), '--config', str(config)], capture_output=True, env=env)
+        time.sleep(1.1)
         second = subprocess.run([sys.executable, str(PATH), 'deliver', '--db', str(self.db), '--config', str(config)], capture_output=True, env=env)
         self.assertEqual((first.returncode, second.returncode), (0, 0))
         self.assertEqual([row[0] for row in received], ['event-1', 'event-1'])
@@ -246,9 +248,9 @@ class TradingSenderTests(unittest.TestCase):
         receipts = [b'{}', b'{\"inboxId\":\"bad\",\"status\":\"accepted\"}',
                     b'{\"inboxId\":\"11111111-1111-4111-8111-111111111111\",\"status\":\"queued\"}',
                     b' ' * 8193, b'[' * 1500 + b'0' + b']' * 1500]
-        for receipt in receipts:
+        for index, receipt in enumerate(receipts):
             with self.subTest(receipt=receipt[:40]):
-                self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, receipt), 1), 'pending')
+                self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, receipt), 1 << index), 'pending')
                 self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_deep_json_is_rejected_without_enqueuing(self):
@@ -277,6 +279,22 @@ class TradingSenderTests(unittest.TestCase):
         self.assertEqual(str(uuid.UUID(error['correlationId'])), error['correlationId'])
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
         self.assertNotIn(b'person@example.invalid', result.stdout + result.stderr)
+
+    def test_transient_failure_persists_bounded_backoff_across_restart(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        calls = []
+        def unavailable(*_):
+            calls.append(1)
+            return 503
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 100), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 100), 'waiting')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 101), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 102), 'waiting')
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 103), 'pending')
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

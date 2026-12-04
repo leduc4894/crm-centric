@@ -132,7 +132,7 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
             var output=process.StandardOutput.ReadToEndAsync();var error=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(process.ExitCode==0,"TRADING_PROCESS_FAILED");Assert.DoesNotContain("person@example.invalid",await output);Assert.DoesNotContain("person@example.invalid",await error);
         }
-        await Run("enqueue",true);await Run("deliver");await Run("deliver");
+        await Run("enqueue",true);await Run("deliver");await Task.Delay(TimeSpan.FromMilliseconds(1100));await Run("deliver");
         Assert.Equal(2,observed.Count);return(observed[0].Id,observed[0].Status,observed[1].Id,observed[1].Status);
     }
 

@@ -83,7 +83,9 @@ def _connect(path):
         columns = {row[1] for row in connection.execute('PRAGMA table_info(outbox)')}
         for name, definition in (('state', "TEXT NOT NULL DEFAULT 'pending'"),
                                  ('reason', "TEXT NOT NULL DEFAULT 'QUEUED'"),
-                                 ('binding', 'TEXT'), ('correlation', 'TEXT')):
+                                 ('binding', 'TEXT'), ('correlation', 'TEXT'),
+                                 ('attempts', 'INTEGER NOT NULL DEFAULT 0'),
+                                 ('next_attempt', 'INTEGER NOT NULL DEFAULT 0')):
             if name not in columns:
                 connection.execute(f'ALTER TABLE outbox ADD COLUMN {name} {definition}')
         connection.commit()
@@ -159,13 +161,16 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
     import time
     _endpoint(config['endpoint'])
     now = int(time.time()) if timestamp is None else timestamp
+    if type(now) is not int or now < 0:
+        raise ValueError('invalid delivery time')
     with contextlib.closing(_connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("SELECT id, body, binding FROM outbox WHERE state = 'pending' ORDER BY rowid LIMIT 1").fetchone()
+        row = db.execute("SELECT id, body, binding, attempts FROM outbox WHERE state = 'pending' AND next_attempt <= ? ORDER BY rowid LIMIT 1", (now,)).fetchone()
         if row is None:
+            waiting = db.execute("SELECT EXISTS(SELECT 1 FROM outbox WHERE state = 'pending')").fetchone()[0]
             db.commit()
-            return 'empty'
-        event_id, body, pinned = row
+            return 'waiting' if waiting else 'empty'
+        event_id, body, pinned, attempts = row
         signature = sign(key, config['connection_id'], config['key_id'], now, event_id, config['schema_version'], body)
         binding = json.dumps([config['endpoint'], config['connection_id'], config['schema_version']], separators=(',', ':'))
         if pinned is not None and pinned != binding:
@@ -205,7 +210,9 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
                 state, reason = 'pending', f'HTTP_{code}'
             else:
                 state, reason = 'stopped', f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else 'INVALID_RESPONSE'
-        db.execute('UPDATE outbox SET state = ?, reason = ?, correlation = ? WHERE id = ?', (state, reason, str(uuid.uuid4()), event_id))
+        next_attempt = now + min(300, 2 ** min(attempts, 9)) if state == 'pending' else 0
+        db.execute('UPDATE outbox SET state = ?, reason = ?, correlation = ?, attempts = ?, next_attempt = ? WHERE id = ?',
+                   (state, reason, str(uuid.uuid4()), attempts + 1, next_attempt, event_id))
         db.commit()
         return state
 
