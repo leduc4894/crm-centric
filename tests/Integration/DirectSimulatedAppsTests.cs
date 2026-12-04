@@ -130,7 +130,7 @@ public sealed class DirectSimulatedAppsTests() : DefinitionEndpointFixture(durab
                 {await using var query=new NpgsqlCommand($"SELECT count(*) FROM {table} WHERE tenant_id=$1",owner,tx);query.Parameters.AddWithValue(tenant);Assert.Equal(rollbackProducer?0L:1L,await query.ExecuteScalarAsync());}
                 if(rollbackProducer)return;
             }
-            using var keyReader = await fixture.CreateOutboundReaderAsync(tenant,connection,reference,"fixture-a"u8.ToArray());
+            using var keyReader = await fixture.CreateOutboundReaderAsync(tenant,connection,reference,server.Credential);
             var store = new OpenBaoDirectSecretStore(keyReader,tenant,connection,"outbound-api-key",new SafeLogger());
             var cs = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Username=worker, Password=password }.ConnectionString;
             await using var source = NpgsqlDataSource.Create(cs);

@@ -9,6 +9,7 @@ import subprocess
 import threading
 import pathlib
 import select
+import secrets
 import socket
 import sqlite3
 import tempfile
@@ -72,7 +73,8 @@ class ReceiverStoreTests(unittest.TestCase):
         cert = pathlib.Path(self.tmp.name) / 'cert.pem'
         key = pathlib.Path(self.tmp.name) / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        server = receiver.create_server(('127.0.0.1', 0), cert, key, self.store, self.checkpoint, {'synthetic-key': 'tenant-a'})
+        api_key = secrets.token_urlsafe(32)
+        server = receiver.create_server(('127.0.0.1', 0), cert, key, self.store, self.checkpoint, {api_key: 'tenant-a'})
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -89,12 +91,12 @@ class ReceiverStoreTests(unittest.TestCase):
                 connection.close()
         self.assertEqual(send('wrong')[0], 401)
         self.assertEqual(count_effects(self.store), 0)
-        self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
-        self.assertEqual(send('synthetic-key'), (200, b'{"status":"granted"}'))
+        self.assertEqual(send(api_key), (200, b'{"status":"granted"}'))
+        self.assertEqual(send(api_key), (200, b'{"status":"granted"}'))
         self.assertEqual(count_effects(self.store), 1)
         huge = http.client.HTTPSConnection('localhost', server.server_port, context=context)
         huge.putrequest('POST', '/actions/grant')
-        huge.putheader('X-API-Key', 'synthetic-key')
+        huge.putheader('X-API-Key', api_key)
         huge.putheader('Idempotency-Key', self.action)
         huge.putheader('Content-Type', 'application/json')
         huge.putheader('Content-Length', '9' * 5000)
@@ -129,7 +131,9 @@ class ReceiverStoreTests(unittest.TestCase):
         key = pathlib.Path(self.tmp.name) / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         mapping = pathlib.Path(self.tmp.name) / 'credentials.json'
-        mapping.write_text(json.dumps({'synthetic-process-key': 'tenant-a'}))
+        process_key = secrets.token_urlsafe(32)
+        rotated_key = secrets.token_urlsafe(32)
+        mapping.write_text(json.dumps({process_key: 'tenant-a'}))
         mapping.chmod(0o600)
         config = pathlib.Path(self.tmp.name) / 'config.json'
         config.write_text(json.dumps({'store': str(self.store), 'checkpoint': str(self.checkpoint), 'certificate': str(cert), 'private_key': str(key), 'credentials_file': str(mapping), 'host': '127.0.0.1', 'port': 0}))
@@ -139,31 +143,31 @@ class ReceiverStoreTests(unittest.TestCase):
         self.assertTrue(line.startswith('READY '), line)
         port = int(line.split()[1])
         client = http.client.HTTPSConnection('localhost', port, context=ssl.create_default_context(cafile=str(cert)))
-        client.request('POST', '/actions/grant', self.body, {'X-API-Key': 'synthetic-process-key', 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
+        client.request('POST', '/actions/grant', self.body, {'X-API-Key': process_key, 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
         response = client.getresponse()
         self.assertEqual(response.status, 200)
         response.read()
         client.close()
         raw = socket.create_connection(('127.0.0.1', port), timeout=5)
         broken = ssl.create_default_context(cafile=str(cert)).wrap_socket(raw, server_hostname='localhost')
-        broken.sendall(b'POST /actions/grant HTTP/1.0\r\nX-API-Key: synthetic-process-key\r\nIdempotency-Key: 11111111-1111-4111-8111-111111111111\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nx')
+        broken.sendall(('POST /actions/grant HTTP/1.0\r\nX-API-Key: ' + process_key + '\r\nIdempotency-Key: 11111111-1111-4111-8111-111111111111\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nx').encode())
         broken.shutdown(socket.SHUT_RDWR)
         broken.close()
         self.assertTrue(select.select([process.stderr], [], [], 5)[0], 'missing safe transport error')
         diagnostic = process.stderr.readline()
         self.assertEqual(json.loads(diagnostic)['reason'], 'RECEIVER_IO_ERROR')
-        self.assertNotIn('synthetic-process-key', diagnostic)
+        self.assertNotIn(process_key, diagnostic)
         process.terminate()
         out, err = process.communicate(timeout=5)
-        self.assertNotIn('synthetic-process-key', out + err + line)
+        self.assertNotIn(process_key, out + err + line)
         self.assertNotIn('person@example.invalid', out + err + line)
-        mapping.write_text(json.dumps({'synthetic-rotated-key': 'tenant-a'}))
+        mapping.write_text(json.dumps({rotated_key: 'tenant-a'}))
         rotated = subprocess.Popen([sys.executable, str(PATH), 'serve', '--config', str(config)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: rotated.poll() is None and rotated.kill())
         line = rotated.stdout.readline().strip()
         self.assertTrue(line.startswith('READY '), line)
         port = int(line.split()[1])
-        for candidate, expected in [('synthetic-process-key', 401), ('synthetic-rotated-key', 200)]:
+        for candidate, expected in [(process_key, 401), (rotated_key, 200)]:
             client = http.client.HTTPSConnection('localhost', port, context=ssl.create_default_context(cafile=str(cert)))
             client.request('POST', '/actions/grant', self.body, {'X-API-Key': candidate, 'Idempotency-Key': self.action, 'Content-Type': 'application/json'})
             response = client.getresponse()
@@ -172,7 +176,7 @@ class ReceiverStoreTests(unittest.TestCase):
             client.close()
         rotated.terminate()
         out, err = rotated.communicate(timeout=5)
-        self.assertNotIn('synthetic-rotated-key', out + err + line)
+        self.assertNotIn(rotated_key, out + err + line)
         self.assertNotIn('person@example.invalid', out + err + line)
         self.assertEqual(count_effects(self.store), 1)
 
@@ -226,14 +230,15 @@ print(m.apply(sys.argv[2],sys.argv[3],'tenant-a',sys.argv[4],'POST','/actions/gr
 
     def test_broad_credential_file_permissions_fail_closed(self):
         mapping = pathlib.Path(self.tmp.name) / 'unsafe-mapping.json'
-        mapping.write_text(json.dumps({'synthetic-private-key': 'tenant-a'}))
+        private_key = secrets.token_urlsafe(32)
+        mapping.write_text(json.dumps({private_key: 'tenant-a'}))
         mapping.chmod(0o644)
         config = pathlib.Path(self.tmp.name) / 'unsafe-config.json'
         config.write_text(json.dumps({'store': str(self.store), 'checkpoint': str(self.checkpoint), 'credentials_file': str(mapping)}))
         result = subprocess.run([sys.executable, str(PATH), 'serve', '--config', str(config)], capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 1)
         self.assertNotIn(b'READY', result.stdout)
-        self.assertNotIn(b'synthetic-private-key', result.stdout + result.stderr)
+        self.assertNotIn(private_key.encode(), result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stderr)['reason'], 'RECEIVER_FAILED')
 
     def test_missing_checkpoint_fails_closed(self):

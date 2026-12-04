@@ -32,7 +32,7 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
     private readonly OpenBaoFixture bao = new();
     private readonly Guid tenant=Guid.NewGuid(), operation=Guid.NewGuid();
     private Guid connection;
-    private readonly byte[] hmac=Enumerable.Repeat((byte)42,32).ToArray(), dedupKey=Enumerable.Repeat((byte)41,32).ToArray();
+    private readonly byte[] hmac=RandomNumberGenerator.GetBytes(32), dedupKey=RandomNumberGenerator.GetBytes(32);
     private readonly string directory=Path.Combine(Path.GetTempPath(),"trading-ingress-"+Guid.NewGuid().ToString("N"));
     private HttpClient admin=null!;
     private OpenBaoIdentity inbound=null!, dedup=null!, encrypt=null!;

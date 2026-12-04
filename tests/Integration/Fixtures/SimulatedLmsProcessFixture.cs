@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text;
 using System.Text.Json.Nodes;
 using Platform.Infrastructure.Integrations;
 
@@ -15,6 +16,8 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
     private readonly string directory = Path.Combine(Path.GetTempPath(), "crm-receiver-" + Guid.NewGuid().ToString("N"));
     private readonly X509Certificate2 authority;
     private readonly string serverCertificate,serverKey;
+    private readonly string apiKey=Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    internal byte[] Credential => Encoding.ASCII.GetBytes(apiKey);
 
     internal SimulatedLmsProcessFixture(bool dropFirstAck=false,string? proxyMode=null)
     { this.dropFirstAck=dropFirstAck; this.proxyMode=proxyMode; authority=CreateAuthority(out serverCertificate,out serverKey); }
@@ -59,7 +62,7 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
         Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(Cert,serverCertificate); await File.WriteAllTextAsync(Key,serverKey);
         var credentials=Path.Combine(directory,"credentials.json");
-        await File.WriteAllTextAsync(credentials,JsonSerializer.Serialize(new Dictionary<string,string>{{"fixture-a","tenant-a"}}));
+        await File.WriteAllTextAsync(credentials,JsonSerializer.Serialize(new Dictionary<string,string>{{apiKey,"tenant-a"}}));
         File.SetUnixFileMode(credentials,UnixFileMode.UserRead|UnixFileMode.UserWrite);
         var config=Path.Combine(directory,"config.json");
         await File.WriteAllTextAsync(config,JsonSerializer.Serialize(new {store=Db,checkpoint=Path.Combine(directory,"checkpoint.sqlite"),certificate=Cert,private_key=Key,credentials_file=credentials,host="127.0.0.1",port=0}));

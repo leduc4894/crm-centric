@@ -25,6 +25,7 @@ class TradingSenderTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.db = pathlib.Path(self.temp.name) / 'outbox.sqlite'
+        self.key = os.urandom(32)
         self.body = sender.create_event('event-1', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 10})
 
     def test_signature_matches_independent_protocol_vector(self):
@@ -40,7 +41,7 @@ class TradingSenderTests(unittest.TestCase):
             ('11111111-1111-1111-1111-111111111111', 'key_1', 1, 'event-1', 0),
         ]:
             with self.subTest(key_id=key_id, version=version), self.assertRaises(ValueError):
-                sender.sign(bytes(range(32)), connection, key_id, timestamp, event_id, version, b'{}')
+                sender.sign(self.key, connection, key_id, timestamp, event_id, version, b'{}')
 
     def test_lost_ack_retries_same_bytes_with_new_timestamp(self):
         sender.enqueue(self.db, self.body)
@@ -53,8 +54,8 @@ class TradingSenderTests(unittest.TestCase):
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
                   'connection_id': '11111111-1111-1111-1111-111111111111',
                   'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), transport, 1700000000), 'pending')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), transport, 1700000001), 'delivered')
+        self.assertEqual(sender.deliver(self.db, config, self.key, transport, 1700000000), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, transport, 1700000001), 'delivered')
         self.assertEqual([body for _, body in attempts], [self.body, self.body])
         self.assertEqual([h['X-Event-Id'] for h, _ in attempts], ['event-1', 'event-1'])
         self.assertNotEqual(attempts[0][0]['X-Event-Signature'], attempts[1][0]['X-Event-Signature'])
@@ -65,8 +66,8 @@ class TradingSenderTests(unittest.TestCase):
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
                   'connection_id': '11111111-1111-1111-1111-111111111111',
                   'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 403, 1), 'stopped')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent stopped event'), 2), 'empty')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 403, 1), 'stopped')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: self.fail('sent stopped event'), 2), 'empty')
         self.assertEqual(sender.status(self.db), [('event-1', 'stopped', 'HTTP_403')])
 
     def test_rejects_noncanonical_or_insecure_endpoint(self):
@@ -75,7 +76,7 @@ class TradingSenderTests(unittest.TestCase):
                   'connection_id': '11111111-1111-1111-1111-111111111111',
                   'key_id': 'key_1', 'schema_version': 1}
         with self.assertRaises(ValueError):
-            sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent insecurely'), 1)
+            sender.deliver(self.db, config, self.key, lambda *_: self.fail('sent insecurely'), 1)
 
     def test_example_schemas_validate_synthetic_data(self):
         import jsonschema
@@ -127,12 +128,12 @@ class TradingSenderTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         sender.enqueue(self.db, self.body)
         config = {'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), timestamp=1000), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, timestamp=1000), 'pending')
         self.assertEqual(received, [])
         old = os.environ.get('SSL_CERT_FILE')
         self.addCleanup(lambda: os.environ.pop('SSL_CERT_FILE', None) if old is None else os.environ.__setitem__('SSL_CERT_FILE', old))
         os.environ['SSL_CERT_FILE'] = str(cert)
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), timestamp=1001), 'delivered')
+        self.assertEqual(sender.deliver(self.db, config, self.key, timestamp=1001), 'delivered')
         self.assertEqual(received, [self.body])
 
     def test_real_https_lost_ack_then_process_retry_preserves_bytes_and_id(self):
@@ -163,7 +164,7 @@ class TradingSenderTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         secret = pathlib.Path(self.temp.name) / 'secret'
-        secret.write_bytes(bytes(range(32)))
+        secret.write_bytes(self.key)
         secret.chmod(0o600)
         config = pathlib.Path(self.temp.name) / 'sender.json'
         config.write_text(json.dumps({'endpoint': f'https://localhost:{server.server_port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1, 'secret_file': str(secret)}))
@@ -180,10 +181,10 @@ class TradingSenderTests(unittest.TestCase):
     def test_pending_delivery_cannot_change_connection_or_schema(self):
         sender.enqueue(self.db, self.body)
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 503, 1), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 503, 1), 'pending')
         for changed in ({'schema_version': 2}, {'connection_id': '22222222-2222-2222-2222-222222222222'}, {'endpoint': 'https://other.invalid/api/v1/integrations/direct-events'}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
-                sender.deliver(self.db, {**config, **changed}, bytes(range(32)), lambda *_: self.fail('sent with changed binding'), 2)
+                sender.deliver(self.db, {**config, **changed}, self.key, lambda *_: self.fail('sent with changed binding'), 2)
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_invalid_rfc3339_time_is_not_enqueued(self):
@@ -196,12 +197,12 @@ class TradingSenderTests(unittest.TestCase):
         sender.enqueue(self.db, self.body)
         config = {'endpoint': 'https://crm.invalid:0/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
         with self.assertRaises(ValueError):
-            sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent invalid port'), 1)
+            sender.deliver(self.db, config, self.key, lambda *_: self.fail('sent invalid port'), 1)
 
     def test_failed_delivery_status_exposes_safe_correlation_id(self):
         sender.enqueue(self.db, self.body)
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 403, 1), 'stopped')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 403, 1), 'stopped')
         result = subprocess.run([sys.executable, str(PATH), 'status', '--db', str(self.db)], capture_output=True, check=True)
         item = json.loads(result.stdout)[0]
         self.assertEqual(item['reason'], 'HTTP_403')
@@ -221,7 +222,7 @@ class TradingSenderTests(unittest.TestCase):
         port = listener.getsockname()[1]
         listener.close()
         secret = pathlib.Path(self.temp.name) / 'offline-secret'
-        secret.write_bytes(bytes(range(32)))
+        secret.write_bytes(self.key)
         secret.chmod(0o600)
         config = pathlib.Path(self.temp.name) / 'offline.json'
         config.write_text(json.dumps({'endpoint': f'https://127.0.0.1:{port}/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1, 'secret_file': str(secret)}))
@@ -250,7 +251,7 @@ class TradingSenderTests(unittest.TestCase):
                     b' ' * 8193, b'[' * 1500 + b'0' + b']' * 1500]
         for index, receipt in enumerate(receipts):
             with self.subTest(receipt=receipt[:40]):
-                self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, receipt), 1 << index), 'pending')
+                self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: (202, receipt), 1 << index), 'pending')
                 self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_deep_json_is_rejected_without_enqueuing(self):
@@ -262,12 +263,12 @@ class TradingSenderTests(unittest.TestCase):
     def test_http_request_timeout_keeps_event_pending(self):
         sender.enqueue(self.db, self.body)
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 408, 1), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 408, 1), 'pending')
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_secret_file_with_broad_permissions_fails_closed(self):
         secret = pathlib.Path(self.temp.name) / 'unsafe-secret'
-        secret.write_bytes(bytes(range(32)))
+        secret.write_bytes(self.key)
         secret.chmod(0o644)
         config = pathlib.Path(self.temp.name) / 'unsafe-config.json'
         config.write_text(json.dumps({'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1, 'secret_file': str(secret)}))
@@ -287,12 +288,12 @@ class TradingSenderTests(unittest.TestCase):
         def unavailable(*_):
             calls.append(1)
             return 503
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 100), 'pending')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 100), 'waiting')
+        self.assertEqual(sender.deliver(self.db, config, self.key, unavailable, 100), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, unavailable, 100), 'waiting')
         self.assertEqual(len(calls), 1)
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 101), 'pending')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 102), 'waiting')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), unavailable, 103), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, unavailable, 101), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, unavailable, 102), 'waiting')
+        self.assertEqual(sender.deliver(self.db, config, self.key, unavailable, 103), 'pending')
         self.assertEqual(len(calls), 3)
         self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
@@ -301,10 +302,10 @@ class TradingSenderTests(unittest.TestCase):
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
         now = 1000
         for attempt in range(10):
-            self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 503, now), 'pending')
+            self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 503, now), 'pending')
             now += min(300, 2 ** attempt)
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: self.fail('sent before due'), now - 1), 'waiting')
-        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: 503, now), 'pending')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: self.fail('sent before due'), now - 1), 'waiting')
+        self.assertEqual(sender.deliver(self.db, config, self.key, lambda *_: 503, now), 'pending')
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
