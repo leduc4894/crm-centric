@@ -274,6 +274,15 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED'], dotnet_failure_diagnostic(unrelated, b''))
         self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(b'private-sentinel LOCAL_START_TIMEOUT', b''))
 
+    def test_compose_failure_exposes_only_known_local_reason_from_its_detail(self):
+        from scripts.ci.jobs import dotnet_failure_diagnostic
+        name = b'Integration.Compose.LocalStackTests.Down_up_keeps_secrets_volumes_and_realm'
+        for reason in ('LOCAL_CONFIGURATION_INVALID', 'LOCAL_PORT_CONFLICT', 'LOCAL_MIGRATION_FAILED'):
+            output = b'  Failed ' + name + b' [1 m]\n  Error Message:\n   operation: status, ' + reason.encode() + b'\n'
+            self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED', reason], dotnet_failure_diagnostic(output, b''))
+        output = b'  Failed ' + name + b' [1 m]\n  Error Message:\n   operation: status, LOCAL_PRIVATE_SENTINEL\n'
+        self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED'], dotnet_failure_diagnostic(output, b''))
+
     def test_tls_stage_diagnostic_is_bounded_to_failing_test(self):
         from scripts.ci.jobs import dotnet_failure_diagnostic
         test = b'Integration.Compose.LocalStackTests.Api_uses_trusted_tls_backchannel_with_unchanged_public_issuer'

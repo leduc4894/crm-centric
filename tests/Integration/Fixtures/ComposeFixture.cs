@@ -24,7 +24,21 @@ public sealed class ComposeFixture : IAsyncDisposable
     public record Result(int ExitCode, string Output)
     {
         public string SafeDiagnostic => string.Join(", ", Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
-        { try { using var json = JsonDocument.Parse(line); return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("reasonToken", out var token) && token.ValueKind == JsonValueKind.String ? token.GetString() : "status"; } catch (JsonException) { return "non-json diagnostic"; } }));
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                    json.RootElement.EnumerateObject().Count(property => property.NameEquals("reasonToken")) != 1 ||
+                    !json.RootElement.TryGetProperty("reasonToken", out var token) || token.ValueKind != JsonValueKind.String) return "status";
+                var value = token.GetString();
+                return value is "LOCAL_START_TIMEOUT" or "LOCAL_CONFIGURATION_INVALID" or "LOCAL_PORT_CONFLICT"
+                    or "LOCAL_PREREQUISITE_MISSING" or "LOCAL_BOOTSTRAP_FAILED" or "LOCAL_MIGRATION_FAILED"
+                    or "LOCAL_IDP_NOT_READY" or "LOCAL_REALM_DRIFT" or "LOCAL_SECRET_STATE_MISMATCH"
+                    or "LOCAL_LIFECYCLE_BUSY" or "LOCAL_SMOKE_FAILED" ? value : "status";
+            }
+            catch (JsonException) { return "non-json diagnostic"; }
+        }));
     }
     public static void Success(Result result, string stage = "operation")
     {
@@ -39,6 +53,7 @@ public sealed class ComposeFixture : IAsyncDisposable
                     {
                         using var json = JsonDocument.Parse(line);
                         if (json.RootElement.ValueKind == JsonValueKind.Object
+                            && json.RootElement.EnumerateObject().Count(property => property.NameEquals("reasonToken")) == 1
                             && json.RootElement.TryGetProperty("reasonToken", out var reason)
                             && reason.ValueKind == JsonValueKind.String
                             && reason.ValueEquals("LOCAL_START_TIMEOUT")) timeout = true;

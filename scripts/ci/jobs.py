@@ -268,9 +268,15 @@ def dotnet_failure_diagnostic(stdout, stderr):
             continue
         detail_line = lines[index + 2].strip()
         stage, separator, detail = detail_line.partition(': ')
-        if separator and stage in ('operation', 'initial startup') and 'LOCAL_START_TIMEOUT' in detail.split(', '):
-            if 'LOCAL_START_TIMEOUT' not in matches:
-                matches.append('LOCAL_START_TIMEOUT')
+        if separator and stage in ('operation', 'initial startup'):
+            allowed = ('LOCAL_START_TIMEOUT', 'LOCAL_CONFIGURATION_INVALID', 'LOCAL_PORT_CONFLICT',
+                       'LOCAL_PREREQUISITE_MISSING', 'LOCAL_BOOTSTRAP_FAILED', 'LOCAL_MIGRATION_FAILED',
+                       'LOCAL_IDP_NOT_READY', 'LOCAL_REALM_DRIFT', 'LOCAL_SECRET_STATE_MISMATCH',
+                       'LOCAL_LIFECYCLE_BUSY', 'LOCAL_SMOKE_FAILED')
+            details = detail.split(', ')
+            for token in allowed:
+                if token in details and token not in matches:
+                    matches.append(token)
         record = next(_compose_failure_records(line), None)
         if record == ('LocalStackTests', 'Api_uses_trusted_tls_backchannel_with_unchanged_public_issuer'):
             safe_stage = re.fullmatch(
