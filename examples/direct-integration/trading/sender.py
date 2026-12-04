@@ -1,10 +1,13 @@
 """Synthetic trading event outbox. Delivery is not implemented yet."""
 import contextlib
 import datetime
+import hashlib
+import hmac
 import json
 import math
 import re
 import sqlite3
+import uuid
 
 MAX_BODY = 256 * 1024
 EVENT_ID = re.compile(r'[A-Za-z0-9._:-]{1,128}\Z')
@@ -72,3 +75,21 @@ def enqueue(path, body):
 def pending(path):
     with contextlib.closing(_connect(path)) as db:
         return db.execute('SELECT id, body FROM outbox ORDER BY rowid').fetchall()
+
+
+def sign(key, connection_id, key_id, timestamp, event_id, schema_version, body):
+    """Sign the exact protocol framing and bytes for one delivery attempt."""
+    try:
+        canonical = str(uuid.UUID(connection_id)) == connection_id
+    except (ValueError, AttributeError, TypeError):
+        canonical = False
+    if (not canonical or not isinstance(key, bytes) or len(key) != 32
+            or not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', key_id)
+            or type(timestamp) is not int or timestamp < 0
+            or not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id)
+            or type(schema_version) is not int or not 1 <= schema_version <= 999999999
+            or not isinstance(body, bytes) or len(body) > MAX_BODY):
+        raise ValueError('invalid signing input')
+    prefix = ('crm-direct-webhook-v1\nPOST\n/api/v1/integrations/direct-events\n'
+              f'{connection_id}\n{key_id}\n{timestamp}\n{event_id}\n{schema_version}\n').encode('utf-8')
+    return 'v1=' + hmac.new(key, prefix + body, hashlib.sha256).hexdigest()

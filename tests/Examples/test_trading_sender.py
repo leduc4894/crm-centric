@@ -17,6 +17,21 @@ class TradingSenderTests(unittest.TestCase):
         self.db = pathlib.Path(self.temp.name) / 'outbox.sqlite'
         self.body = sender.create_event('event-1', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 10})
 
+    def test_signature_matches_independent_protocol_vector(self):
+        signature = sender.sign(bytes(range(32)), '11111111-1111-1111-1111-111111111111',
+                                'key_1', 1700000000, 'event-1', 1, b'{}')
+        self.assertEqual(signature, 'v1=a3a8b2a8b872a702344d94529176ea76ab7ffaee6d8d63fc1884a6ea71d47663')
+
+    def test_signature_rejects_noncanonical_headers(self):
+        for connection, key_id, timestamp, event_id, version in [
+            ('11111111-1111-1111-1111-11111111111A', 'key_1', 1, 'event-1', 1),
+            ('11111111-1111-1111-1111-111111111111', 'key\n1', 1, 'event-1', 1),
+            ('11111111-1111-1111-1111-111111111111', 'key_1', -1, 'event-1', 1),
+            ('11111111-1111-1111-1111-111111111111', 'key_1', 1, 'event-1', 0),
+        ]:
+            with self.subTest(key_id=key_id, version=version), self.assertRaises(ValueError):
+                sender.sign(bytes(range(32)), connection, key_id, timestamp, event_id, version, b'{}')
+
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})
 
