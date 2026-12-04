@@ -73,7 +73,7 @@ internal static class DirectActionDeliveryEndpoints
             if(status!="ok")
             {
                 await reader.DisposeAsync();
-                var (code,token)=status switch {"not_found"=>(404,"NOT_FOUND"),"stale"=>(412,"VERSION_CONFLICT"),"expired"=>(409,"ACTION_PAYLOAD_EXPIRED"),"fencing_required"=>(409,"ACTION_RECONCILIATION_FENCING_REQUIRED"),"inactive"=>(409,"CONNECTION_INACTIVE"),_=>(409,"ACTION_RECONCILIATION_CONFLICT")};
+                var (code,token)=status switch {"not_found"=>(404,"NOT_FOUND"),"stale"=>(412,"VERSION_CONFLICT"),"expired"=>(409,"ACTION_PAYLOAD_EXPIRED"),"fencing_required"=>(409,"ACTION_RECONCILIATION_FENCING_REQUIRED"),"budget_exhausted"=>(409,"ACTION_RETRY_BUDGET_EXHAUSTED"),"inactive"=>(409,"CONNECTION_INACTIVE"),_=>(409,"ACTION_RECONCILIATION_CONFLICT")};
                 await OperationalErrors.WriteProblemAsync(ctx,code,token,ct);return;
             }
             var state=reader.GetString(1);var version=reader.GetInt64(2);var count=reader.GetInt64(3);var correlation=reader.GetGuid(4);
