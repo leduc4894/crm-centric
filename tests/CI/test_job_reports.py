@@ -35,6 +35,21 @@ class JobReportTests(unittest.TestCase):
             ['docker','pull',image],
         ],ci_tests_prerequisites())
 
+    def test_backend_discovers_local_and_independent_example_suites(self):
+        from scripts.ci.jobs import run_backend_python_suites
+        calls = []
+        run_backend_python_suites(lambda name, directory: calls.append((name, directory)))
+        self.assertEqual([('local', 'tests/Local'), ('examples', 'tests/Examples')], calls)
+
+    def test_plan7_security_and_parity_tests_are_required(self):
+        policy = json.loads(Path('tools/ci/coverage.json').read_text())
+        required = policy['suites']
+        self.assertIn('Integration.DirectProjectionWorkerSecurityTests.HostedProjectionRejectsUnverifiedDatabaseTlsBeforeConnecting', required['non-compose']['required'])
+        self.assertIn('Integration.DirectTimelineProjectionTests.HostedProjectionProcessesPersistedTenantWorkWithRestrictedRole', required['non-compose']['required'])
+        for name in ('test_both_runtime_tables_match', 'test_mismatch_is_rejected', 'test_missing_duplicate_and_invalid_tables_are_rejected'):
+            self.assertIn('test_direct_leap_second_parity.LeapSecondParityTests.' + name, required['contract']['required'])
+        self.assertIn('test_job_reports.JobReportTests.test_backend_discovers_local_and_independent_example_suites', required['ci']['required'])
+
     def test_ci_python_suites_both_run_when_first_fails(self):
         from scripts.ci.jobs import JobError, run_ci_python_suites
         calls=[]
@@ -78,11 +93,13 @@ class JobReportTests(unittest.TestCase):
         policy=json.loads(Path('tools/ci/coverage.json').read_text())
         native=policy['suites']['non-compose']['required']
         local=policy['suites']['local']['required']
+        examples=policy['suites']['examples']['required'] + [f'example-{i}' for i in range(policy['suites']['examples']['minimum'] - len(policy['suites']['examples']['required']))]
         trx='<TestRun><Results>'+''.join('<UnitTestResult testName='+quoteattr(name)+' outcome="Passed" />' for name in native)+'</Results><ResultSummary outcome="Completed"><Counters total="'+str(len(native))+'" passed="'+str(len(native))+'" failed="0" /></ResultSummary><Output>synthetic-native-secret-sentinel</Output></TestRun>'
         report={'job':'backend','identity':vars(identity),'status':'success','command_id':'backend',
                 'elapsed_seconds':1,'tools':{'python':'3.15.2'},'artifacts':[],
                 'suites':[{'name':'non-compose','format':'trx','report':trx},
-                          {'name':'local','tests':[{'id':name,'outcome':'passed'} for name in local]}]}
+                          {'name':'local','tests':[{'id':name,'outcome':'passed'} for name in local]},
+                          {'name':'examples','tests':[{'id':name,'outcome':'passed'} for name in examples]}]}
         image=ImageIdentity('backend','123','sha256:'+'c'*64,'linux/amd64',None)
         report['image_evidence']=[{'role':'runtime','testedIdentity':vars(image),'scan':evidence(image)}]
         with tempfile.TemporaryDirectory() as directory:
@@ -91,7 +108,7 @@ class JobReportTests(unittest.TestCase):
             text=output.read_text()
             self.assertNotIn('synthetic-native-secret-sentinel',text)
             self.assertNotIn('<TestRun>',text)
-            self.assertEqual(json.loads(text)['total'],len(native)+len(local))
+            self.assertEqual(json.loads(text)['total'],len(native)+len(local)+len(examples))
 
 class BrowserProvisioningTests(unittest.TestCase):
     def test_privileged_dependencies_are_setup_and_runner_verifies_real_browser(self):

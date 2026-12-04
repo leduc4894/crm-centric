@@ -4,7 +4,8 @@
   "jobs": {
     "backend": [
       "local",
-      "non-compose"
+      "non-compose",
+      "examples"
     ],
     "compose": [
       "compose"
@@ -158,7 +159,10 @@
         "test_wave2_plan3_review.Plan3ReviewTests.test_policy_preflight_accepts_only_candidate_scope",
         "test_wave2_plan3_review.Plan3ReviewTests.test_snapshot_drift_cannot_be_approved_even_if_worktree_is_restored",
         "test_wave2_plan3_review.Plan3ReviewTests.test_symlinked_evidence_rejected",
-        "test_wave2_plan3_review.Plan3ReviewTests.test_unexpected_sdk_surface_or_consumer_failure_does_not_pass"
+        "test_wave2_plan3_review.Plan3ReviewTests.test_unexpected_sdk_surface_or_consumer_failure_does_not_pass",
+        "test_direct_leap_second_parity.LeapSecondParityTests.test_both_runtime_tables_match",
+        "test_direct_leap_second_parity.LeapSecondParityTests.test_mismatch_is_rejected",
+        "test_direct_leap_second_parity.LeapSecondParityTests.test_missing_duplicate_and_invalid_tables_are_rejected"
       ]
     },
     "local": {
@@ -421,7 +425,9 @@
         "Integration.TimelineEndpointsTests.Oversized_chunked_body_returns_correlated_413_and_preserves_version",
         "Integration.TimelineEndpointsTests.Scope_access_and_soft_deletion_apply_to_both_routes",
         "Integration.TimelineSchemaTests.Cursor_round_trips_ties_and_rejects_wrong_scope_key_and_malformed_tokens",
-        "Integration.TimelineSchemaTests.Timeline_has_scoped_reads_restricted_writes_and_guarded_downgrade"
+        "Integration.TimelineSchemaTests.Timeline_has_scoped_reads_restricted_writes_and_guarded_downgrade",
+        "Integration.DirectProjectionWorkerSecurityTests.HostedProjectionRejectsUnverifiedDatabaseTlsBeforeConnecting",
+        "Integration.DirectTimelineProjectionTests.HostedProjectionProcessesPersistedTenantWorkWithRestrictedRole"
       ]
     },
     "compose": {
@@ -721,7 +727,8 @@
         "test_workflow.WorkflowTests.test_ci_and_benchmark_suites_are_required_in_hosted_inventory",
         "test_workflow.WorkflowTests.test_missing_and_wrong_prerequisite_fail",
         "test_workflow.WorkflowTests.test_old_required_status_retired",
-        "test_workflow.WorkflowTests.test_workflow_contract_and_negative_mutations"
+        "test_workflow.WorkflowTests.test_workflow_contract_and_negative_mutations",
+        "test_job_reports.JobReportTests.test_backend_discovers_local_and_independent_example_suites"
       ]
     },
     "benchmark": {
@@ -747,6 +754,16 @@
         "test_contact_list.ContactListBenchmarkTests.test_timeout_count_is_distinct_from_transport_failures",
         "test_contact_list.ContactListBenchmarkTests.test_tokens_must_bind_distinct_subjects_to_issuer",
         "test_contact_list.ContactListBenchmarkTests.test_truncated_http_and_invalid_status_are_classified_without_payload"
+      ]
+    },
+    "examples": {
+      "minimum": 52,
+      "required": [
+        "test_lms_receiver.ReceiverStoreTests.test_receiver_interruption_at_checkpoint_and_effect_boundaries",
+        "test_lms_receiver.ReceiverStoreTests.test_dedup_survives_restart_without_automatic_purge",
+        "test_trading_sender.TradingSenderTests.test_slow_https_does_not_block_concurrent_enqueue",
+        "test_trading_sender.TradingSenderTests.test_crashed_sender_retries_identical_event",
+        "test_trading_sender.TradingSenderTests.test_stale_sender_cannot_overwrite_new_claim"
       ]
     }
   },

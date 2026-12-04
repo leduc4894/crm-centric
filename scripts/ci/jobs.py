@@ -604,6 +604,11 @@ def ci_tests_prerequisites():
     ]
 
 
+def run_backend_python_suites(run):
+    run('local', 'tests/Local')
+    run('examples', 'tests/Examples')
+
+
 def run_ci_python_suites(run):
     failures = []
     for name, directory in (('ci', 'tests/CI'), ('benchmark', 'tests/Benchmarks')):
@@ -670,7 +675,7 @@ def main():
                          '--results-directory',str(scratch)],
                              report['suites'],'compose' if args.job == 'compose' else 'non-compose',
                              'trx',scratch/'results.trx')
-                if args.job == 'backend': py_suite('local','tests/Local')
+                if args.job == 'backend': run_backend_python_suites(py_suite)
             else:
                 execute(['npm','ci','--ignore-scripts','--no-audit','--no-fund'])
                 image = json.loads(Path('tools/contracts/toolchain.json').read_text())['dotnetImage']
