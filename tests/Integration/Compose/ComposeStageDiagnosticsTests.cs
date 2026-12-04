@@ -6,6 +6,16 @@ namespace Integration.Compose;
 
 public sealed class ComposeStageDiagnosticsTests
 {
+    [Fact]
+    public void Migration_history_must_match_current_migrations_exactly()
+    {
+        var expected = ComposeFixture.ExpectedMigrationIds();
+        Assert.Contains("20261108144703_InitialPlatformInfrastructure", expected);
+        Assert.True(ComposeFixture.MigrationHistoryMatches(expected));
+        Assert.False(ComposeFixture.MigrationHistoryMatches(expected.SkipLast(1)));
+        Assert.False(ComposeFixture.MigrationHistoryMatches(expected.Append("99999999999999_Unexpected")));
+    }
+
     [Theory]
     [InlineData("COMPOSE_TLS_STARTUP_FAILED")]
     [InlineData("COMPOSE_TLS_DISCOVERY_FAILED")]

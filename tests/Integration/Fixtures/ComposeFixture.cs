@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration.Fixtures;
@@ -201,6 +203,15 @@ public sealed class ComposeFixture : IAsyncDisposable
         Captured.Add(await output + await error);
         Assert.True(process.ExitCode == 0, "Private SQL operation failed.");
     }
+    internal static string[] ExpectedMigrationIds()
+    {
+        using var db = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused").Options);
+        return db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+    }
+    internal static bool MigrationHistoryMatches(IEnumerable<string> actual) =>
+        ExpectedMigrationIds().SequenceEqual(actual.Order(StringComparer.Ordinal));
+
     public async Task Ready()
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -209,7 +220,9 @@ public sealed class ComposeFixture : IAsyncDisposable
         Success(await Command("smoke"));
         foreach (var s in new[] { "crm-db", "idp-db", "crm-api", "keycloak" }) Assert.Equal("healthy", (await Inspect(s)).GetProperty("State").GetProperty("Health").GetProperty("Status").GetString());
         foreach (var s in new[] { "crm-bootstrap", "crm-migrate" }) Assert.Equal(0, (await Inspect(s)).GetProperty("State").GetProperty("ExitCode").GetInt32());
-        Assert.Equal("17", await Sql("SELECT count(*) FROM platform.\"__EFMigrationsHistory\""));
+        var history = await Sql("SELECT \"MigrationId\" FROM platform.\"__EFMigrationsHistory\" ORDER BY \"MigrationId\" COLLATE \"C\"");
+        Assert.True(MigrationHistoryMatches(history.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+            "COMPOSE_MIGRATION_HISTORY_MISMATCH correlationId=" + Guid.NewGuid().ToString("N"));
         Assert.Equal("5", await Sql("SELECT count(*) FROM platform.\"__EFMigrationsHistory\" WHERE \"MigrationId\" IN ('20261108144703_InitialPlatformInfrastructure', '20261116000000_TenantFoundation', '20261118000000_TenantLifecycle', '20261118010000_VerifiedStaffBindings', '20261126000000_Invitations')"));
     }
     public async ValueTask DisposeAsync()
