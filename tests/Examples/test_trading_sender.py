@@ -48,7 +48,7 @@ class TradingSenderTests(unittest.TestCase):
             attempts.append((headers, body))
             if len(attempts) == 1:
                 raise TimeoutError()
-            return 202
+            return 202, b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"duplicate"}'
         config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events',
                   'connection_id': '11111111-1111-1111-1111-111111111111',
                   'key_id': 'key_1', 'schema_version': 1}
@@ -110,8 +110,11 @@ class TradingSenderTests(unittest.TestCase):
             def log_message(self, *_): pass
             def do_POST(self):
                 received.append(self.rfile.read(int(self.headers['Content-Length'])))
+                receipt = b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"accepted"}'
                 self.send_response(202)
+                self.send_header('Content-Length', str(len(receipt)))
                 self.end_headers()
+                self.wfile.write(receipt)
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
@@ -144,8 +147,11 @@ class TradingSenderTests(unittest.TestCase):
                     self.connection.shutdown(socket.SHUT_RDWR)
                     self.connection.close()
                 else:
+                    receipt = b'{"inboxId":"11111111-1111-4111-8111-111111111111","status":"duplicate"}'
                     self.send_response(202)
+                    self.send_header('Content-Length', str(len(receipt)))
                     self.end_headers()
+                    self.wfile.write(receipt)
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
@@ -233,6 +239,12 @@ class TradingSenderTests(unittest.TestCase):
         self.db.chmod(0o644)
         with self.assertRaises(PermissionError):
             sender.pending(self.db)
+
+    def test_malformed_202_receipt_does_not_mark_delivery_complete(self):
+        sender.enqueue(self.db, self.body)
+        config = {'endpoint': 'https://crm.invalid/api/v1/integrations/direct-events', 'connection_id': '11111111-1111-1111-1111-111111111111', 'key_id': 'key_1', 'schema_version': 1}
+        self.assertEqual(sender.deliver(self.db, config, bytes(range(32)), lambda *_: (202, b'{}'), 1), 'pending')
+        self.assertEqual(sender.pending(self.db), [('event-1', self.body)])
 
     def test_event_envelope_contains_expected_fields(self):
         self.assertEqual(json.loads(self.body), {'specversion': '1.0', 'id': 'event-1', 'source': 'trading', 'type': 'example.trading.threshold-reached.v1', 'time': '2026-12-04T12:00:00Z', 'data': {'email': 'person@example.invalid', 'lot': 10}})

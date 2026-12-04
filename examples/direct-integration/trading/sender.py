@@ -150,7 +150,7 @@ def https_transport(endpoint, headers, body):
     try:
         conn.request('POST', parsed.path, body=body, headers=headers)
         response = conn.getresponse()
-        return response.status
+        return response.status, response.read(8193) if response.status == 202 else b''
     finally:
         conn.close()
 
@@ -184,12 +184,23 @@ def deliver(path, config, key, transport=https_transport, timestamp=None):
                    'X-Event-Timestamp': str(now), 'X-Event-Schema-Version': str(config['schema_version']),
                    'X-Event-Signature': signature}
         try:
-            code = transport(config['endpoint'], headers, body)
+            result = transport(config['endpoint'], headers, body)
+            code, response = result if isinstance(result, tuple) and len(result) == 2 else (result, b'')
         except (OSError, TimeoutError, http.client.HTTPException):
             state, reason = 'pending', 'TRANSPORT_UNAVAILABLE'
         else:
             if code == 202:
-                state, reason = 'delivered', 'ACCEPTED'
+                try:
+                    if not isinstance(response, bytes) or len(response) > 8192:
+                        raise ValueError('invalid receipt')
+                    receipt = json.loads(response.decode('utf-8'), object_pairs_hook=_unique)
+                    inbox = receipt['inboxId']
+                    if str(uuid.UUID(inbox)) != inbox or receipt['status'] not in ('accepted', 'duplicate'):
+                        raise ValueError('invalid receipt')
+                except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):
+                    state, reason = 'pending', 'RECEIPT_INVALID'
+                else:
+                    state, reason = 'delivered', 'ACCEPTED'
             elif type(code) is int and (code == 429 or 500 <= code <= 599):
                 state, reason = 'pending', f'HTTP_{code}'
             else:
