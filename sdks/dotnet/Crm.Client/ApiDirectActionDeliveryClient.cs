@@ -30,6 +30,28 @@ public sealed class ApiDirectActionDeliveryClient : IApiDirectActionDeliveryClie
         this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
     }
 
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="cursor">The cursor parameter.</param>
+    /// <param name="limit">The limit parameter. Default: 20.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<ListDirectActionDeliveriesResponse> ListDirectActionDeliveriesAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema1.Source cursor = default, Crm.Client.Models.Schema.Source limit = default, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.JsonUuid XTenantIdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, xTenantId, 30).RootElement;
+        ListDirectActionDeliveriesRequest request = new(XTenantIdValue)
+        {
+            Cursor = cursor.IsUndefined ? default : (Crm.Client.Models.Schema1)Crm.Client.Models.Schema1.CreateBuilder(workspace, cursor, 30).RootElement,
+            Limit = limit.IsUndefined ? ParsedJsonDocument<Crm.Client.Models.Schema>.NumberConstant([.."20"u8]) : (Crm.Client.Models.Schema)Crm.Client.Models.Schema.CreateBuilder(workspace, limit, 30).RootElement,
+        }
+        ;
+
+        request.Validate(validationMode);
+
+        return SendAsyncCore<ListDirectActionDeliveriesRequest, ListDirectActionDeliveriesResponse>(workspace, request, responseValidationMode, cancellationToken);
+    }
+
     /// <param name="actionId">The actionId parameter.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>

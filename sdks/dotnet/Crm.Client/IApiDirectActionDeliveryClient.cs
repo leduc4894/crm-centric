@@ -25,6 +25,14 @@ public interface IApiDirectActionDeliveryClient : IAsyncDisposable
     /// <returns>A <see cref="Uri"/> for the server.</returns>
     public static Uri CreateServerUri() => new("https://crm.example.com");
 
+    /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
+    /// <param name="cursor">The cursor parameter.</param>
+    /// <param name="limit">The limit parameter. Default: 20.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<ListDirectActionDeliveriesResponse> ListDirectActionDeliveriesAsync(Crm.Client.Models.JsonUuid.Source xTenantId, Crm.Client.Models.Schema1.Source cursor = default, Crm.Client.Models.Schema.Source limit = default, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
     /// <param name="actionId">The actionId parameter.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>

@@ -3,6 +3,8 @@ using System.Text.Json;
 using Platform.Api.Crm;
 using Platform.Api.Identity;
 using Platform.Api.Operations;
+using System.Globalization;
+using NpgsqlTypes;
 
 namespace Platform.Api.Integrations;
 
@@ -10,10 +12,47 @@ internal static class DirectActionDeliveryEndpoints
 {
     internal static void MapDirectActionDeliveryEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet("/api/v1/integrations/actions", ListAsync)
+            .RequireAuthorization().WithMetadata(new RequireAccessToken());
         endpoints.MapGet("/api/v1/integrations/actions/{actionId}", ReadAsync)
             .RequireAuthorization().WithMetadata(new RequireAccessToken());
         endpoints.MapPost("/api/v1/integrations/actions/{actionId}/reconciliation", ReconcileAsync)
             .RequireAuthorization().WithMetadata(new RequireAccessToken());
+    }
+
+    private sealed record Delivery(Guid ActionId, string State, long AttemptCount, string ReasonToken, string CorrelationId);
+
+    private static async Task ListAsync(HttpContext ctx, IConfiguration config)
+    {
+        ctx.Response.Headers.CacheControl="no-store";
+        if (!TenantAuthorization.HasScope(ctx.User,"integrations.install"))
+        {await OperationalErrors.WriteProblemAsync(ctx,403,"INSUFFICIENT_SCOPE",ctx.RequestAborted);return;}
+        await TenantEndpointTransaction.RunAsync(ctx,config,false,async (db,tx,tenant,commit) =>
+        {
+            var query=ctx.Request.Query; var limit=20;
+            if(query.Any(q=>q.Key is not ("limit" or "cursor") || q.Value.Count!=1) ||
+               (query.TryGetValue("limit",out var values) && (!int.TryParse(values[0],NumberStyles.None,CultureInfo.InvariantCulture,out limit) || limit is <1 or >100)))
+            {await OperationalErrors.WriteProblemAsync(ctx,400,"REQUEST_INVALID",ctx.RequestAborted);return;}
+            if (!CrmCollectionCursor.TryCreate(config,out var cursor))
+            {await OperationalErrors.WriteProblemAsync(ctx,503,"DIRECT_ACTION_UNAVAILABLE",ctx.RequestAborted);return;}
+            const string kind="direct-actions-id-asc"; Guid? anchor=null;
+            if(query.TryGetValue("cursor",out var token))
+            {
+                if(!cursor!.TryDecode(token[0]!,tenant,kind,null,out var id))
+                {await OperationalErrors.WriteProblemAsync(ctx,400,"CURSOR_INVALID",ctx.RequestAborted);return;}
+                anchor=id;
+            }
+            await using var cmd=new NpgsqlCommand("SELECT * FROM platform.list_direct_actions($1,$2,$3,$4,$5)",db,tx);
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.Add(new NpgsqlParameter {NpgsqlDbType=NpgsqlDbType.Uuid,Value=(object?)anchor ?? DBNull.Value});
+            cmd.Parameters.AddWithValue(limit+1); cmd.Parameters.AddWithValue(ctx.User.FindFirst("iss")!.Value); cmd.Parameters.AddWithValue(ctx.User.FindFirst("sub")!.Value);
+            var items=new List<Delivery>();
+            await using(var rows=await cmd.ExecuteReaderAsync(ctx.RequestAborted))
+                while(await rows.ReadAsync(ctx.RequestAborted)) items.Add(new(rows.GetGuid(0),rows.GetString(1),rows.GetInt64(2),rows.GetString(3),rows.GetGuid(4).ToString("D")));
+            string? nextCursor=null;
+            if(items.Count>limit) {items.RemoveAt(limit);nextCursor=cursor!.Encode(tenant,kind,null,items[^1].ActionId);}
+            await commit(); await ctx.Response.WriteAsJsonAsync(new {items,nextCursor},ctx.RequestAborted);
+        },TenantPermission.IntegrationsInstall,"DIRECT_ACTION_UNAVAILABLE");
     }
 
     private static async Task ReadAsync(HttpContext ctx, IConfiguration config, string actionId)

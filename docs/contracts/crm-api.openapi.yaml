@@ -3270,6 +3270,28 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions:
+    get:
+      operationId: listDirectActionDeliveries
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: An owner or admin lists safe delivery metadata within the authenticated tenant, in action ID order with an opaque tenant-scoped cursor.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Safe delivery metadata.
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
   /api/v1/integrations/actions/{actionId}:
     parameters:
     - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -3664,6 +3686,13 @@ components:
         inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
         outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
         deliveryCapability: {$ref: '#/components/schemas/DirectActionPermanentDedupCapability'}
+    DirectActionDeliveryPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}}
+        nextCursor: {type: [string, 'null']}
     DirectActionDeliveryStatus:
       type: object
       additionalProperties: false

@@ -49,6 +49,16 @@ class DirectActionDeliveryContractTests(unittest.TestCase):
         self.assertIn('no-store', str(get['responses']['200']['headers']['Cache-Control']))
         self.assertIn('ETag', get['responses']['200']['headers'])
 
+    def test_operator_list_is_paginated_and_safe(self):
+        operation = self.api['paths']['/api/v1/integrations/actions']['get']
+        self.assertEqual(['integrations.install'], operation['x-required-scopes'])
+        self.assertIn('owner or admin', operation['description'].lower())
+        self.assertIn('no-store', str(operation['responses']['200']['headers']['Cache-Control']))
+        page = self.schemas['DirectActionDeliveryPage']
+        self.assertFalse(page['additionalProperties'])
+        self.assertEqual({'items', 'nextCursor'}, set(page['properties']))
+        self.assertEqual('#/components/schemas/DirectActionDeliveryStatus', page['properties']['items']['items']['$ref'])
+
     def test_reconciliation_requires_authority_idempotency_and_precondition(self):
         op = self.api['paths']['/api/v1/integrations/actions/{actionId}/reconciliation']['post']
         self.assertEqual(['integrations.install'], op['x-required-scopes'])

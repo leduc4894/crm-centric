@@ -8,6 +8,7 @@ export type ContactQuery = NonNullable<operations['listContacts']['parameters'][
 export const contactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const strongTag = /^"v[1-9]\d*"$/;
 const knownReasons = new Set(['EVENT_ALREADY_ATTACHED', 'EVENT_REVIEW_UNAVAILABLE', 'REQUEST_INVALID', 'NOT_FOUND', 'VERSION_CONFLICT', 'PRECONDITION_REQUIRED',
+  'DIRECT_ACTION_UNAVAILABLE', 'DIRECT_ACTION_OUTCOME_UNKNOWN', 'DIRECT_ACTION_TERMINAL_FAILURE', 'ACTION_PAYLOAD_EXPIRED', 'ACTION_RECONCILIATION_FENCING_REQUIRED', 'ACTION_RETRY_BUDGET_EXHAUSTED', 'ACTION_RECONCILIATION_CONFLICT', 'CONNECTION_INACTIVE',
   'PRECONDITION_INVALID', 'FIELD_VALUE_UNREPRESENTABLE', 'CRM_STORE_UNAVAILABLE', 'TENANT_FORBIDDEN',
   'TENANT_ACCESS_DENIED', 'TENANT_CONTEXT_INVALID', 'CONTACT_EMAIL_CONFLICT', 'AUTHENTICATION_REQUIRED',
   'CRM_CURSOR_UNAVAILABLE', 'CURSOR_INVALID', 'FIELD_KEY_CONFLICT', 'TAG_NAME_CONFLICT', 'INSUFFICIENT_SCOPE', 'INTERNAL_ERROR']);
@@ -32,6 +33,10 @@ const field: Guard<Schema['FieldDefinition']> = (v): v is Schema['FieldDefinitio
 const entry: Guard<Schema['TimelineEntry']> = (v): v is Schema['TimelineEntry'] => object(v) && id(v.id) &&
   id(v.contactId) && (v.inboxId === null || id(v.inboxId)) && (v.inboxId === null ? date(v.occurredAt) : validEventTimestamp(v.occurredAt)) &&
   typeof v.summary === 'string' && typeof v.source === 'string' && typeof v.type === 'string';
+const delivery: Guard<Schema['DirectActionDeliveryStatus']> = (v): v is Schema['DirectActionDeliveryStatus'] => object(v) && id(v.actionId) &&
+  ['pending','leased','sending','succeeded','retry_wait','terminal_failed','outcome_unknown'].some(state => state === v.state) &&
+  typeof v.attemptCount === 'number' && Number.isSafeInteger(v.attemptCount) && v.attemptCount >= 0 &&
+  typeof v.reasonToken === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(v.reasonToken) && id(v.correlationId);
 function page<T>(item: Guard<T>) {
   return (v: unknown): v is { items: T[]; nextCursor: string | null } => object(v) && Array.isArray(v.items) &&
     v.items.every(item) && (v.nextCursor === null || (typeof v.nextCursor === 'string' && v.nextCursor.length > 0));
@@ -95,6 +100,22 @@ export function createCrmClient(scope: Scope) {
     return ids;
   }
   const api = {
+    listActionDeliveries(cursor?: string) {
+      return run([200], o => sdk.GET('/api/v1/integrations/actions', {
+        ...o, params: { header, query: cursor ? { cursor } : {} }
+      }), json(page(delivery)));
+    },
+    getActionDelivery(actionId: string) {
+      return run([200], o => sdk.GET('/api/v1/integrations/actions/{actionId}', {
+        ...o, headers: { ...o.headers, ...header }, params: { path: path({ actionId }) }
+      }), json(delivery));
+    },
+    reconcileActionDelivery(actionId: string, etag: string, key: string, outcome: 'confirmed_success' | 'confirmed_not_applied', reason: string) {
+      if (!id(key)) throw invalid();
+      return run([200], o => sdk.POST('/api/v1/integrations/actions/{actionId}/reconciliation', {
+        ...o, params: { header: { ...match(etag), 'Idempotency-Key': key }, path: path({ actionId }) }, body: { outcome, reason }
+      }), json(delivery));
+    },
     listEventReviews(cursor?: string) {
       const review: Guard<Schema['DirectEventReview']> = (v): v is Schema['DirectEventReview'] =>
         object(v) && id(v.inboxId) && id(v.connectionId) && v.state === 'review' &&

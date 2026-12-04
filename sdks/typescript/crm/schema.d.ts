@@ -1020,6 +1020,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An owner or admin lists safe delivery metadata within the authenticated tenant, in action ID order with an opaque tenant-scoped cursor. */
+        get: operations["listDirectActionDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/actions/{actionId}": {
         parameters: {
             query?: never;
@@ -1167,6 +1184,10 @@ export interface components {
             /** @description Bounded offline JSON Schema draft 2020-12. */
             outputSchema: Record<string, unknown>;
             deliveryCapability: components["schemas"]["DirectActionPermanentDedupCapability"];
+        };
+        DirectActionDeliveryPage: {
+            items: components["schemas"]["DirectActionDeliveryStatus"][];
+            nextCursor: string | null;
         };
         DirectActionDeliveryStatus: {
             /** Format: uuid */
@@ -4567,6 +4588,37 @@ export interface operations {
             409: components["responses"]["Problem"];
             412: components["responses"]["Problem"];
             428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listDirectActionDeliveries: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Safe delivery metadata. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

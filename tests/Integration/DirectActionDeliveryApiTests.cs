@@ -8,6 +8,23 @@ namespace Integration;
 public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(durableCommits: true, enableDirectConnectionLifecycle: true)
 {
     [Fact]
+    public async Task ListRequiresScopeAndReturnsOnlySelectedTenantSafeMetadata()
+    {
+        const string path="/api/v1/integrations/actions";
+        using var denied=await Send(HttpMethod.Get,path); Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+        using var agent=await Send(HttpMethod.Get,path,subject:"agent",scope:"integrations.install"); Assert.Equal(HttpStatusCode.Forbidden,agent.StatusCode);
+        using var result=await Send(HttpMethod.Get,path,scope:"integrations.install"); Assert.Equal(HttpStatusCode.OK,result.StatusCode);
+        Assert.Equal("no-store",result.Headers.CacheControl?.ToString());
+        using var json=JsonDocument.Parse(await result.Content.ReadAsStringAsync());
+        Assert.Equal(0,json.RootElement.GetProperty("items").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null,json.RootElement.GetProperty("nextCursor").ValueKind);
+        using var invalid=await Send(HttpMethod.Get,path+"?limit=101",scope:"integrations.install"); Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+        await using var dbOwner=new NpgsqlConnection(db.MigrationConnectionString); await dbOwner.OpenAsync();
+        await using var privileges=new NpgsqlCommand("SELECT has_function_privilege('public','platform.list_direct_actions(uuid,uuid,integer,text,text)','EXECUTE'),has_function_privilege($1,'platform.list_direct_actions(uuid,uuid,integer,text,text)','EXECUTE'),has_table_privilege($1,'integration.direct_action_outbox','SELECT')",dbOwner);
+        privileges.Parameters.AddWithValue(new NpgsqlConnectionStringBuilder(db.ApplicationConnectionString).Username!);
+        await using var reader=await privileges.ExecuteReaderAsync(); Assert.True(await reader.ReadAsync()); Assert.False(reader.GetBoolean(0)); Assert.True(reader.GetBoolean(1)); Assert.False(reader.GetBoolean(2));
+    }
+    [Fact]
     public async Task StatusRequiresInstallScopeAndOwnerInSelectedTenant()
     {
         var path = $"/api/v1/integrations/actions/{Guid.NewGuid():D}";
@@ -23,7 +40,7 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
     [Fact]
     public async Task StatusIsTenantScopedAndExposesOnlySafeMetadata()
     {
-        var action=Guid.NewGuid();var connection=Guid.NewGuid();
+        var action=Guid.NewGuid();var secondAction=Guid.NewGuid();var connection=Guid.NewGuid();
         await using(var c=new NpgsqlConnection(db.MigrationConnectionString))
         {
             await c.OpenAsync();await using var tx=await c.BeginTransactionAsync();
@@ -35,9 +52,30 @@ public sealed class DirectActionDeliveryApiTests() : DefinitionEndpointFixture(d
             {await using var cmd=new NpgsqlCommand(sql,c,tx);cmd.Parameters.AddWithValue(tenant);cmd.Parameters.AddWithValue(connection);await cmd.ExecuteNonQueryAsync();}
             await using(var grant=new NpgsqlCommand("SELECT platform.set_direct_action_grant($1,$2,1,true,$3)",c,tx)){grant.Parameters.AddWithValue(tenant);grant.Parameters.AddWithValue(connection);grant.Parameters.AddWithValue(Guid.NewGuid());await grant.ExecuteNonQueryAsync();}
             await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c2VjcmV0')",c,tx)){foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),action,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
+            await using(var enqueue=new NpgsqlCommand("SELECT status FROM platform.enqueue_direct_action($1,$2,1,1,$3,$4,$5,'vault:v1:c2VjcmV0')",c,tx)){foreach(var v in new object[]{tenant,connection,Guid.NewGuid(),secondAction,new byte[32]})enqueue.Parameters.AddWithValue(v);Assert.Equal("created",await enqueue.ExecuteScalarAsync());}
             await tx.CommitAsync();
         }
         var path=$"/api/v1/integrations/actions/{action:D}";
+        using(var list=await Send(HttpMethod.Get,"/api/v1/integrations/actions?limit=1",scope:"integrations.install"))
+        {
+            Assert.Equal(HttpStatusCode.OK,list.StatusCode);
+            using var page=JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+            var item=Assert.Single(page.RootElement.GetProperty("items").EnumerateArray());
+            var firstId=item.GetProperty("actionId").GetGuid(); Assert.Equal(5,item.EnumerateObject().Count());
+            var cursor=page.RootElement.GetProperty("nextCursor").GetString(); Assert.False(string.IsNullOrEmpty(cursor));
+            using var next=await Send(HttpMethod.Get,"/api/v1/integrations/actions?limit=1&cursor="+WebUtility.UrlEncode(cursor),scope:"integrations.install");
+            Assert.Equal(HttpStatusCode.OK,next.StatusCode); using var nextPage=JsonDocument.Parse(await next.Content.ReadAsStringAsync());
+            var secondId=Assert.Single(nextPage.RootElement.GetProperty("items").EnumerateArray()).GetProperty("actionId").GetGuid();
+            Assert.Equal(new[]{action,secondAction}.OrderBy(x=>x),new[]{firstId,secondId}.OrderBy(x=>x));
+            Assert.Equal(JsonValueKind.Null,nextPage.RootElement.GetProperty("nextCursor").ValueKind);
+            using var foreignCursor=await Send(HttpMethod.Get,"/api/v1/integrations/actions?cursor="+WebUtility.UrlEncode(cursor),subject:"other",selected:other.ToString(),scope:"integrations.install");
+            Assert.Equal(HttpStatusCode.BadRequest,foreignCursor.StatusCode);
+        }
+        using(var foreignList=await Send(HttpMethod.Get,"/api/v1/integrations/actions",subject:"other",selected:other.ToString(),scope:"integrations.install"))
+        {
+            Assert.Equal(HttpStatusCode.OK,foreignList.StatusCode);
+            using var page=JsonDocument.Parse(await foreignList.Content.ReadAsStringAsync()); Assert.Empty(page.RootElement.GetProperty("items").EnumerateArray());
+        }
         using var read=await Send(HttpMethod.Get,path,scope:"integrations.install");Assert.Equal(HttpStatusCode.OK,read.StatusCode);
         Assert.Equal("no-store",read.Headers.CacheControl?.ToString());Assert.Equal("\"v1\"",read.Headers.ETag?.ToString());
         using var json=JsonDocument.Parse(await read.Content.ReadAsStringAsync());var root=json.RootElement;
