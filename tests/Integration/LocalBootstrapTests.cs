@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Diagnostics;
 using Integration.Fixtures;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Platform.Infrastructure.Persistence;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -42,6 +44,18 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
     {
         await using var c = new NpgsqlConnection(Connection(role)); await c.OpenAsync();
         await using var cmd = new NpgsqlCommand(sql,c); return await cmd.ExecuteScalarAsync() is true;
+    }
+    private async Task AssertMigrationHistory(string? role = null)
+    {
+        await using var connection = new NpgsqlConnection(Connection(role));
+        await connection.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(connection,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var expected = context.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+        Assert.True(expected.Length >= 50);
+        Assert.Contains("20261108144703_InitialPlatformInfrastructure", expected);
+        var actual = (await context.Database.GetAppliedMigrationsAsync()).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(expected, actual);
     }
     private void AssertSafe(MigratorProcess.Result result, bool success)
     {
@@ -104,7 +118,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         Assert.False(applicationCanCreateSchema);
         Assert.True(await Check("SELECT has_database_privilege(current_user,current_database(),'CREATE')", "crm_migrator"));
         Assert.True(await Check("SELECT NOT EXISTS(SELECT FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname=current_database() AND a.grantee=0)"));
-        Assert.True(await Check("SELECT count(*)=50 FROM platform.\"__EFMigrationsHistory\"", "crm_app"));
+        await AssertMigrationHistory("crm_app");
         var logs = (await database.GetLogsAsync());
         foreach (var value in new[] { File.ReadAllText(secrets.ApplicationFile), File.ReadAllText(secrets.MigratorFile) })
             Assert.False((logs.Stdout + logs.Stderr).Contains(value, StringComparison.Ordinal), "Credential appeared in database logs.");
@@ -269,7 +283,7 @@ public sealed class LocalBootstrapTests : IAsyncLifetime
         AssertSafe(await Bootstrap(), false);
         Assert.True(await Check(ownerPreserved), "Bootstrap silently repaired relation/schema ownership.");
         Assert.True(await Check("SELECT count(*)=1 AND min(id)=42 FROM public.sentinel"));
-        Assert.True(await Check("SELECT count(*)=50 FROM platform.\"__EFMigrationsHistory\""));
+        await AssertMigrationHistory();
     }
 
 }
