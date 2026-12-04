@@ -215,6 +215,94 @@ public sealed class ApiDirectActionCatalogClient : IApiDirectActionCatalogClient
         return SendWithBodyAsyncCore<PutDirectActionCatalogEntryV2Request, Crm.Client.Models.DirectActionCatalogEntryV2, PutDirectActionCatalogEntryV2Response>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
     }
 
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<ReadDirectActionCatalogEntryV3Response> ReadDirectActionCatalogEntryV3Async(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.JsonUuid IdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, id, 30).RootElement;
+        Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion VersionValue = Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.CreateBuilder(workspace, version, 30).RootElement;
+        ReadDirectActionCatalogEntryV3Request request = new(IdValue, VersionValue);
+
+        request.Validate(validationMode);
+
+        return SendAsyncCore<ReadDirectActionCatalogEntryV3Request, ReadDirectActionCatalogEntryV3Response>(workspace, request, responseValidationMode, cancellationToken);
+    }
+
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<PutDirectActionCatalogEntryV3Response> PutDirectActionCatalogEntryV3Async(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, Crm.Client.Models.JsonString.Source ifMatch, Crm.Client.Models.DirectActionCatalogEntryV3.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.DirectActionCatalogEntryV3 bodyValue = Crm.Client.Models.DirectActionCatalogEntryV3.CreateBuilder(workspace, body, 30).RootElement;
+        Crm.Client.Models.JsonUuid IdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, id, 30).RootElement;
+        Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion VersionValue = Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.CreateBuilder(workspace, version, 30).RootElement;
+        Crm.Client.Models.JsonString IfMatchValue = Crm.Client.Models.JsonString.CreateBuilder(workspace, ifMatch, 30).RootElement;
+        PutDirectActionCatalogEntryV3Request request = new(IdValue, VersionValue, IfMatchValue);
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<PutDirectActionCatalogEntryV3Request, Crm.Client.Models.DirectActionCatalogEntryV3, PutDirectActionCatalogEntryV3Response>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    public ValueTask<PutDirectActionCatalogEntryV3Response> PutDirectActionCatalogEntryV3Async<TContext>(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, Crm.Client.Models.JsonString.Source ifMatch, Crm.Client.Models.DirectActionCatalogEntryV3.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    #if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+    #endif
+    {
+        JsonWorkspace workspace = JsonWorkspace.CreateUnrented();
+        Crm.Client.Models.DirectActionCatalogEntryV3 bodyValue = Crm.Client.Models.DirectActionCatalogEntryV3.CreateBuilder(workspace, in body, 30).RootElement;
+        Crm.Client.Models.JsonUuid IdValue = Crm.Client.Models.JsonUuid.CreateBuilder(workspace, id, 30).RootElement;
+        Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion VersionValue = Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.CreateBuilder(workspace, version, 30).RootElement;
+        Crm.Client.Models.JsonString IfMatchValue = Crm.Client.Models.JsonString.CreateBuilder(workspace, ifMatch, 30).RootElement;
+        PutDirectActionCatalogEntryV3Request request = new(IdValue, VersionValue, IfMatchValue);
+
+        request.Validate(validationMode);
+
+        if (validationMode == ValidationMode.Detailed)
+        {
+            using JsonSchemaResultsCollector bodyCollector = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!bodyValue.EvaluateSchema(bodyCollector))
+            {
+                ThrowHelper.ThrowRequestBodyValidationFailed(SchemaValidationDetail.FormatResults(bodyCollector));
+            }
+        }
+        else if (validationMode != ValidationMode.None && !bodyValue.EvaluateSchema())
+        {
+            ThrowHelper.ThrowRequestBodyValidationFailed();
+        }
+
+        return SendWithBodyAsyncCore<PutDirectActionCatalogEntryV3Request, Crm.Client.Models.DirectActionCatalogEntryV3, PutDirectActionCatalogEntryV3Response>(workspace, request, bodyValue, responseValidationMode, cancellationToken);
+    }
+
     /// <inheritdoc/>
     public ValueTask DisposeAsync() => default;
 

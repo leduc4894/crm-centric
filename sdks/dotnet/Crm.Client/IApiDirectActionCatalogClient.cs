@@ -91,4 +91,33 @@ public interface IApiDirectActionCatalogClient : IAsyncDisposable
         where TContext : allows ref struct
     #endif
     ;
+
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<ReadDirectActionCatalogEntryV3Response> ReadDirectActionCatalogEntryV3Async(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<PutDirectActionCatalogEntryV3Response> PutDirectActionCatalogEntryV3Async(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, Crm.Client.Models.JsonString.Source ifMatch, Crm.Client.Models.DirectActionCatalogEntryV3.Source body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None);
+
+    /// <param name="id">The id parameter.</param>
+    /// <param name="version">The version parameter.</param>
+    /// <param name="ifMatch">The If-Match parameter.</param>
+    /// <param name="body">The request body..</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="validationMode">The validation mode applied to the request before it is sent.</param>
+    /// <param name="responseValidationMode">The validation mode applied to the response body.</param>
+    ValueTask<PutDirectActionCatalogEntryV3Response> PutDirectActionCatalogEntryV3Async<TContext>(Crm.Client.Models.JsonUuid.Source id, Crm.Client.Models.ApiV3IntegrationsConnectionsByIdActionCatalogByVersionVersion.Source version, Crm.Client.Models.JsonString.Source ifMatch, Crm.Client.Models.DirectActionCatalogEntryV3.Source<TContext> body, CancellationToken cancellationToken = default, ValidationMode validationMode = ValidationMode.Basic, ValidationMode responseValidationMode = ValidationMode.None)
+    #if NET9_0_OR_GREATER
+        where TContext : allows ref struct
+    #endif
+    ;
 }

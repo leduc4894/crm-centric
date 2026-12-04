@@ -3223,6 +3223,53 @@ paths:
         '412': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
+  /api/v3/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 999999999}}
+    get:
+      operationId: readDirectActionCatalogEntryV3
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin in the authenticated tenant reads an immutable action definition.
+      responses:
+        '200':
+          description: Versioned action definition.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntryV3
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin registers an immutable permanent receiver deduplication capability after independent verification; no network request is sent. No older action is upgraded.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+      responses:
+        '201':
+          description: Created.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
   /api/v1/integrations/actions/{actionId}:
     parameters:
     - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -3592,6 +3639,31 @@ components:
         inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
         outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
         deliveryCapability: {$ref: '#/components/schemas/DirectActionDeliveryCapability'}
+    DirectActionPermanentDedupCapability:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      description: Operator attests atomic receiver deduplication with permanent tombstones bound to the receiver identity and exact request. Never inferred from v1 or v2.
+      properties:
+        mode: {type: string, const: receiver_permanent_dedup_v1}
+        completionGuarantee: {type: string, enum: [unverified, synchronous_effect], default: unverified}
+    DirectActionCatalogEntryV3:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema, deliveryCapability]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          pattern: '^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])'
+          description: Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer: {type: string, minLength: 1, maxLength: 1024, description: RFC 6901 pointer relative to input.}
+        inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        deliveryCapability: {$ref: '#/components/schemas/DirectActionPermanentDedupCapability'}
     DirectActionDeliveryStatus:
       type: object
       additionalProperties: false

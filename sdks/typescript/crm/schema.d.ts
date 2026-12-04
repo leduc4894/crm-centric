@@ -999,6 +999,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin in the authenticated tenant reads an immutable action definition. */
+        get: operations["readDirectActionCatalogEntryV3"];
+        /** @description Owner or admin registers an immutable permanent receiver deduplication capability after independent verification; no network request is sent. No older action is upgraded. */
+        put: operations["putDirectActionCatalogEntryV3"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/actions/{actionId}": {
         parameters: {
             query?: never;
@@ -1122,6 +1143,30 @@ export interface components {
             /** @description Bounded offline JSON Schema draft 2020-12. */
             outputSchema: Record<string, unknown>;
             deliveryCapability?: components["schemas"]["DirectActionDeliveryCapability"];
+        };
+        /** @description Operator attests atomic receiver deduplication with permanent tombstones bound to the receiver identity and exact request. Never inferred from v1 or v2. */
+        DirectActionPermanentDedupCapability: {
+            /** @constant */
+            mode: "receiver_permanent_dedup_v1";
+            /**
+             * @default unverified
+             * @enum {string}
+             */
+            completionGuarantee?: "unverified" | "synchronous_effect";
+        };
+        DirectActionCatalogEntryV3: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments. */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to input. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            outputSchema: Record<string, unknown>;
+            deliveryCapability: components["schemas"]["DirectActionPermanentDedupCapability"];
         };
         DirectActionDeliveryStatus: {
             /** Format: uuid */
@@ -4448,6 +4493,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntryV3: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned action definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntryV3: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
                 };
             };
             400: components["responses"]["Problem"];
