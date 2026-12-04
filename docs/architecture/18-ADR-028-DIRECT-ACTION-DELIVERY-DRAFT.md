@@ -26,3 +26,8 @@ Plan 5 focused tests do not prove remote independent-application E2E, production
 ## In-flight fencing limitation (2026-12-04)
 
 A committed send permit may resume after lease expiry and recovery, even when an operator has observed that the receiver has not applied the request yet. The current process has no proven mechanism to revoke that permit or establish that its holder can never send. Therefore `confirmed_not_applied` is temporarily rejected with HTTP 409 and `ACTION_RECONCILIATION_FENCING_REQUIRED`; it does not schedule a new attempt or record a successful reconciliation. Work remains `outcome_unknown`. `confirmed_success` remains an explicit audited verified outcome. Migration 882 converts historical pending or leased work with any prior permit to unknown, retains ciphertext and evidence, and rejects re-claim/re-permit. This conservative policy also avoids promising a retry that the five-attempt or 24-hour fence would reject. A reviewed future protocol must prove old holders cannot send, define its operation and timeout semantics, and update acceptance tests before rescheduling can be enabled. Rollback of migration 882 is refused to avoid restoring unsafe rescheduling; already committed permits remain in-flight.
+
+
+## Permanent receiver candidate (2026-12-04)
+
+The separate [ADR-029 v3 candidate](19-ADR-029-PERMANENT-RECEIVER-DEDUP-DRAFT.md) adds a permanently retained atomic receiver-deduplication capability for newly pinned actions. Its retry and reconciliation rules do not upgrade, alter or enable replay for existing finite-retention v2 or unverified work. Release and production gates remain open.

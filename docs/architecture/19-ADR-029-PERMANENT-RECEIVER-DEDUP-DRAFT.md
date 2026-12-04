@@ -1,6 +1,6 @@
 # ADR-029: Opt-in permanent receiver deduplication candidate
 
-Status: **draft, not released, not implemented or approved for deployment**. Extends [ADR-028](18-ADR-028-DIRECT-ACTION-DELIVERY-DRAFT.md), scoped to Wave 3 Plan 5. The current runtime fences every repeat permit and refuses `confirmed_not_applied`; this document does not change that fence. Existing v1 and v2 integrations continue under their existing contracts. The v3 OpenAPI surface is a candidate, not evidence of runtime support.
+Status: **draft implementation candidate, not released or approved for deployment**. Extends [ADR-028](18-ADR-028-DIRECT-ACTION-DELIVERY-DRAFT.md), scoped to Wave 3 Plan 5. The candidate runtime permits bounded retries and audited `confirmed_not_applied` rescheduling only for actions pinned to this mode before their first permit; finite-retention and unverified work remain fenced. Existing v1 and v2 integrations continue under their existing contracts. The v3 OpenAPI surface is a candidate, not evidence of runtime support.
 
 ## Receiver obligation and binding
 

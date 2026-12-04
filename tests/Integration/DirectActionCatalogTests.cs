@@ -155,14 +155,13 @@ public sealed class DirectActionCatalogTests() : DefinitionEndpointFixture(durab
         using var foreign = await Send(HttpMethod.Get, route, subject: "other", selected: other.ToString(), scope: Scope);
         Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
         await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
-        await owner.OpenAsync();
-        await using var tx = await owner.BeginTransactionAsync();
+        await owner.OpenAsync();await using var tx = await owner.BeginTransactionAsync();
         await using (var setting = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", owner, tx))
         { setting.Parameters.AddWithValue(tenant.ToString()); await setting.ExecuteNonQueryAsync(); }
-        await using var insert = new NpgsqlCommand("INSERT INTO integration.direct_action_outbox(tenant_id,id,connection_id,catalog_version) VALUES($1,$2,$3,1)", owner, tx);
-        insert.Parameters.AddWithValue(tenant); insert.Parameters.AddWithValue(Guid.NewGuid()); insert.Parameters.AddWithValue(id);
-        var fenced = await Assert.ThrowsAsync<PostgresException>(() => insert.ExecuteNonQueryAsync());
-        Assert.Equal("DIRECT_ACTION_PERMANENT_NOT_READY", fenced.MessageText);
+        await using var update = new NpgsqlCommand("UPDATE integration.direct_action_catalog SET permanent_dedup_v1=false WHERE (tenant_id,connection_id,schema_version)=($1,$2,1)", owner, tx);
+        update.Parameters.AddWithValue(tenant);update.Parameters.AddWithValue(id);
+        var immutable = await Assert.ThrowsAsync<PostgresException>(() => update.ExecuteNonQueryAsync());
+        Assert.Equal("DIRECT_ACTION_CATALOG_IMMUTABLE", immutable.MessageText);
     }
 
     [Fact]

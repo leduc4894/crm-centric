@@ -484,8 +484,6 @@ public sealed class DirectActionOutboxStorageTests() : DefinitionEndpointFixture
         var connection = Guid.NewGuid(); await Seed(connection, permanent: true);
         await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
         await using var tx = await c.BeginTransactionAsync(); await SetTenant(c, tx, tenant);
-        // This test-only override exercises the future pin while the runtime release gate stays closed.
-        await using (var open = new NpgsqlCommand("ALTER TABLE integration.direct_action_outbox DISABLE TRIGGER fence_permanent_dedup_until_ready", c, tx)) await open.ExecuteNonQueryAsync();
         var id = Guid.NewGuid(); Assert.Equal("created", (await Enqueue(c,tx,tenant,connection,Guid.NewGuid(),id,new byte[32])).status);
         await using (var read = new NpgsqlCommand("SELECT permanent_dedup_v1 FROM integration.direct_action_outbox WHERE (tenant_id,id)=($1,$2)",c,tx))
         { read.Parameters.AddWithValue(tenant); read.Parameters.AddWithValue(id); Assert.Equal(true, await read.ExecuteScalarAsync()); }
