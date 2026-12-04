@@ -90,26 +90,52 @@ public sealed class DirectInboxStorageTests() : DefinitionEndpointFixture(durabl
         await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default, requireContactSchema: true));
     }
 
-    [Fact]
-    public async Task Rollback_refuses_to_drop_accepted_inbox()
-    {
-        using var response = await Send(HttpMethod.Post, "/api/v1/integrations/connections", "{\"name\":\"Synthetic\",\"baseUrl\":\"https://example.test\"}", scope: "integrations.install");
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync()); var connection = json.RootElement.GetProperty("id").GetGuid();
-        await using var owner = new NpgsqlConnection(db.MigrationConnectionString); await owner.OpenAsync();
-        await using (var transaction = await owner.BeginTransactionAsync())
-        {
-            await SetTenant(owner, transaction, tenant);
-            await using var insert = new NpgsqlCommand("INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES ($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1)", owner, transaction);
-            foreach (var value in new object[] {tenant, Guid.NewGuid(), connection, new byte[32], new byte[32]}) insert.Parameters.AddWithValue(value);
-            await insert.ExecuteNonQueryAsync(); await transaction.CommitAsync();
-        }
-        await using var ctx = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
-        var error = await Assert.ThrowsAsync<PostgresException>(() => ctx.GetService<IMigrator>().MigrateAsync("20261201068000_DirectInboxDedupAuthority"));
-        Assert.Equal("DIRECT_RETENTION_ROLLBACK_UNSAFE", error.MessageText);
-        Assert.Equal(1, await Count("integration.direct_event_inbox", tenant));
-    }
     private static async Task SetTenant(NpgsqlConnection c, NpgsqlTransaction tx, Guid t)
     {
         await using var command = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", c, tx); command.Parameters.AddWithValue(t.ToString()); await command.ExecuteNonQueryAsync();
+    }
+}
+
+public sealed class HistoricalDirectInboxStorageRollbackTests
+{
+    [Theory]
+    [InlineData("20261201069000_DirectInboxStorage", "20261201068000_DirectInboxDedupAuthority", "DIRECT_INBOX_ROLLBACK_UNSAFE")]
+    [InlineData("20261201076000_DirectEventRetention", "20261201075000_DirectEventDispatchLeases", "DIRECT_RETENTION_ROLLBACK_UNSAFE")]
+    public async Task Rollback_preserves_accepted_inbox(string initial, string previous, string reason)
+    {
+        var db = new Integration.Fixtures.PostgresFixture(durableCommits: true);
+        await db.InitializeAsync();
+        try
+        {
+            await using var owner = new NpgsqlConnection(db.MigrationConnectionString);
+            await owner.OpenAsync();
+            await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+                .UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            var migrator = context.GetService<IMigrator>();
+            await migrator.MigrateAsync(initial);
+            var tenant = Guid.NewGuid(); var connection = Guid.NewGuid(); var inbox = Guid.NewGuid();
+            await using (var tx = await owner.BeginTransactionAsync())
+            {
+                await using (var seed = new NpgsqlCommand("INSERT INTO platform.tenants VALUES($1,'A','active',now())", owner, tx))
+                { seed.Parameters.AddWithValue(tenant); await seed.ExecuteNonQueryAsync(); }
+                await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", owner, tx))
+                { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+                await using (var insert = new NpgsqlCommand("INSERT INTO integration.direct_connections(tenant_id,id,name,base_url) VALUES($1,$2,'fixture','https://example.test')", owner, tx))
+                { insert.Parameters.AddWithValue(tenant); insert.Parameters.AddWithValue(connection); await insert.ExecuteNonQueryAsync(); }
+                await using (var insert = new NpgsqlCommand("INSERT INTO integration.direct_event_inbox(tenant_id,id,connection_id,identity_digest,body_hash,schema_version,ciphertext,subscription_revision) VALUES($1,$2,$3,$4,$5,1,'vault:v1:synthetic',1)", owner, tx))
+                { foreach (var value in new object[] {tenant, inbox, connection, new byte[32], new byte[32]}) insert.Parameters.AddWithValue(value); await insert.ExecuteNonQueryAsync(); }
+                await tx.CommitAsync();
+            }
+            var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(previous));
+            Assert.Equal("P0001", error.SqlState); Assert.Equal(reason, error.MessageText);
+            Assert.Contains(initial, await context.Database.GetAppliedMigrationsAsync());
+            await using var verifyTx = await owner.BeginTransactionAsync();
+            await using (var set = new NpgsqlCommand("SELECT set_config('crm.tenant_id',$1,true)", owner, verifyTx))
+            { set.Parameters.AddWithValue(tenant.ToString()); await set.ExecuteNonQueryAsync(); }
+            await using var verify = new NpgsqlCommand("SELECT count(*) FROM integration.direct_event_inbox WHERE tenant_id=$1 AND id=$2", owner, verifyTx);
+            verify.Parameters.AddWithValue(tenant); verify.Parameters.AddWithValue(inbox);
+            Assert.Equal(1L, await verify.ExecuteScalarAsync());
+        }
+        finally { await db.DisposeAsync(); }
     }
 }
