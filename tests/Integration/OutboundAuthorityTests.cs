@@ -13,28 +13,42 @@ public sealed class OutboundAuthorityTests : SecretStoreIntegrationFixture
     [Fact]
     public async Task Retirement_upgrade_preserves_preexisting_local_denial_and_refuses_lossy_downgrade()
     {
-        await using var connection = new NpgsqlConnection(postgres.MigrationConnectionString);
+        await using var legacy = new PostgresFixture(durableCommits: true);
+        await legacy.InitializeAsync();
+        await using var connection = new NpgsqlConnection(legacy.MigrationConnectionString);
         await connection.OpenAsync();
         await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
             .UseNpgsql(connection, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var migrator = context.GetService<IMigrator>();
         const string previous = "20261201045000_OutboundProofCutover";
         await migrator.MigrateAsync(previous);
+        async Task<object?> LegacySql(string sql, params object[] values)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            foreach (var value in values) command.Parameters.Add(new NpgsqlParameter { Value = value });
+            return await command.ExecuteScalarAsync();
+        }
+        await LegacySql("INSERT INTO platform.staff_bindings VALUES('issuer','subject','active','fixture')");
+        await LegacySql("SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','test')", tenant);
+        await LegacySql("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+        await LegacySql("INSERT INTO integration.installations(tenant_id,id) VALUES($1,$2)", tenant, installation);
         var issuer = Guid.NewGuid();
-        await Sql("INSERT INTO integration.outbound_issuers(id,issuer) VALUES($1,'https://issuer.example/realm')", issuer);
-        await Sql("""
+        await LegacySql("INSERT INTO integration.outbound_issuers(id,issuer) VALUES($1,'https://issuer.example/realm')", issuer);
+        await LegacySql("""
             INSERT INTO integration.outbound_registrations(id,tenant_id,installation_id,purpose,issuer_id,client_id,audience,scopes,receiver_key)
             VALUES($1,$2,$3,'panel',$4,'prior','demo',ARRAY['panel.read'],$5)
             """, operation, tenant, installation, issuer, key);
-        await Sql("""
+        await LegacySql("""
             INSERT INTO integration.credential_bindings(tenant_id,installation_id,direction,key_id,status,operation_id,payload_mac,revoked_at)
             VALUES($1,$2,'outbound','legacy','revoked',$3,$4,clock_timestamp())
             """, tenant, installation, operation, key);
-        await migrator.MigrateAsync();
-        Assert.Equal(operation, await Sql("SELECT registration_id FROM integration.outbound_retirements WHERE tenant_id=$1 AND attested_at IS NULL", tenant));
+        await migrator.MigrateAsync("20261201046000_OutboundIssuerRetirement");
+        Assert.Equal(operation, await LegacySql("SELECT registration_id FROM integration.outbound_retirements WHERE tenant_id=$1 AND attested_at IS NULL", tenant));
         var denial = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(previous));
         Assert.Equal("OUTBOUND_ENROLLMENT_ROLLBACK_FENCED", denial.MessageText);
-        Assert.Equal(1L, await Sql("SELECT count(*) FROM integration.outbound_retirements WHERE tenant_id=$1", tenant));
+        Assert.Equal(1L, await LegacySql("SELECT count(*) FROM integration.outbound_retirements WHERE tenant_id=$1", tenant));
+        await migrator.MigrateAsync();
+        Assert.Equal(1L, await LegacySql("SELECT count(*) FROM integration.outbound_retirements WHERE tenant_id=$1", tenant));
     }
 
     [Fact]
