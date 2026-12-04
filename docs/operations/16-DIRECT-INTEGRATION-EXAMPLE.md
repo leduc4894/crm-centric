@@ -1,0 +1,34 @@
+# Direct integration example operation
+
+These examples are for isolated synthetic environments only. Do not place production keys or personal data in example files, logs, arguments, or version control. Keep TLS verification enabled and follow the CRM direct connection policy; the examples do not authorize bypassing private-address, redirect, or authority checks.
+
+## Trading
+
+The sender uses `examples/direct-integration/trading/sender.py`. Its configuration is a JSON file containing `endpoint` (HTTPS plus the exact `/api/v1/integrations/direct-events` path), `connection_id` (canonical UUID), `key_id`, integer `schema_version`, and `secret_file`. The last path names a regular file readable only by its owner and containing exactly 32 raw key bytes. Configure the matching inbound credential and event catalog with source `trading`, type `example.trading.threshold-reached.v1`, version `1`, and email pointer `/email` through the authorized CRM operator flow. Use the schemas under `examples/direct-integration/contracts`.
+
+Send a synthetic envelope on stdin, never as a command-line argument:
+
+```sh
+python3 examples/direct-integration/trading/sender.py enqueue --db "$TRADING_DB" < "$SYNTHETIC_EVENT_FILE"
+python3 examples/direct-integration/trading/sender.py deliver --db "$TRADING_DB" --config "$TRADING_CONFIG"
+python3 examples/direct-integration/trading/sender.py status --db "$TRADING_DB"
+```
+
+Each `deliver` call attempts at most one pending event. A timeout, 429 or server error retains the event; retry through a subsequent invocation with the same configuration. The event bytes, ID, endpoint, connection and schema version are pinned before the first send. A credential rotation can change the configured key ID and secret file. A 202 marks delivery accepted; it does not mean projection or a workflow completed. Authentication, policy and conflict responses stop the item for operator investigation. Status intentionally omits the event body and email. Do not change a pinned destination or schema to force a retry.
+
+## LMS
+
+The LMS configuration is JSON with `store`, `checkpoint`, `certificate`, `private_key`, `credentials_file`, `host`, and `port`. The credential file must be a regular owner-only file containing a JSON object mapping synthetic API keys to stable namespaces. The certificate and private key must match the server hostname trusted by CRM. Place the store and checkpoint in independent backup and failure domains; keeping them on the same temporary disk is useful only for local tests and does not establish restore continuity.
+
+```sh
+python3 examples/direct-integration/lms/receiver.py initialize --config "$LMS_CONFIG"
+python3 examples/direct-integration/lms/receiver.py serve --config "$LMS_CONFIG"
+```
+
+Initialization is for new files only. The process accepts `POST /actions/grant` with one `X-API-Key`, one canonical UUID `Idempotency-Key`, and the pinned JSON input schema. Configure CRM's connection and action catalog with the approved HTTPS target, path and input/output schemas. Credential mapping comes from the LMS configuration, not the request body. Rotate the key by changing the protected mapping and restarting the process while preserving its namespace. A committed effect and tombstone return `200 {"status":"granted"}`; a changed body for the same namespace and action returns 409.
+
+The checkpoint advances before an effect commit. A crash between these operations or a stale store restore leaves the checkpoint ahead and the receiver returns 503. Keep it offline until an operator has reconciled against an authoritative independent record and established continuity. This example has no automatic repair command: do not delete, reset, or roll back the checkpoint to make a request succeed. A lost checkpoint, a checkpoint restored alongside the same old store, or a lock shared incorrectly across hosts cannot prove continuity. Permanent deduplication and real backup/restore procedures need independent receiver attestation and security review before any production use.
+
+## Verification and cleanup
+
+`tests/Examples/run-local.sh` runs local synthetic tests, including separate receiver processes and a local HTTPS sender. The CRM integration tests use test-only producer authority and separate PostgreSQL/OpenBao fixtures. Check their actual results before claiming end-to-end behavior. Test resources are scoped to each run; stop the processes you started before deleting their own temporary files. Preserve evidence needed for diagnosis. Remote independent-application E2E, production receiver attestation and coordinated restore are separate open gates under ADR-027 and ADR-029.
