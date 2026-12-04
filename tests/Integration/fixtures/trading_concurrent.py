@@ -19,15 +19,15 @@ url = urllib.parse.urlsplit(address)
 context = ssl.create_default_context(cafile=ca_file)
 
 
-def send(_):
+def send(_, payload=body):
     now = int(time.time())
-    signature = sender.sign(key, connection, 'synthetic', now, 'concurrent-1', 1, body)
+    signature = sender.sign(key, connection, 'synthetic', now, 'concurrent-1', 1, payload)
     headers = {'Content-Type': 'application/cloudevents+json', 'X-Connection-Id': connection,
                'X-Webhook-Key-Id': 'synthetic', 'X-Event-Id': 'concurrent-1',
                'X-Event-Timestamp': str(now), 'X-Event-Schema-Version': '1', 'X-Event-Signature': signature}
     conn = http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=60)
     try:
-        conn.request('POST', '/api/v1/integrations/direct-events', body, headers)
+        conn.request('POST', '/api/v1/integrations/direct-events', payload, headers)
         response = conn.getresponse()
         if response.status != 202:
             return {'error': response.status, 'reason': json.loads(response.read()).get('reasonToken', 'UNKNOWN')}
@@ -38,4 +38,6 @@ def send(_):
 
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=100) as pool:
-    print(json.dumps(list(pool.map(send, range(100))), separators=(',', ':')))
+    receipts = list(pool.map(send, range(100)))
+changed = sender.create_event('concurrent-1', 'trading', 'example.trading.threshold-reached.v1', '2026-12-04T12:00:00Z', {'email': 'person@example.invalid', 'lot': 11})
+print(json.dumps({'receipts': receipts, 'conflict': send(0, changed)}, separators=(',', ':')))

@@ -147,8 +147,11 @@ internal sealed class TradingIngressHarness(bool dropFirstAck = true) : IAsyncDi
         Assert.True(process.ExitCode==0,"TRADING_CONCURRENT_PROCESS_FAILED");
         Assert.DoesNotContain("person@example.invalid",await error);
         using var doc=JsonDocument.Parse(await output);
-        Assert.All(doc.RootElement.EnumerateArray(),element=>Assert.False(element.TryGetProperty("error",out _),"TRADING_CONCURRENT_REQUEST_FAILED"));
-        return doc.RootElement.EnumerateArray().Select(element=>(element.GetProperty("id").GetGuid(),element.GetProperty("status").GetString()!)).ToList();
+        var receipts=doc.RootElement.GetProperty("receipts");
+        Assert.Equal(409,doc.RootElement.GetProperty("conflict").GetProperty("error").GetInt32());
+        Assert.Equal("EVENT_ID_CONFLICT",doc.RootElement.GetProperty("conflict").GetProperty("reason").GetString());
+        Assert.All(receipts.EnumerateArray(),element=>Assert.False(element.TryGetProperty("error",out _),"TRADING_CONCURRENT_REQUEST_FAILED"));
+        return receipts.EnumerateArray().Select(element=>(element.GetProperty("id").GetGuid(),element.GetProperty("status").GetString()!)).ToList();
     }
 
     internal async Task<(string ProjectionReason,int StaleStatus,int AttachStatus,int ReplayStatus,int TimelineCount)> ReviewAndAttachAsync(Guid inbox)

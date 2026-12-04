@@ -27,6 +27,9 @@ public sealed class TradingIngressProcessTests
         Assert.Equal(99,receipts.Count(r => r.Status == "duplicate"));
         Assert.Single(receipts.Select(r => r.Id).Distinct());
         Assert.Equal(1,await harness.InboxCountAsync());
+        var review=await harness.ReviewAndAttachAsync(receipts[0].Id);
+        Assert.Equal("CONTACT_UNKNOWN",review.ProjectionReason);
+        Assert.Equal(1,review.TimelineCount);
     }
     [Fact]
     public async Task TradingReviewDoesNotSelectForeignContactAndAttachesOnce()
