@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
@@ -10,7 +11,7 @@ using Xunit;
 
 namespace Integration.Fixtures;
 
-public abstract class DirectSecretIntegrationFixture : IAsyncLifetime
+public abstract class DirectSecretIntegrationFixture(string? initialMigration = null) : IAsyncLifetime
 {
     protected readonly PostgresFixture postgres = new(durableCommits: true);
     protected readonly OpenBaoFixture bao = new();
@@ -28,8 +29,25 @@ public abstract class DirectSecretIntegrationFixture : IAsyncLifetime
         await owner.OpenAsync();
         await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
             .UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
-        await context.Database.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, postgres.ApplicationRole, default);
+        if (initialMigration is null)
+        {
+            await context.Database.MigrateAsync();
+            await DatabaseRoleGrants.ApplyAsync(owner, postgres.ApplicationRole, default);
+        }
+        else
+        {
+            await context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync(initialMigration);
+            var role = PostgresFixture.Quote(postgres.ApplicationRole);
+            await using var grant = new NpgsqlCommand($"""
+                GRANT USAGE ON SCHEMA platform TO {role};
+                GRANT SELECT ON platform.memberships TO {role};
+                GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid),
+                    platform.reserve_direct_credential(uuid,uuid,text,uuid,bytea,bigint,text,text,text),
+                    platform.poll_direct_credential(uuid,uuid,uuid,text,text), platform.poll_direct_credential_details(uuid,uuid,uuid,text,text),
+                    platform.revoke_direct_credential(uuid,uuid,text,uuid,bigint,text,text,text) TO {role};
+                """, owner);
+            await grant.ExecuteNonQueryAsync();
+        }
         await Sql("INSERT INTO platform.staff_bindings VALUES('issuer','subject','active','fixture')");
         await Sql("SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','test')", tenant);
         await Sql("SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
