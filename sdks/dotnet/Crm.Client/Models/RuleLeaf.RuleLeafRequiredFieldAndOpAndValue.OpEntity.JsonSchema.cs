@@ -62,7 +62,7 @@ public readonly partial struct RuleLeaf
                 /// </summary>
                 public static ReadOnlySpan<byte> SchemaDocumentUtf8 => "crm-api.openapi.yaml"u8;
 
-                private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(205);
+                private static readonly global::Corvus.Text.Json.RuntimeEvaluator.JsonSchemaEvaluator Evaluator = global::Crm.Client.Models.CorvusJsonSchemaProgram.Entry(296);
 
                 internal static bool Evaluate(
                     IJsonDocument parentDocument,

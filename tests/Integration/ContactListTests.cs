@@ -206,7 +206,7 @@ public sealed partial class ContactListTests : IAsyncLifetime
         using(var wrong=await SendThrough(c3,"/api/v1/contacts?limit=1&cursor="+page.cursor)) await Problem(wrong,HttpStatusCode.BadRequest,"CURSOR_INVALID");
     }
 
-    private sealed class CaptureProvider : ILoggerProvider
+    internal sealed class CaptureProvider : ILoggerProvider
     {
         public ConcurrentQueue<string> Messages { get; }=new();
         public ILogger CreateLogger(string categoryName) => new CaptureLogger(Messages);

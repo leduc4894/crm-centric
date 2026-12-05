@@ -57,7 +57,7 @@ export function ContactTimeline({ client, id, disabled, run, onVersion }: Props)
     {error && <p role="alert">{error.message} <button onClick={() => void refresh().catch(() => { })}>Tải lại hoạt động</button></p>}
     {loading && <p role="status">Đang tải hoạt động…</p>}
     {!error && data && (data.items.length ? <ol className="activity-list">{data.items.map(item => <li key={item.id}>
-      <time dateTime={item.occurredAt}>{new Date(item.occurredAt).toLocaleString('vi-VN')}</time>
+      <time dateTime={item.occurredAt}>{item.inboxId === null ? new Date(item.occurredAt).toLocaleString('vi-VN') : item.occurredAt}</time>
       <p>{item.summary}</p><small>{item.source} · {item.type}{item.inboxId && <> · {item.inboxId}</>}</small>
     </li>)}</ol> : <p>Chưa có hoạt động.</p>)}
     {data?.nextCursor && !error && <button disabled={loading} onClick={() => void more().catch(() => { })}>Hoạt động trước</button>}

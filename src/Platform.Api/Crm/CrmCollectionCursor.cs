@@ -48,7 +48,7 @@ public sealed class CrmCollectionCursor
     private static bool ValidContext(string kind, Guid? contactId) => kind switch
     {
         "contact-tags" => contactId.HasValue,
-        "tags" or "field-definitions" => !contactId.HasValue,
+        "tags" or "field-definitions" or "installations" or "event-reviews-time-desc" or "direct-actions-id-asc" => !contactId.HasValue,
         _ => false
     };
 

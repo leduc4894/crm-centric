@@ -1,0 +1,37 @@
+# Merge with the root compose.yaml only in an isolated local project.
+x-workload-bootstrap: &workload-bootstrap
+  image: ${LOCAL_STACK_PROJECT}-migrator
+  environment:
+    LocalBootstrap__DatabaseName: crm
+    LocalBootstrap__ProjectId: ${LOCAL_STACK_PROJECT}
+    LocalBootstrap__WorkloadSecretDirectory: /run/secrets
+  secrets:
+    - crm_admin_connection
+    - crm_migrator_password
+    - crm_app_password
+    - crm_discovery_password
+    - crm_approval_password
+    - crm_proof_password
+    - crm_reconcile_password
+    - crm_prepare_password
+    - crm_dispatch_password
+    - crm_restart_password
+  networks: [crm]
+services:
+  crm-bootstrap:
+    <<: *workload-bootstrap
+  crm-workload-bootstrap:
+    <<: *workload-bootstrap
+    labels:
+      io.crm-centric.ci-owner: ${CI_RESOURCE_OWNER:-local}
+    command: [--local-workload-bootstrap]
+    depends_on:
+      crm-migrate: {condition: service_completed_successfully}
+secrets:
+  crm_discovery_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_discovery_password'}
+  crm_approval_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_approval_password'}
+  crm_proof_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_proof_password'}
+  crm_reconcile_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_reconcile_password'}
+  crm_prepare_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_prepare_password'}
+  crm_dispatch_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_dispatch_password'}
+  crm_restart_password: {file: '${LOCAL_STACK_STATE_DIR}.workloads/crm_restart_password'}

@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Net.Mail;
 using Npgsql;
 using System.Text;
 using System.Text.Json;
@@ -111,7 +110,7 @@ public static class ContactEndpoints
                     var value=property.Value.GetString();
                     if (value is not null && (!ValidText(value) || value.EnumerateRunes().Count() > (key == "displayName" ? 200 : key == "email" ? 320 : 40))) throw new JsonException();
                     if (key == "displayName") { if (string.IsNullOrEmpty(value)) throw new JsonException(); name=value; }
-                    else if (key == "email") { if (value is not null) { value=value.Trim(' '); if (!ValidEmail(value)) throw new JsonException(); } email=value; }
+                    else if (key == "email") { if (value is not null) { value=value.Trim(' '); if (!ContactEmail.IsValid(value)) throw new JsonException(); } email=value; }
                     else { phone=value; phonePresent=true; }
                 }
                 if (name is null) throw new JsonException();
@@ -219,7 +218,7 @@ public static class ContactEndpoints
                     var value=property.Value.GetString();
                     if (value is not null && (!ValidText(value) || value.EnumerateRunes().Count() > (key == "displayName" ? 200 : key == "email" ? 320 : 40))) throw new JsonException();
                     if (key == "displayName") { if (string.IsNullOrEmpty(value)) throw new JsonException(); name=value; namePresent=true; }
-                    else if (key == "email") { if (value is not null) { value=value.Trim(' '); if (!ValidEmail(value)) throw new JsonException(); } email=value; emailPresent=true; }
+                    else if (key == "email") { if (value is not null) { value=value.Trim(' '); if (!ContactEmail.IsValid(value)) throw new JsonException(); } email=value; emailPresent=true; }
                     else { phone=value; phonePresent=true; }
                 }
                 if (seen.Count == 0) throw new JsonException();
@@ -297,11 +296,5 @@ public static class ContactEndpoints
             remaining=remaining[consumed..];
         }
         return true;
-    }
-    private static bool ValidEmail(string value)
-    {
-        if (value.Any(char.IsWhiteSpace) || value.Count(c=>c=='@') != 1) return false;
-        try { var address = new MailAddress(value); return address.Address == value && address.User.Length > 0 && address.Host.Length > 0; }
-        catch (FormatException) { return false; }
     }
 }

@@ -6,7 +6,7 @@ case "${1:-}" in
     *) exit 1 ;;
 esac
 shift
-if [[ "$service" == crm-migrate && $# -eq 1 && "$1" == --local-bootstrap ]]; then service=crm-bootstrap; fi
+if [[ "$service" == crm-migrate && $# -eq 1 && ( "$1" == --local-bootstrap || "$1" == --local-workload-bootstrap ) ]]; then service=crm-bootstrap; fi
 fail() {
     local correlation
     IFS= read -r correlation < /proc/sys/kernel/random/uuid
@@ -32,7 +32,13 @@ if [[ "$service" == crm-bootstrap ]]; then
     export LocalBootstrap__MigratorSecretFile="$migrator_file"
     export LocalBootstrap__ApplicationSecretFile="$application_file"
     unset value migrator_file application_file LOCAL_BOOTSTRAP_ADMIN_CONNECTION_FILE LOCAL_BOOTSTRAP_MIGRATOR_SECRET_FILE LOCAL_BOOTSTRAP_APPLICATION_SECRET_FILE
-    exec dotnet "$assembly" --local-bootstrap
+    if [[ -n ${LocalBootstrap__WorkloadSecretDirectory:-} ]]; then
+        for role in discovery approval proof reconcile prepare dispatch restart; do
+            read_secret "$LocalBootstrap__WorkloadSecretDirectory/crm_${role}_password"
+        done
+        unset value role
+    fi
+    exec dotnet "$assembly" "$1"
 fi
 # Do not allow .NET command-line configuration to replace the mounted file.
 [[ $# -eq 0 ]] || fail

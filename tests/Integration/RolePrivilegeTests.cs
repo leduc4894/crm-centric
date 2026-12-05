@@ -11,6 +11,24 @@ public sealed class RolePrivilegeTests : IAsyncLifetime
     public Task DisposeAsync() => database.DisposeAsync();
 
     [Fact]
+    public async Task Application_cannot_enroll_or_use_an_operator_provisioning_scope()
+    {
+        Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);
+        await using var connection = new NpgsqlConnection(database.AdminConnectionString);
+        await connection.OpenAsync();
+        await using var check = new NpgsqlCommand("""
+            SELECT to_regprocedure('platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)') IS NOT NULL
+              AND NOT has_function_privilege(@app,'platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid)','EXECUTE')
+              AND NOT has_table_privilege(@app,'integration.operator_provision_scopes','SELECT,INSERT,UPDATE,DELETE')
+            """, connection);
+        check.Parameters.AddWithValue("app", database.ApplicationRole);
+        Assert.Equal(true, await check.ExecuteScalarAsync());
+        await PostgresFixture.ExecuteAsync(connection,$"GRANT EXECUTE ON FUNCTION platform.operator_provision_intent(uuid,uuid,uuid,bytea,uuid) TO {PostgresFixture.Quote(database.ApplicationRole)}");
+        var validation = await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole);
+        Assert.NotEqual(0, validation.ExitCode);
+    }
+
+    [Fact]
     public async Task Application_has_only_readiness_privileges()
     {
         Assert.Equal(0, (await MigratorProcess.RunAsync(database.MigrationConnectionString, database.ApplicationRole)).ExitCode);

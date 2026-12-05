@@ -39,3 +39,15 @@ backup, bảo toàn tính toàn vẹn và kiểm tra khả năng restore trướ
 Audit không thay thế đối chiếu trạng thái sau sự cố hay một restore drill thực tế.
 
 Các cập nhật role/status membership lấy advisory lock theo tenant trước khi xác minh actor, rồi ghi thay đổi và audit cùng transaction. Thu hồi chờ request đã được xác minh và giữ khóa hoàn tất; request sau khi thu hồi commit bị từ chối. Deadlock hoặc serialization failure được rollback toàn bộ và thử lại tối đa hai lần trước khi commit; kết quả commit không chắc chắn không được tự thử lại. Các đường ghi tương lai phải tuân theo cùng giao thức khóa.
+
+### Roll back an empty installation provenance migration
+
+With installation work paused, downgrade from `20261201016000_ManifestProvenance` to `20261201015000_StageManifestRelease` only while the proof table is empty. The migration preserves the prior staging grantees by role OID and restores EXECUTE only to a prior grantee that still holds a direct wrapper EXECUTE grant. Populated proof history requires a forward fix.
+
+A database originally upgraded by the migration in commit `3930d1f` has no `integration.staging_rollback_roles` inventory. For that historical case, independently verify the runtime role against the previous release configuration and current authorization records. After the EF downgrade, execute the following in psql as the staging-function owner with `prior_runtime_role` set to that role name. The role receives only EXECUTE on the exact legacy function. Verify that the first result is true and the PUBLIC result is false before resuming work.
+
+```sql
+SELECT format('GRANT EXECUTE ON FUNCTION platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid) TO %I', :'prior_runtime_role') \gexec
+SELECT has_function_privilege(:'prior_runtime_role','platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)','EXECUTE') AS runtime_execute,
+       has_function_privilege('public','platform.stage_manifest_release(uuid,uuid,bytea,jsonb,text,text,uuid)','EXECUTE') AS public_execute;
+```

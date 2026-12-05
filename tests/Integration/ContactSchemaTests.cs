@@ -85,22 +85,28 @@ public sealed class ContactSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Rollback_is_allowed_when_empty_and_rejected_when_contact_data_exists()
     {
-        var migrator = context.GetService<IMigrator>();
-        await migrator.MigrateAsync(Previous);
-        Assert.Equal(DBNull.Value, await Sql(owner, "SELECT to_regclass('crm.contacts')::text"));
-        await migrator.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
-        await using var app = new NpgsqlConnection(db.ApplicationConnectionString);
-        await app.OpenAsync();
-        await using (var tx = await app.BeginTransactionAsync())
+        var legacy = new PostgresFixture();
+        await legacy.InitializeAsync();
+        try
         {
-            await Sql(app, "SELECT set_config('crm.tenant_id',$1,true)", tenant.ToString());
-            await Sql(app, "INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,gen_random_uuid(),'Name')", tenant);
-            await tx.CommitAsync();
+            await using var legacyOwner = new NpgsqlConnection(legacy.MigrationConnectionString);
+            await legacyOwner.OpenAsync();
+            await using var legacyContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(legacyOwner,
+                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            var migrator = legacyContext.GetService<IMigrator>();
+            await migrator.MigrateAsync(Previous);
+            await Sql(legacyOwner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", tenant);
+            await migrator.MigrateAsync("20261127000000_ContactFoundation");
+            await migrator.MigrateAsync(Previous);
+            Assert.Equal(DBNull.Value, await Sql(legacyOwner, "SELECT to_regclass('crm.contacts')::text"));
+            await migrator.MigrateAsync("20261127000000_ContactFoundation");
+            await Sql(legacyOwner, "SELECT set_config('crm.tenant_id',$1,false)", tenant.ToString());
+            await Sql(legacyOwner, "INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,gen_random_uuid(),'Name')", tenant);
+            var ex = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Previous));
+            Assert.Equal(PostgresErrorCodes.RaiseException, ex.SqlState);
+            Assert.Contains("forward fix", ex.MessageText);
         }
-        var ex = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Previous));
-        Assert.Equal(PostgresErrorCodes.RaiseException, ex.SqlState);
-        Assert.Contains("forward fix", ex.MessageText);
+        finally { await legacy.DisposeAsync(); }
     }
     private static Task<Guid> Append(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid tenantId, Guid contactId) =>
         ContactMutationJournal.AppendAsync(connection, transaction, tenantId, contactId,
@@ -262,8 +268,18 @@ public sealed class ContactSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Premigration_validation_allows_previous_schema_without_weakening_postmigration_checks()
     {
-        await context.GetService<IMigrator>().MigrateAsync(Previous);
-        await DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default);
+        var legacy = new PostgresFixture();
+        await legacy.InitializeAsync();
+        try
+        {
+            await using var legacyOwner = new NpgsqlConnection(legacy.MigrationConnectionString);
+            await legacyOwner.OpenAsync();
+            await using var legacyContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(legacyOwner,
+                p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+            await legacyContext.GetService<IMigrator>().MigrateAsync(Previous);
+            await DatabaseRoleGrants.ValidateAsync(legacyOwner, legacy.ApplicationRole, default);
+        }
+        finally { await legacy.DisposeAsync(); }
     }
 
 }

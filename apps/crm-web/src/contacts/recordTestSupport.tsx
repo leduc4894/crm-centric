@@ -10,7 +10,7 @@ export const data = { id, displayName: 'Demo', version: 1, createdAt: '2026-01-0
 export const page = (items: unknown[] = [], nextCursor: string | null = null) => Response.json({ items, nextCursor });
 export const record = (version = 1) => Response.json({ ...data, version }, { headers: { ETag: '"v' + version + '"' } });
 export const field = { id: itemId, key: 'amount', displayName: 'Amount', dataType: 'number', required: false, version: 1 };
-export const entry = { id: itemId, contactId: id, occurredAt: '2026-01-01', source: 'remote.module', type: 'remote.event', inboxId: id, summary: '<script>alert(1)</script>' };
+export const entry = { id: itemId, contactId: id, occurredAt: '2026-01-01T00:00:00Z', source: 'remote.module', type: 'remote.event', inboxId: id, summary: '<script>alert(1)</script>' };
 export function setup(handler: (req: Request, path: string) => Response | Promise<Response | undefined> | undefined, inspect?: (scope: ReturnType<typeof useContactQueryScope>) => void) {
   const calls: Request[] = [];
   vi.stubGlobal('fetch', async (req: Request) => {

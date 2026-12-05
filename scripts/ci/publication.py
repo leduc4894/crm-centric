@@ -11,6 +11,7 @@ import json
 import os
 import re
 from scripts.ci.summary import ReportError, parse_cases
+from scripts.ci import summary as summary_module
 
 
 def integer(value):
@@ -93,6 +94,40 @@ def correlation():
     return str(uuid.uuid4())
 
 
+# This pin prevents accidental disclosure when the public coverage inventory
+# changes. It is candidate-controlled and is not an independent trust anchor.
+PUBLIC_COVERAGE_SHA256 = '24abb0640497131bf7a1bbac9fc35e5f6892e100a3845f564cf35c53e6ae35c7'
+_REDACTED_PREFIX = 'ci-redacted-case-'
+
+def public_coverage_policy():
+    try:
+        data=summary_module.POLICY_PATH.read_bytes()
+        if len(data)>1024*1024 or hashlib.sha256(data).hexdigest()!=PUBLIC_COVERAGE_SHA256:raise ReportError()
+        policy=json.loads(data,object_pairs_hook=summary_module._object)
+        if not isinstance(policy,dict) or not isinstance(policy.get('suites'),dict):raise ReportError()
+        for rule in policy['suites'].values():
+            required=rule['required']
+            if (not isinstance(required,list) or any(not isinstance(x,str) or not x or x.startswith(_REDACTED_PREFIX) for x in required)
+                    or len(set(required))!=len(required)):raise ReportError()
+        return policy
+    except ReportError:raise
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):raise ReportError() from None
+
+def public_suite_cases(name,cases,policy,require_coverage=True):
+    try:
+        if name not in policy['suites'] or not isinstance(cases,list):raise ReportError()
+        if require_coverage:summary_module.validate_coverage(name,cases,policy)
+        ids=[case['id'] for case in cases]
+        if (len(ids)!=len(set(ids)) or any(not isinstance(x,str) or not x for x in ids)
+                or any(case['outcome'] not in ('passed','failed') for case in cases)):raise ReportError()
+        required=set(policy['suites'][name]['required'])
+        safe=[{'id':case['id'] if case['id'] in required else f'{_REDACTED_PREFIX}{index:08d}',
+               'outcome':case['outcome']} for index,case in enumerate(cases)]
+        if require_coverage:summary_module.validate_coverage(name,safe,policy)
+        return safe
+    except ReportError:raise
+    except (TypeError,KeyError,AttributeError):raise ReportError() from None
+
 def normalized_report(raw,parsed,expected,mode="hardening"):
     """Return a new bounded schema; never mutate or return the parsed input."""
     job=parsed.job;status=parsed.status
@@ -107,10 +142,10 @@ def normalized_report(raw,parsed,expected,mode="hardening"):
         value=os.environ.get(variable,'local')
         if not re.fullmatch('[A-Za-z0-9_.+-]{1,128}',value): raise ReportError()
         tools[key]=value
-    suites=[]
+    policy=public_coverage_policy();suites=[]
     for suite in raw['suites']:
         cases=parse_cases(suite['format'],suite['report']) if 'format' in suite else suite['tests']
-        suites.append({'name':suite['name'],'tests':[{'id':case['id'],'outcome':case['outcome']} for case in cases]})
+        suites.append({'name':suite['name'],'tests':public_suite_cases(suite['name'],cases,policy)})
     allowed_reasons={'CI_JOB_COMPLETE','CI_JOB_FAILED','CI_COMMAND_FAILED','CI_COMMAND_TIMEOUT',
         'CI_COMMAND_CANCELLED','CI_PREREQUISITE_MISSING','CI_TOOLCHAIN_MISMATCH','CI_JOB_INPUT_INVALID',
         'CI_CANDIDATE_UNAVAILABLE','CI_IMAGE_EVIDENCE_INCOMPLETE','CI_SCAN_INCOMPLETE','CI_SCAN_FINDINGS',

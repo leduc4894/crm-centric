@@ -133,7 +133,7 @@ class AggregateTests(unittest.TestCase):
                     result.append(parse_report('normalized',path,IDENTITY,mode='mvp'))
                 return result
             needs=dict.fromkeys(INVENTORY,'success')
-            with patch('scripts.ci.summary.POLICY_PATH',policy):
+            with patch('scripts.ci.summary.POLICY_PATH',policy),patch('scripts.ci.publication.PUBLIC_COVERAGE_SHA256',hashlib.sha256(policy.read_bytes()).hexdigest()):
                 self.assertTrue(aggregate(needs,summaries(data),IDENTITY).success)
                 path=root/'backend.json'
                 self.assertEqual(complete('backend',path,{'gate':{'outcome':'success'}},IDENTITY,mode='mvp'),'CI_JOB_COMPLETE')

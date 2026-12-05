@@ -49,7 +49,8 @@ public sealed class ContainerImages : IAsyncLifetime
 
     public static Task<Capture> Docker(params string[] args) => Docker(true, args);
     public static Task<Capture> Docker(bool requireSuccess, params string[] args) => Docker(requireSuccess, args, null);
-    public static async Task<Capture> Docker(bool requireSuccess, string[] args, IReadOnlyDictionary<string, string>? fixtureSecretFiles)
+    public static async Task<Capture> Docker(bool requireSuccess, string[] args, IReadOnlyDictionary<string, string>? fixtureSecretFiles,
+        IReadOnlyDictionary<string, string>? processEnvironment = null)
     {
         var evidence = Environment.GetEnvironmentVariable("CI_IMAGE_EVIDENCE") is not null && args[0] == "run";
         var fixtureSecrets = evidence ? FixtureSecretValues(args, fixtureSecretFiles) : Array.Empty<string>();
@@ -60,6 +61,8 @@ public sealed class ContainerImages : IAsyncLifetime
         if (args[0] == "run" && owner is not null)
             args = new[] { "run", "--label", "io.crm-centric.ci-owner=" + owner }.Concat(args.Skip(1)).ToArray();
         var start = new ProcessStartInfo("docker") { WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        if (processEnvironment is not null)
+            foreach (var (key, value) in processEnvironment) start.Environment[key] = value;
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();

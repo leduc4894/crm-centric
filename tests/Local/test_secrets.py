@@ -32,6 +32,23 @@ class SecretStateTests(unittest.TestCase):
             self.assertNotIn(before[key].decode(), manifest)
         self.assertEqual(6, len({before[k] for k in before if k.endswith('_password')}))
 
+    def test_workload_credentials_are_separate_and_stable(self):
+        state = self.module.ensure_workload_secret_state(self.path, 'crm-test', False)
+        roles = ('discovery', 'approval', 'proof', 'reconcile', 'prepare', 'dispatch', 'restart')
+        passwords = set()
+        for suffix in roles:
+            role = 'crm_' + suffix
+            password = state.files[role + '_password'].read_bytes()
+            self.assertTrue(state.files[role + '_connection'].read_bytes().endswith(
+                b'Username=' + role.encode() + b';Password=' + password))
+            passwords.add(password)
+        self.assertEqual(len(roles), len(passwords))
+        self.assertEqual(14, len(state.files))
+        self.module.ensure_workload_secret_state(self.path, 'crm-test', True)
+        state.files['crm_proof_password'].unlink()
+        with self.assertRaisesRegex(Exception, 'LOCAL_SECRET_STATE_MISMATCH'):
+            self.module.ensure_workload_secret_state(self.path, 'crm-test', True)
+
     def test_existing_volume_missing_or_changed_state_fails_without_rewrite(self):
         with self.assertRaisesRegex(Exception, 'LOCAL_SECRET_STATE_MISMATCH'):
             self.module.ensure_secret_state(self.path, 'crm-test', True)

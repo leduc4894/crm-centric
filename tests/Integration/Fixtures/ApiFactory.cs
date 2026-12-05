@@ -3,10 +3,11 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Integration.Fixtures;
 
-public sealed class ApiFactory(IReadOnlyDictionary<string, string?> configuration)
+public sealed class ApiFactory(IReadOnlyDictionary<string, string?> configuration, Action<IServiceCollection>? configureServices = null)
     : WebApplicationFactory<Program>
 {
     private static readonly string TestCursorKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -14,6 +15,7 @@ public sealed class ApiFactory(IReadOnlyDictionary<string, string?> configuratio
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        if (configureServices is not null) builder.ConfigureServices(configureServices);
         builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ContactCursor:SigningKey"] = TestCursorKey,

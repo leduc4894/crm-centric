@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration.Fixtures;
@@ -24,7 +26,21 @@ public sealed class ComposeFixture : IAsyncDisposable
     public record Result(int ExitCode, string Output)
     {
         public string SafeDiagnostic => string.Join(", ", Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
-        { try { using var json = JsonDocument.Parse(line); return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("reasonToken", out var token) && token.ValueKind == JsonValueKind.String ? token.GetString() : "status"; } catch (JsonException) { return "non-json diagnostic"; } }));
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                    json.RootElement.EnumerateObject().Count(property => property.NameEquals("reasonToken")) != 1 ||
+                    !json.RootElement.TryGetProperty("reasonToken", out var token) || token.ValueKind != JsonValueKind.String) return "status";
+                var value = token.GetString();
+                return value is "LOCAL_START_TIMEOUT" or "LOCAL_CONFIGURATION_INVALID" or "LOCAL_PORT_CONFLICT"
+                    or "LOCAL_PREREQUISITE_MISSING" or "LOCAL_BOOTSTRAP_FAILED" or "LOCAL_MIGRATION_FAILED"
+                    or "LOCAL_IDP_NOT_READY" or "LOCAL_REALM_DRIFT" or "LOCAL_SECRET_STATE_MISMATCH"
+                    or "LOCAL_LIFECYCLE_BUSY" or "LOCAL_SMOKE_FAILED" ? value : "status";
+            }
+            catch (JsonException) { return "non-json diagnostic"; }
+        }));
     }
     public static void Success(Result result, string stage = "operation")
     {
@@ -39,6 +55,7 @@ public sealed class ComposeFixture : IAsyncDisposable
                     {
                         using var json = JsonDocument.Parse(line);
                         if (json.RootElement.ValueKind == JsonValueKind.Object
+                            && json.RootElement.EnumerateObject().Count(property => property.NameEquals("reasonToken")) == 1
                             && json.RootElement.TryGetProperty("reasonToken", out var reason)
                             && reason.ValueKind == JsonValueKind.String
                             && reason.ValueEquals("LOCAL_START_TIMEOUT")) timeout = true;
@@ -186,6 +203,15 @@ public sealed class ComposeFixture : IAsyncDisposable
         Captured.Add(await output + await error);
         Assert.True(process.ExitCode == 0, "Private SQL operation failed.");
     }
+    internal static string[] ExpectedMigrationIds()
+    {
+        using var db = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused").Options);
+        return db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+    }
+    internal static bool MigrationHistoryMatches(IEnumerable<string> actual) =>
+        ExpectedMigrationIds().SequenceEqual(actual.Order(StringComparer.Ordinal));
+
     public async Task Ready()
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -194,7 +220,9 @@ public sealed class ComposeFixture : IAsyncDisposable
         Success(await Command("smoke"));
         foreach (var s in new[] { "crm-db", "idp-db", "crm-api", "keycloak" }) Assert.Equal("healthy", (await Inspect(s)).GetProperty("State").GetProperty("Health").GetProperty("Status").GetString());
         foreach (var s in new[] { "crm-bootstrap", "crm-migrate" }) Assert.Equal(0, (await Inspect(s)).GetProperty("State").GetProperty("ExitCode").GetInt32());
-        Assert.Equal("17", await Sql("SELECT count(*) FROM platform.\"__EFMigrationsHistory\""));
+        var history = await Sql("SELECT \"MigrationId\" FROM platform.\"__EFMigrationsHistory\" ORDER BY \"MigrationId\" COLLATE \"C\"");
+        Assert.True(MigrationHistoryMatches(history.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+            "COMPOSE_MIGRATION_HISTORY_MISMATCH correlationId=" + Guid.NewGuid().ToString("N"));
         Assert.Equal("5", await Sql("SELECT count(*) FROM platform.\"__EFMigrationsHistory\" WHERE \"MigrationId\" IN ('20261108144703_InitialPlatformInfrastructure', '20261116000000_TenantFoundation', '20261118000000_TenantLifecycle', '20261118010000_VerifiedStaffBindings', '20261126000000_Invitations')"));
     }
     public async ValueTask DisposeAsync()

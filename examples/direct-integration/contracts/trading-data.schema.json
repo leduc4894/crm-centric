@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic trading threshold data",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "email",
+    "lot"
+  ],
+  "properties": {
+    "email": {
+      "type": "string",
+      "format": "email"
+    },
+    "lot": {
+      "type": "number"
+    }
+  }
+}

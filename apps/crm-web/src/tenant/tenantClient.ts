@@ -1,45 +1,56 @@
-export interface Tenant { readonly id: string; readonly name: string; readonly status: 'active' | 'suspended' }
-export interface TenantPage { readonly items: Tenant[]; readonly nextCursor: string | null }
+import type { components } from '@crm-centric/crm-client';
+
+type Organization = components['schemas']['DefaultOrganization'];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class TenantError extends Error {
-  readonly correlationId: string;
-  constructor(readonly reasonToken: string, readonly status?: number) {
-    const correlationId = crypto.randomUUID();
-    super(`${reasonToken} ${correlationId}`); this.correlationId = correlationId; this.name = 'TenantError';
+  constructor(readonly reasonToken: string, readonly status?: number, readonly correlationId: string = crypto.randomUUID()) {
+    super(`${reasonToken} ${correlationId}`);
+    this.name = 'TenantError';
   }
 }
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const validCursor = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 2048 && ![...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
-function validPage(value: unknown): value is TenantPage {
+
+function validOrganization(value: unknown): value is Organization {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const page = value as Record<string, unknown>;
-  if (Object.keys(page).some((key) => key !== 'items' && key !== 'nextCursor') || !Array.isArray(page.items) || !(page.nextCursor === null || validCursor(page.nextCursor))) return false;
-  return page.items.every((v: unknown) => {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-    const item = v as Record<string, unknown>;
-    return Object.keys(item).every((key) => ['id', 'name', 'status'].includes(key)) && typeof item.id === 'string' && uuid.test(item.id) && typeof item.name === 'string' && [...item.name].length >= 1 && [...item.name].length <= 200 && (item.status === 'active' || item.status === 'suspended');
-  });
+  const item = value as Record<string, unknown>;
+  return Object.keys(item).every(key => ['id', 'name', 'status'].includes(key)) &&
+    typeof item.id === 'string' && uuid.test(item.id) && item.status === 'active' &&
+    typeof item.name === 'string' && item.name.length > 0 && [...item.name].length <= 200;
 }
-export async function listTenants(accessToken: string, cursor?: string, signal?: AbortSignal): Promise<TenantPage> {
-  if (!accessToken || (cursor !== undefined && !validCursor(cursor))) throw new TenantError('WEB_TENANT_CONTRACT_INVALID');
+
+async function problem(response: Response) {
+  const payload: unknown = await response.json().catch(() => null);
+  const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+  const id = [body.correlationId, response.headers.get('X-Correlation-Id')].find(
+    (value): value is string => typeof value === 'string' && (uuid.test(value) || /^[0-9a-f]{32}$/i.test(value))
+  );
+  let reason = 'WEB_TENANT_API_ERROR';
+  if (response.status === 401) reason = 'WEB_TENANT_UNAUTHORIZED';
+  if (response.status === 403) reason = 'TENANT_ACCESS_DENIED';
+  if (response.status === 503 && (body.reasonToken === 'DEFAULT_ORGANIZATION_CONFIGURATION_INVALID' || body.reasonToken === 'IDENTITY_STORE_UNAVAILABLE')) reason = body.reasonToken;
+  return new TenantError(reason, response.status, id);
+}
+
+export async function getDefaultOrganization(accessToken: string, signal?: AbortSignal): Promise<Organization> {
+  if (!accessToken) throw new TenantError('WEB_TENANT_UNAUTHORIZED', 401);
   const controller = new AbortController();
   let timedOut = false;
   const abort = () => controller.abort();
-  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  signal?.throwIfAborted();
   signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 10_000);
   try {
-    const url = cursor === undefined ? '/api/v1/tenants' : `/api/v1/tenants?${new URLSearchParams({ cursor })}`;
-    const response = await fetch(url, { method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, credentials: 'omit', redirect: 'error', signal: controller.signal });
-    if (response.status === 401) throw new TenantError('WEB_TENANT_UNAUTHORIZED', 401);
-    if (!response.ok) throw new TenantError('WEB_TENANT_API_ERROR', response.status);
-    let page: unknown;
-    try { page = await response.json(); } catch { throw new TenantError('WEB_TENANT_CONTRACT_INVALID'); }
-    if (!validPage(page)) throw new TenantError('WEB_TENANT_CONTRACT_INVALID');
-    return page;
+    const response = await fetch('/api/v1/organization/default', {
+      method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: controller.signal
+    });
+    if (!response.ok) throw await problem(response);
+    const value: unknown = await response.json().catch(() => null);
+    if (response.status !== 200 || !validOrganization(value)) throw new TenantError('WEB_TENANT_CONTRACT_INVALID');
+    return value;
   } catch (error) {
     if (timedOut) throw new TenantError('WEB_TENANT_TIMEOUT');
-    if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    signal?.throwIfAborted();
     if (error instanceof TenantError) throw error;
     throw new TenantError('WEB_TENANT_NETWORK_ERROR');
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }

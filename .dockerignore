@@ -3,6 +3,7 @@
 !global.json
 !Directory.Build.props
 !Directory.Packages.props
+!docs/contracts/module-manifest.schema.json
 !src/
 !src/Platform.Api/
 !src/Platform.Api/Operations/

@@ -72,10 +72,19 @@ public sealed class TimelineSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Timeline_has_scoped_reads_restricted_writes_and_guarded_downgrade()
     {
-        var migrator = context.GetService<IMigrator>();
+        await using var historical = new PostgresFixture();
+        await historical.InitializeAsync();
+        await using var historicalOwner = new NpgsqlConnection(historical.MigrationConnectionString);
+        await historicalOwner.OpenAsync();
+        await using var historicalContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(historicalOwner,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = historicalContext.GetService<IMigrator>();
         await migrator.MigrateAsync(Previous);
-        await migrator.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
+        await Sql(historicalOwner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", tenant);
+        await migrator.MigrateAsync("20261127040000_TimelineEntries");
+        await migrator.MigrateAsync(Previous);
+        Assert.Equal(DBNull.Value, await Sql(historicalOwner, "SELECT to_regclass('crm.timeline_entries')::text"));
+        await migrator.MigrateAsync("20261127040000_TimelineEntries");
         var contact = Guid.NewGuid();
         var inbox = Guid.NewGuid();
         const string insert = """
@@ -109,6 +118,9 @@ public sealed class TimelineSchemaTests : IAsyncLifetime
                 () => Sql(app,insert,tenant,contact,DBNull.Value,bytes))).SqlState);
         }
         Assert.Equal(bytes,Assert.IsType<byte[]>(await Sql(app,"SELECT summary FROM crm.timeline_entries LIMIT 1")));
+        await Sql(historicalOwner,"SELECT set_config('crm.tenant_id',$1,false)",tenant.ToString());
+        await Sql(historicalOwner,"INSERT INTO crm.contacts(tenant_id,id,display_name) VALUES($1,$2,'Contact')",tenant,contact);
+        await Sql(historicalOwner,insert,tenant,contact,DBNull.Value,bytes);
         var blocked = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Previous));
         Assert.Contains("forward fix",blocked.MessageText);
     }

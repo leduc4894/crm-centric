@@ -49,6 +49,7 @@ class CompletionTests(unittest.TestCase):
 
     def test_valid_native_success_and_failure_are_republished_without_diagnostics(self):
         from unittest.mock import patch
+        import hashlib
         from scripts.ci.completion import complete
         from scripts.ci.summary import parse_report
         from test_summary import report,IDENTITY
@@ -61,7 +62,7 @@ class CompletionTests(unittest.TestCase):
                 data=report();data['status']=status
                 outcome='Passed' if status=='success' else 'Failed'
                 passed=int(status=='success');failed=1-passed
-                trx='<TestRun><Results><UnitTestResult testName="required" outcome='+quoteattr(outcome)+'><Output>'+sentinel+'</Output></UnitTestResult></Results><ResultSummary outcome="Completed"><Counters total="1" passed="'+str(passed)+'" failed="'+str(failed)+'" /></ResultSummary><Output>'+sentinel+'</Output></TestRun>'
+                trx='<TestRun><Results><UnitTestResult testName="required" outcome='+quoteattr(outcome)+'><Output>'+sentinel+'</Output></UnitTestResult><UnitTestResult testName='+quoteattr('Theory('+sentinel+')')+' outcome="Passed" /></Results><ResultSummary outcome="Completed"><Counters total="2" passed="'+str(passed+1)+'" failed="'+str(failed)+'" /></ResultSummary><Output>'+sentinel+'</Output></TestRun>'
                 data.update(raw_diagnostics=sentinel,artifacts=[sentinel],reason_token=sentinel,correlation_id=sentinel)
                 data['tools']['raw_diagnostics']=sentinel
                 data['suites']=[{'name':'local','format':'trx','report':trx,'raw_diagnostics':sentinel}]
@@ -77,7 +78,7 @@ class CompletionTests(unittest.TestCase):
                     scan['sbom']['metadata']['tools']['components'][0]['raw_diagnostics']=sentinel
                     scan['sbomSha256']=hashlib.sha256(json.dumps(scan['sbom'],sort_keys=True,separators=(',',':')).encode()).hexdigest()
                 output.write_text(json.dumps(data))
-                with patch('scripts.ci.summary.POLICY_PATH',policy):
+                with patch('scripts.ci.summary.POLICY_PATH',policy),patch('scripts.ci.publication.PUBLIC_COVERAGE_SHA256',hashlib.sha256(policy.read_bytes()).hexdigest()):
                     # Parser acceptance is deliberately insufficient for publication.
                     before=parse_report('normalized',output,IDENTITY)
                     token=complete('backend',output,{'gate':{'outcome':status}},IDENTITY)
@@ -88,7 +89,43 @@ class CompletionTests(unittest.TestCase):
                 clean=json.loads(payload)
                 self.assertEqual(token,'CI_JOB_COMPLETE' if status=='success' else 'CI_JOB_FAILED')
                 self.assertEqual(clean['artifacts'],[])
-                self.assertEqual(clean['suites'],[{'name':'local','tests':[{'id':'required','outcome':'passed' if passed else 'failed'}]}])
+                self.assertEqual(clean['suites'],[{'name':'local','tests':[{'id':'required','outcome':'passed' if passed else 'failed'},{'id':'ci-redacted-case-00000001','outcome':'passed'}]}])
+
+    def test_pre_normalized_theory_values_remain_private_across_republication(self):
+        import hashlib
+        from unittest.mock import patch
+        from scripts.ci.completion import complete
+        from scripts.ci.summary import parse_report
+        from test_summary import report,IDENTITY
+        sentinel='synthetic-pre-normalized-private-sentinel'
+        for status in ('success','failure'):
+            with self.subTest(status=status),tempfile.TemporaryDirectory() as directory:
+                root=Path(directory);output=root/'backend.json';policy=root/'policy.json'
+                policy.write_text(json.dumps({'jobs':{'backend':['local']},'suites':{'local':{'minimum':1,'required':['required']}}}))
+                data=report();data['status']=status
+                data['suites']=[{'name':'local','tests':[{'id':'required','outcome':'passed'}, {'id':'Theory('+sentinel+')','outcome':'failed' if status=='failure' else 'passed'}]}]
+                output.write_text(json.dumps(data))
+                with patch('scripts.ci.summary.POLICY_PATH',policy),patch('scripts.ci.publication.PUBLIC_COVERAGE_SHA256',hashlib.sha256(policy.read_bytes()).hexdigest()):
+                    expected=parse_report('normalized',output,IDENTITY)
+                    for _ in range(2):
+                        complete('backend',output,{'gate':{'outcome':status}},IDENTITY)
+                        self.assertNotIn(sentinel,output.read_text())
+                        self.assertEqual(expected,parse_report('normalized',output,IDENTITY))
+                ids=[x['id'] for x in json.loads(output.read_text())['suites'][0]['tests']]
+                self.assertEqual(['required','ci-redacted-case-00000001'],ids)
+
+    def test_unreviewed_policy_never_publishes_raw_identity(self):
+        from unittest.mock import patch
+        from scripts.ci.completion import complete
+        from test_summary import report,IDENTITY
+        sentinel='synthetic-unreviewed-private-sentinel'
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);output=root/'backend.json';policy=root/'policy.json'
+            policy.write_text(json.dumps({'jobs':{'backend':['local']},'suites':{'local':{'minimum':1,'required':[sentinel]}}}))
+            data=report();data['suites']=[{'name':'local','tests':[{'id':sentinel,'outcome':'passed'}]}];output.write_text(json.dumps(data))
+            with patch('scripts.ci.summary.POLICY_PATH',policy):complete('backend',output,{'gate':{'outcome':'success'}},IDENTITY)
+            self.assertNotIn(sentinel,output.read_text())
+            self.assertEqual('failure',json.loads(output.read_text())['status'])
 
     def test_security_nested_evidence_is_rebuilt_before_publication(self):
         import hashlib

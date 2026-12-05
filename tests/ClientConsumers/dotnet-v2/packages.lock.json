@@ -6,7 +6,7 @@
         "type": "Direct",
         "requested": "[2.0.0, 2.0.0]",
         "resolved": "2.0.0",
-        "contentHash": "kYib4YsvbMRwSvcYIQPQzGvo1TsEWhOYJ8/iJxY+DAuCkV35fnPXyTsc2HWJNOkPFoSeCECFBEUoxhNS4ZamrA==",
+        "contentHash": "5fCBDjeB6UTWj1SkyAJg1sZ1pibcjpmrvYY2pQD1HfQxIlkc+ZYXgRF26KsksyboH8jmuw0ptGFgySraR/20ow==",
         "dependencies": {
           "Corvus.Text.Json": "[5.8.8]",
           "Corvus.Text.Json.OpenApi.HttpTransport": "[5.8.8]"

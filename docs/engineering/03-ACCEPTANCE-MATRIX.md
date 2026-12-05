@@ -1,5 +1,7 @@
 # P0 traceability và evidence matrix
 
+> **Phạm vi hiện hành:** [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) thay yêu cầu DemoModule bằng E2E với ứng dụng ngoài độc lập qua direct connection. Các đoạn evidence lịch sử bên dưới giữ nguyên bối cảnh tại thời điểm chạy, không tạo lại prerequisite module. Các test và drill chưa chạy vẫn OPEN.
+
 > **Phạm vi CI MVP 2026-11-12:** áp dụng [quyết định Plan 4](09-WAVE-0-CI-MVP-SCOPE.md). W0P4 cũ có mục chuyển sang hardening; không suy diễn Wave 0 hoặc P0 đã pass. Các invariant và RT-* trong bảng vẫn giữ nguyên.
 
 **Contract tested** chỉ nghĩa shape/fixture đã kiểm tra. Các `RT-*` là acceptance test ID; một số phần đã có executable tests như evidence bên dưới, nhưng các ID vẫn OPEN cho tới khi đủ phạm vi. Gate chung: tenant isolation ở API+SQL/RLS+worker+replay.
@@ -11,13 +13,13 @@
 | US-03 contacts | CRUD/ETag/filter/paging; tenant+version predicate | If-Match/error/body negatives | RT-CRM-01 concurrent update/soft-delete/audit; RT-PERF-01 50k+50 users p95 | 2 / runtime OPEN |
 | US-04 tags/fields | typed values, tenant constraints | OpenAPI validation | RT-CRM-02 cross-tenant/type/normalization/concurrency | 2 / runtime OPEN |
 | US-05 timeline | unique tenant/contact/inbox/kind, provenance | data model/API shape | RT-EVT-01 duplicate/reorder/crash timeline | 2→3 / OPEN |
-| US-06 install | manifest v2, publisher trust, hash/scopes approval, SSRF | descriptors/sample/hash pins/legacy reject | RT-MOD-01 signature/challenge/approval race; RT-SSRF-01 DNS/redirect/schema/action/private allowlist | 3 / runtime OPEN |
-| US-07 ingest | bound credential, commit before ACK, raw hash conflict | HMAC known-answer/tampering, envelope/headers | RT-HOOK-01 rotation/window/mismatch; RT-EVT-02 100 concurrent duplicates; RT-EVT-03 two installs same ID; RT-EVT-04 commit/ACK failure | 3 / runtime OPEN |
+| US-06 connection | tenant-scoped connection, credentials, catalog, endpoint an toàn | direct connection contract và focused runtime tests | RT-CONN-01 authorization/lifecycle/races; RT-SSRF-01 DNS/redirect/endpoint policy | 3 / E2E OPEN |
+| US-07 ingest | credential gắn connection, commit trước ACK, raw hash conflict | HMAC known-answer/tampering, direct event contract | RT-HOOK-01 rotation/window/mismatch; RT-EVT-02 100 concurrent duplicates; RT-EVT-03 two connections same ID; RT-EVT-04 commit/ACK failure | 3 / end-to-end OPEN |
 | US-08 automation | bounded DSL, stable IDs, explicit trigger/action installations, typed external refs | DSL type/depth/binding negatives, API paths | RT-AUTO-01 semantics/quota; RT-AUTO-02 crash/revision/pause/loop; RT-ACTION-01 one receiver effect; RT-LINK-01 same ID/different entityType + two destinations + subject mismatch | 4 / runtime OPEN |
 | US-09 outage/retry | durable queues, DLQ replay same identity | replay API/protocol design | RT-REC-01 offline 30min/reconnect; RT-REC-02 two workers/lease/crash after send | 3→5 / OPEN |
-| US-10 disable | stop new sends, revoke, preserve in-flight/history | lifecycle/API design | RT-MOD-02 disable/uninstall/reactivate/cache invalidation | 3→4 / OPEN |
-| US-11 UI extension | SSO, authorized panel, tenant cache key | panel schema/hash, descriptors | RT-PANEL-01 cross-tenant/cache/revoke/XSS/timeout; RT-SSO-01 | 3→5 / runtime OPEN |
-| US-12 remote demo | independent process/DB/network, registry only | complete module fixtures | RT-E2E-01 install→SSO→link→event→tag+echo→duplicate→outage→disable without Core change | 5 / OPEN |
+| US-10 lifecycle | disable/retire connection, preserve accepted work/history | direct lifecycle and retirement tests | RT-CONN-02 disable/reactivate/retire, races and recovery | 3→4 / full E2E OPEN |
+| US-11 UI extension | phạm vi panel/SSO ngoài cần quyết định riêng; không là direct-connection prerequisite | legacy panel fixtures | test bảo mật/tenant nếu phạm vi được chọn | scope OPEN |
+| US-12 direct E2E | ứng dụng ngoài độc lập qua network/API, không shared DB/Core reference hoặc manifest bắt buộc | focused direct integration tests; remote receiver smoke only, chưa có CRM-to-app remote E2E | RT-E2E-01 connect→signed event→durable receipt→downstream result; duplicate, tenant isolation, outage/recovery và lifecycle | 5 / OPEN |
 | NFR audit/errors | transaction audit, safe Problem/trace | all operation errors use Problem shape | RT-OBS-01 reason/correlation, no secret/PII, runtime audit | all / runtime OPEN |
 | NFR DR/migration | RPO≤15min/RTO≤4h, expand-contract, replay | runbook/ADR migration | RT-DR-01 restore/reconcile; RT-MIG-01 prior-fixture upgrade/rollback | 5 / OPEN |
 
@@ -265,3 +267,11 @@ previous benchmark harness did not enforce full pages. See the
 passed all five non-security jobs with zero skipped tests on merge
 `fdfd10a92ff3255cff750599591f0b8c60f799ce` (tree equal to `1e78b78`).
 Security and aggregate failed; security remains deferred, not cleared.
+
+## Wave 2.5 default organization checkpoint
+
+Local candidate `1709a76` passed two Chromium scenarios against real Keycloak and isolated PostgreSQL. Owner and staff opened contacts without selecting a tenant, a user with only another membership was denied, and a revoked staff member lost a visible draft after revalidation. The configuration-error rollback rehearsal restored access and reconciled tenant, membership and contact inventory. Focused API/isolation tests passed 48/48, frontend tests 35/35 and contract tests 1/1. Generated SDK freshness and packaged consumers passed. The actual-base compatibility gate stopped at SECURITY_REVIEW_REQUIRED. Security remains FAIL/deferred. Hosted CI, remote DemoModule E2E, concurrent duplicate, deployment isolation, outage/recovery and restore drills remain unverified for this candidate. Wave 2 and P0 remain OPEN. See the [commands and remaining work](../handoff/2026-12-01-wave-2-5-browser-handoff.md).
+
+## Wave 3 Plan 6 local checkpoint
+
+Candidate source `63ff6983` adds independent Trading/LMS examples and focused local CRM integration. The [evidence](26-WAVE-3-PLAN-6-EVIDENCE.md) records test results, fixture boundaries and remaining gates. The Plan 5 reviewed-breaking source pin does not cover this candidate; no fresh compatibility or independent security review is claimed. Remote independent-application E2E, production receiver continuity/attestation and coordinated restore remain OPEN; Wave 3 and P0 remain OPEN. Full suite and hosted CI are planned for Plan 7.

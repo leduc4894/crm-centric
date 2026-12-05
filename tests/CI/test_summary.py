@@ -88,6 +88,19 @@ class SummaryTests(unittest.TestCase):
                                    "test_pass (mod.C.test_pass) ... skipped 'missing prerequisite'")):
             with self.assertRaises(ReportError): validate_simulation(bad,policy)
 
+    def test_gitless_simulation_skips_never_authorize_real_suite_skips(self):
+        policy = json.loads(Path('tools/ci/coverage.json').read_text())
+        names = (
+            'test_direct_contract_review.DirectContractReviewTests.test_evaluator_runs_all_phases_and_labels_breaking',
+            'test_direct_contract_review.DirectContractReviewTests.test_evaluator_refuses_unreviewed_changes_and_failed_consumers',
+            'test_direct_sdk_generation.DirectSdkGenerationTests.test_canonical_generation_hides_unsafe_typed_operation_and_keeps_v1',
+        )
+        self.assertTrue(set(names) <= set(policy['simulation_skips']))
+        real_policy = {'suites': {'contract': {'minimum': 1, 'required': []}}}
+        for name in names:
+            with self.subTest(name=name), self.assertRaises(ReportError):
+                validate_coverage('contract', [{'id': name, 'outcome': 'skipped'}], real_policy)
+
     def test_native_parsers_reject_empty_partial_and_skipped_reports(self):
         from scripts.ci.summary import parse_cases
         trx='<TestRun><Results><UnitTestResult testName="required" outcome="Passed" /></Results><ResultSummary><Counters total="1" passed="1" failed="0" /></ResultSummary></TestRun>'

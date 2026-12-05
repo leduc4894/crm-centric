@@ -12,6 +12,45 @@ from unittest.mock import patch
 from scripts.ci.jobs import JobError, execute
 
 class ProcessTests(unittest.TestCase):
+    def test_timeout_emits_only_allowlisted_stage_without_command_arguments(self):
+        import contextlib, io, json
+        from unittest.mock import Mock
+        process=Mock(); process.communicate.side_effect=[subprocess.TimeoutExpired('private-argument',.01),(b'',b'')]
+        output=io.StringIO()
+        with patch('scripts.ci.jobs.subprocess.Popen',return_value=process), patch('scripts.ci.jobs.stop_process_group') as stop, contextlib.redirect_stdout(output):
+            with self.assertRaises(JobError) as caught: execute(['dotnet','test','private-argument'],timeout=.01)
+        self.assertEqual('CI_COMMAND_TIMEOUT',caught.exception.token)
+        self.assertEqual({'reasonToken':'CI_COMMAND_TIMEOUT','commandStage':'dotnet-test'},json.loads(output.getvalue()))
+        self.assertNotIn('private-argument',output.getvalue()); stop.assert_called_once_with(process)
+
+    def test_native_suite_passes_explicit_timeout(self):
+        from scripts.ci.jobs import native_suite
+        with tempfile.TemporaryDirectory() as directory, patch('scripts.ci.jobs.execute') as run:
+            native_suite(['dotnet','test'],[],'backend','trx',Path(directory)/'missing',timeout=6600)
+        run.assert_called_once_with(['dotnet','test'],env=None,timeout=6600)
+
+    def test_integration_dispatch_preserves_filters_and_limits_only_backend(self):
+        from scripts.ci.jobs import run_integration_native_suite
+        with tempfile.TemporaryDirectory() as directory, patch('scripts.ci.jobs.native_suite') as run:
+            root=Path(directory)
+            run_integration_native_suite('backend',[],root)
+            args,kwargs=run.call_args
+            self.assertIn('Category!=Compose',args[0]);self.assertEqual(6600,kwargs['timeout'])
+            run.reset_mock();run_integration_native_suite('compose',[],root)
+            args,kwargs=run.call_args
+            self.assertIn('Category=Compose',args[0]);self.assertNotIn('timeout',kwargs)
+            with self.assertRaises(ValueError):run_integration_native_suite('other',[],root)
+
+    def test_timeout_unknown_stage_does_not_expose_output(self):
+        import contextlib, io, json
+        from unittest.mock import Mock
+        process=Mock(); process.communicate.side_effect=[subprocess.TimeoutExpired('private',.01),(b'private-output',b'private-error')]
+        output=io.StringIO()
+        with patch('scripts.ci.jobs.subprocess.Popen',return_value=process), patch('scripts.ci.jobs.stop_process_group'), contextlib.redirect_stdout(output):
+            with self.assertRaises(JobError): execute(['unknown','private'],timeout=.01)
+        self.assertEqual({'reasonToken':'CI_COMMAND_TIMEOUT','commandStage':'other'},json.loads(output.getvalue()))
+        self.assertNotIn('private',output.getvalue())
+
     def test_timeout_terminates_child_that_ignores_term(self):
         self.assert_timeout_terminates_ready_child(startup_delay=0)
 
@@ -128,7 +167,10 @@ class ProcessTests(unittest.TestCase):
                 stream = io.StringIO()
                 with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
                     with self.assertRaises(JobError): execute(command)
-                self.assertEqual({'reasonToken': 'CI_COMMAND_FAILED', 'commandStage': stage}, json.loads(stream.getvalue()))
+                expected = {'reasonToken': 'CI_COMMAND_FAILED', 'commandStage': stage}
+                if stage == 'contract-compatibility': expected['compatibilityReason'] = 'other'
+                if stage == 'plan3-aggregate-reporting': expected['plan3FailedCases'] = ['other']
+                self.assertEqual(expected, json.loads(stream.getvalue()))
                 self.assertNotIn('private', stream.getvalue())
 
     def test_reviewed_contract_break_emits_safe_run_bound_diagnostic(self):
@@ -225,6 +267,41 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['Cold_import_has_two_pkce_clients_and_canonical_discovery'],
             dotnet_failure_methods(b'Integration.KeycloakContainerTests.Cold_import_has_two_pkce_clients_and_canonical_discovery [FAIL]',b''))
 
+    def test_wave3_failures_report_reviewed_families_without_private_output(self):
+        from scripts.ci.jobs import dotnet_failure_diagnostic
+        output = (b'[xUnit.net 00:00:35.22]     Integration.DirectConnectionRetirementTests.Case(private-sentinel) [FAIL]\n'
+                  b'  Failed Integration.DirectEventReviewTests.Other [1 s]\n'
+                  b'  Failed Integration.InstallationChallengeWorkerTests.Third [1 s]\n')
+        self.assertEqual(['DIRECT_CONNECTION_RETIREMENT_TESTS_FAILED', 'DIRECT_EVENT_REVIEW_TESTS_FAILED',
+                          'INSTALLATION_CHALLENGE_WORKER_TESTS_FAILED'], dotnet_failure_diagnostic(output,b''))
+        self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(
+            b'private payload Integration.DirectEventReviewTests.Noise [FAIL]',b''))
+        self.assertEqual(['DIRECT_ACTION_CATALOG_TESTS_FAILED'], dotnet_failure_diagnostic(
+            b'\x1b[31m  Failed Integration.DirectActionCatalogTests.Valid_case [25 ms]\x1b[0m',b''))
+        for spoof in (b'Failed Integration.DirectEventReviewTestsExtra.Noise [1 s]',
+                      b'  Error Message: Integration.DirectEventReviewTests.Noise [FAIL]',
+                      b'  Failed Integration.DirectEventReviewTests.Noise private-sentinel [1 s]',
+                      b'[xUnit.net 00:01] Integration.DirectEventReviewTests.Noise private-sentinel [FAIL]'):
+            self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(spoof,b''))
+
+    def test_wave3_diagnostics_are_bounded_fixed_and_keep_failure(self):
+        import contextlib, io, json
+        from scripts.ci.jobs import dotnet_failure_diagnostic, execute, JobError
+        output=(b'private-prefix\n' + b'x'*1000000 + b'\n'
+                + b'  Failed Integration.DirectEventReviewTests.Case(private-sentinel) [1 m 12 s]\n')
+        self.assertEqual(['DIRECT_EVENT_REVIEW_TESTS_FAILED'],dotnet_failure_diagnostic(b'',output))
+        process=unittest.mock.Mock(returncode=1)
+        process.communicate.return_value=(output,b'')
+        stream=io.StringIO()
+        with contextlib.redirect_stdout(stream),patch('scripts.ci.jobs.subprocess.Popen',return_value=process):
+            with self.assertRaises(JobError) as caught:execute(['dotnet','test','private-command'])
+        self.assertEqual('CI_COMMAND_FAILED',caught.exception.token)
+        diagnostic=json.loads(stream.getvalue())
+        self.assertEqual(['DIRECT_EVENT_REVIEW_TESTS_FAILED'],diagnostic['dotnetTests'])
+        self.assertEqual(['OTHER'],diagnostic['dotnetMethods'])
+        self.assertNotIn('private-sentinel',stream.getvalue())
+        self.assertNotIn('private-command',stream.getvalue())
+
     def test_compose_failure_reports_only_allowlisted_test_identity(self):
         from scripts.ci.jobs import dotnet_failure_diagnostic, dotnet_failure_methods
         output = (b"[xUnit.net 00:01] Integration.Compose.LocalStackTests."
@@ -271,6 +348,15 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED'], dotnet_failure_diagnostic(unrelated, b''))
         self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(b'private-sentinel LOCAL_START_TIMEOUT', b''))
 
+    def test_compose_failure_exposes_only_known_local_reason_from_its_detail(self):
+        from scripts.ci.jobs import dotnet_failure_diagnostic
+        name = b'Integration.Compose.LocalStackTests.Down_up_keeps_secrets_volumes_and_realm'
+        for reason in ('LOCAL_CONFIGURATION_INVALID', 'LOCAL_PORT_CONFLICT', 'LOCAL_MIGRATION_FAILED'):
+            output = b'  Failed ' + name + b' [1 m]\n  Error Message:\n   operation: status, ' + reason.encode() + b'\n'
+            self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED', reason], dotnet_failure_diagnostic(output, b''))
+        output = b'  Failed ' + name + b' [1 m]\n  Error Message:\n   operation: status, LOCAL_PRIVATE_SENTINEL\n'
+        self.assertEqual(['COMPOSE_LOCAL_STACK_TESTS_FAILED'], dotnet_failure_diagnostic(output, b''))
+
     def test_tls_stage_diagnostic_is_bounded_to_failing_test(self):
         from scripts.ci.jobs import dotnet_failure_diagnostic
         test = b'Integration.Compose.LocalStackTests.Api_uses_trusted_tls_backchannel_with_unchanged_public_issuer'
@@ -306,6 +392,39 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['COMPOSE_LOCAL_STACK_FAILURE_TESTS_FAILED'], diagnostic['dotnetTests'])
         self.assertEqual(['Parallel_projects_do_not_share_resources'], diagnostic['dotnetMethods'])
         self.assertNotIn('private-sentinel', stream.getvalue())
+
+    def test_compatibility_failure_reports_only_allowlisted_reason(self):
+        import contextlib, io, json, sys
+        cases = [(b'{"reason":"SDK_TOOLCHAIN_REVIEW_REQUIRED","detail":"private-sentinel"}', 'SDK_TOOLCHAIN_REVIEW_REQUIRED'),
+                 (b'{"reason":"private-sentinel"}', 'other'),
+                 (b'{"reason":"SDK_TOOLCHAIN_REVIEW_REQUIRED","reason":"CONTRACT_TOOL_ERROR"}', 'other'),
+                 (b'{"reason":"CONTRACT_TOOL_ERROR","nested":{"value":NaN}}', 'other'),
+                 (b'x' * (1024 * 1024 + 1), 'other')]
+        for stdout, expected in cases:
+            process = unittest.mock.Mock(returncode=1)
+            process.communicate.return_value = (stdout, b'private-sentinel')
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
+                with self.assertRaises(JobError): execute([sys.executable, 'scripts/contracts/compatibility.py'])
+            self.assertEqual(expected, json.loads(stream.getvalue())['compatibilityReason'])
+            self.assertNotIn('private-sentinel', stream.getvalue())
+
+    def test_plan3_aggregate_reports_only_known_failed_cases(self):
+        import contextlib, io, json
+        cases = [(b'FAIL  ci checkout\n private-sentinel\n', ['ci checkout']),
+                 (b'FAIL  private-sentinel\n', ['other']),
+                 (b'FAIL  ci checkout\nFAIL  ci checkout\nFAIL  private-sentinel\n', ['ci checkout', 'other']),
+                 (b'\xffFAIL  ci checkout\n', ['other']),
+                 (b'no failure marker', ['other']),
+                 (b'x' * (1024 * 1024 + 1), ['other'])]
+        for stdout, expected in cases:
+            process = unittest.mock.Mock(returncode=1)
+            process.communicate.return_value = (stdout, b'private-sentinel')
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), patch('scripts.ci.jobs.subprocess.Popen', return_value=process):
+                with self.assertRaises(JobError): execute(['bash', 'tests/Plan3/aggregate-reporting.sh'])
+            self.assertEqual(expected, json.loads(stream.getvalue())['plan3FailedCases'])
+            self.assertNotIn('private-sentinel', stream.getvalue())
 
     def test_plan3_failure_reports_only_bounded_nested_step_and_reason(self):
         import contextlib,io,json

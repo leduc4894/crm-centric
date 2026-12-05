@@ -10,13 +10,14 @@ var correlationId = Guid.NewGuid().ToString("N");
 using var activity = Activity.Current is null ? new Activity("crm-migrate.migration").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
 if (args.Length > 0)
 {
-    var local = args.Length == 1 && args[0] == "--local-bootstrap";
+    var local = args.Length == 1 && args[0] is "--local-bootstrap" or "--local-workload-bootstrap";
     try
     {
         if (!local) throw new ArgumentException();
         string Setting(string name) => Environment.GetEnvironmentVariable("LocalBootstrap__" + name) ?? throw new ArgumentException();
         var options = new LocalBootstrapOptions(Setting("AdminConnectionString"), Setting("DatabaseName"),
-            Setting("ProjectId"), Setting("MigratorSecretFile"), Setting("ApplicationSecretFile"));
+            Setting("ProjectId"), Setting("MigratorSecretFile"), Setting("ApplicationSecretFile"),
+            Environment.GetEnvironmentVariable("LocalBootstrap__WorkloadSecretDirectory"), args[0] == "--local-workload-bootstrap");
         await LocalDatabaseBootstrap.RunAsync(options, CancellationToken.None);
         ProcessDiagnostic.Write(Console.Out, "crm-bootstrap", "bootstrap_completed", correlationId, status: "bootstrapped");
         return 0;
@@ -31,10 +32,11 @@ if (args.Length > 0)
 }
 DatabaseOptions configuration;
 var applicationRole = Environment.GetEnvironmentVariable("Database__ApplicationRole");
+var directWorkerRole = Environment.GetEnvironmentVariable("Database__DirectWorkerRole");
 try
 {
     configuration = DatabaseOptions.Parse(Environment.GetEnvironmentVariable("ConnectionStrings__Platform"));
-    if (string.IsNullOrWhiteSpace(applicationRole)) throw new ArgumentException();
+    if (string.IsNullOrWhiteSpace(applicationRole) || directWorkerRole is not null && string.IsNullOrWhiteSpace(directWorkerRole)) throw new ArgumentException();
 }
 catch
 {
@@ -54,6 +56,11 @@ try
     await using var context = new PlatformDbContext(options);
     await context.Database.MigrateAsync();
     await DatabaseRoleGrants.ApplyAsync(connection, applicationRole, CancellationToken.None);
+    if (directWorkerRole is not null)
+    {
+        await DirectWorkerRoleGrants.ApplyAsync(connection,directWorkerRole,applicationRole,CancellationToken.None);
+        await DatabaseRoleGrants.ValidateAsync(connection,applicationRole,CancellationToken.None,requireContactSchema:true);
+    }
     ProcessDiagnostic.Write(Console.Out, "crm-migrate", "migration_completed", correlationId, status: "migrated");
     return 0;
 }

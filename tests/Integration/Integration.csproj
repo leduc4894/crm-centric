@@ -10,6 +10,9 @@
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <Compile Include="../../tools/contracts/facades/DirectEventSignedRequest.cs" Link="DirectEventSignedRequest.cs" />
     <ProjectReference Include="../../src/Platform.Api/Platform.Api.csproj" />
+    <ProjectReference Include="../DirectWorkerSecretProbe/DirectWorkerSecretProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../ClientConsumers/dotnet-direct-event/Consumer.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

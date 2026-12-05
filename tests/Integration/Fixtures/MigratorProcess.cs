@@ -7,7 +7,7 @@ public static class MigratorProcess
     public sealed record Result(int ExitCode, string StandardOutput, string StandardError);
 
     public static async Task<Result> RunAsync(string? connectionString, string? applicationRole, bool api = false,
-        IReadOnlyList<string>? arguments = null, IReadOnlyDictionary<string, string?>? environment = null)
+        IReadOnlyList<string>? arguments = null, IReadOnlyDictionary<string, string?>? environment = null, bool discoveryWorker = false, bool provisionOperator = false)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "CrmPlatform.sln")))
@@ -18,7 +18,8 @@ public static class MigratorProcess
             WorkingDirectory = root.FullName, RedirectStandardOutput = true,
             RedirectStandardError = true, UseShellExecute = false
         };
-        foreach (var argument in new[] { "run", "--project", api ? "src/Platform.Api" : "src/Platform.Migrator", "--no-build", "-c", "Release" })
+        var project = provisionOperator ? "src/Platform.ProvisionOperator" : discoveryWorker ? "src/Platform.DiscoveryWorker" : api ? "src/Platform.Api" : "src/Platform.Migrator";
+        foreach (var argument in new[] { "run", "--project", project, "--no-build", "-c", "Release" })
             start.ArgumentList.Add(argument);
         if (arguments is { Count: > 0 })
         {

@@ -168,8 +168,23 @@ public sealed class TenantSchemaTests : IAsyncLifetime
             cmd.CommandText = "SELECT platform.lock_active_membership('issuer','other',@id)";
             Assert.Equal(false, await cmd.ExecuteScalarAsync());
         }
-        await migrator.MigrateAsync("20261108144703_InitialPlatformInfrastructure");
-        await using var checkDown = new NpgsqlCommand("SELECT to_regclass('platform.memberships') IS NULL AND to_regprocedure('platform.list_principal_tenants(text,text,uuid,integer)') IS NULL AND to_regclass('platform.\"__EFMigrationsHistory\"') IS NOT NULL", migration);
+        await using var historical = new PostgresFixture();
+        await historical.InitializeAsync();
+        await using var historicalConnection = new NpgsqlConnection(historical.MigrationConnectionString);
+        await historicalConnection.OpenAsync();
+        await using var historicalContext = Context(historicalConnection);
+        var historicalMigrator = historicalContext.GetService<IMigrator>();
+        await historicalMigrator.MigrateAsync("20261116000000_TenantFoundation");
+        foreach (var sql in new[] {
+            "INSERT INTO platform.tenants(id,name,status,created_at) VALUES ($1,'A','active',now())",
+            "INSERT INTO platform.memberships(tenant_id,id,issuer,subject,role,status,version) VALUES ($1,gen_random_uuid(),'issuer','subject','owner','active',1)" })
+        {
+            await using var seed = new NpgsqlCommand(sql, historicalConnection);
+            seed.Parameters.AddWithValue(a);
+            await seed.ExecuteNonQueryAsync();
+        }
+        await historicalMigrator.MigrateAsync("20261108144703_InitialPlatformInfrastructure");
+        await using var checkDown = new NpgsqlCommand("SELECT to_regclass('platform.memberships') IS NULL AND to_regprocedure('platform.list_principal_tenants(text,text,uuid,integer)') IS NULL AND to_regclass('platform.\"__EFMigrationsHistory\"') IS NOT NULL", historicalConnection);
         Assert.Equal(true, await checkDown.ExecuteScalarAsync());
     }
 }

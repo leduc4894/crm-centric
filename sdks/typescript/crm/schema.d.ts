@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/organization/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the configured organization for an authorized staff member */
+        get: operations["getDefaultOrganization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tenants": {
         parameters: {
             query?: never;
@@ -373,7 +390,7 @@ export interface paths {
         put?: never;
         /**
          * installModule
-         * @description Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No credentials active until approval and signed challenge.
+         * @description Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No credentials active until approval and signed challenge. Invalid or missing key returns 400 INSTALL_REQUEST_KEY_INVALID. Reusing the key with a different exact URL returns 409 INSTALL_REQUEST_CONFLICT. On unknown commit return 503 INSTALL_REQUEST_UNAVAILABLE and retry with the same key and URL.
          */
         post: operations["installModule"];
         delete?: never;
@@ -703,10 +720,534 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List direct connections for the selected tenant
+         * @description Ordered by ID; use nextCursor to continue. This is not a snapshot: concurrent inserts with lower IDs may be omitted from the current traversal. The cursor is only a seek position, not an authorization token; tenant access is checked independently on every request.
+         */
+        get: operations["listDirectConnections"];
+        put?: never;
+        /** Create a draft direct connection */
+        post: operations["createDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a draft direct connection */
+        get: operations["getDirectConnection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read credential slot metadata
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        get: operations["listDirectCredentials"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credentials/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Accept credential write
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. The slot in the body must match the route slot. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        put: operations["putDirectCredential"];
+        post?: never;
+        /**
+         * Accept credential revocation
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        delete: operations["deleteDirectCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credentials/{slot}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test configured credential readiness
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        post: operations["testDirectCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/credential-operations/{operationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read credential operation status
+         * @description Tenant owner/admin with verified staff membership and the signed scope only. Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+         */
+        get: operations["getDirectCredentialOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/event-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** Read a direct connection event catalog entry */
+        get: operations["readDirectEventCatalogEntry"];
+        /**
+         * Register an immutable event schema version
+         * @description Owner or admin only. Schema version must match the path and cannot be replaced; a different schema requires a new version. Schema validation permits only bounded, local references; remote resolution is forbidden.
+         */
+        put: operations["putDirectEventCatalogEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate a configured direct connection
+         * @description Owner or admin only. Requires a matching connection ETag and valid configured capabilities. Activation does not create contacts or start workflow execution.
+         */
+        post: operations["activateDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable a direct connection
+         * @description Owner or admin only. Requires a matching connection ETag; prevents new use and retains pending work.
+         */
+        post: operations["disableDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Permanently retire a direct connection
+         * @description Owner or admin only. Requires the current strong connection ETag and no pending or leased destination work or unresolved credential operations. Retirement is irreversible; accepted data and reviewable events without subscriptions remain retained. Repeating with the current ETag returns the original receipt without changing the version or audit. A stale ETag returns 412, including after a lost response; read retirement status to reconcile. Legacy connection reads continue to report disabled for a retired connection.
+         */
+        post: operations["retireDirectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/retirement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read the permanent retirement status of a direct connection
+         * @description An authorized active member reads status for the selected tenant; retiredAt is null before retirement. Never selects a tenant from the request.
+         */
+        get: operations["getDirectConnectionRetirement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** Read an outbound action definition */
+        get: operations["readDirectActionCatalogEntry"];
+        /**
+         * Register a fixed outbound action definition
+         * @description Owner or admin only. Version must match the path and is immutable. No request is sent by this operation. Only fixed relative paths with ASCII unreserved characters and slash are supported; percent encoding, dot segments, repeated slashes, query strings and fragments are rejected.
+         */
+        put: operations["putDirectActionCatalogEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin in the authenticated tenant reads an immutable action definition. */
+        get: operations["readDirectActionCatalogEntryV2"];
+        /** @description Owner or admin registers an immutable version; no network request is sent. Existing v1 entries remain unverified. */
+        put: operations["putDirectActionCatalogEntryV2"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/integrations/connections/{id}/action-catalog/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin in the authenticated tenant reads an immutable action definition. */
+        get: operations["readDirectActionCatalogEntryV3"];
+        /** @description Owner or admin registers an immutable permanent receiver deduplication capability after independent verification; no network request is sent. No older action is upgraded. */
+        put: operations["putDirectActionCatalogEntryV3"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An owner or admin lists safe delivery metadata within the authenticated tenant, in action ID order with an opaque tenant-scoped cursor. */
+        get: operations["listDirectActionDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/actions/{actionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or admin reads safe status within the authenticated tenant. */
+        get: operations["readDirectActionDelivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/actions/{actionId}/reconciliation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An owner or admin records an externally verified outcome; confirmed_not_applied may schedule the same action subject to its pinned authority and retention. This is not a blind retry. */
+        post: operations["reconcileDirectActionDelivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/event-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Authorized reviewers receive the original source and type from the admitted catalog version, including any email-like text configured in those fields. Event data, extracted contact email and ciphertext are excluded. */
+        get: operations["listDirectEventReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/event-reviews/{inboxId}/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirm an existing contact using its current strong ETag. A repeat for the same contact returns the original receipt. */
+        post: operations["attachDirectEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DirectEventReceipt: {
+            /** Format: uuid */
+            inboxId: string;
+            /** @enum {string} */
+            status: "accepted" | "duplicate";
+        };
+        DirectActionCatalogEntry: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path only, with no query, fragment, percent encoding or dot segments. */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to the input payload. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported. */
+            outputSchema: Record<string, unknown>;
+        };
+        /** @description Omission means unverified. Receiver idempotency requires operator attestation and a retention period covering the entire retry horizon. */
+        DirectActionDeliveryCapability: {
+            /**
+             * @default unverified
+             * @enum {string}
+             */
+            deliveryGuarantee?: "unverified" | "receiver_idempotent";
+            /**
+             * @description An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.
+             * @default unverified
+             * @enum {string}
+             */
+            completionGuarantee?: "unverified" | "synchronous_effect";
+            dedupRetentionSeconds?: number;
+        } & unknown;
+        DirectActionCatalogEntryV2: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments. */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to input. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            outputSchema: Record<string, unknown>;
+            deliveryCapability?: components["schemas"]["DirectActionDeliveryCapability"];
+        };
+        /** @description Operator attests atomic receiver deduplication with permanent tombstones bound to the receiver identity and exact request. Never inferred from v1 or v2. */
+        DirectActionPermanentDedupCapability: {
+            /** @constant */
+            mode: "receiver_permanent_dedup_v1";
+            /**
+             * @default unverified
+             * @enum {string}
+             */
+            completionGuarantee?: "unverified" | "synchronous_effect";
+        };
+        DirectActionCatalogEntryV3: {
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments. */
+            path: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to input. */
+            emailPointer: string;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            inputSchema: Record<string, unknown>;
+            /** @description Bounded offline JSON Schema draft 2020-12. */
+            outputSchema: Record<string, unknown>;
+            deliveryCapability: components["schemas"]["DirectActionPermanentDedupCapability"];
+        };
+        DirectActionDeliveryPage: {
+            items: components["schemas"]["DirectActionDeliveryStatus"][];
+            nextCursor: string | null;
+        };
+        DirectActionDeliveryStatus: {
+            /** Format: uuid */
+            actionId: string;
+            /** @enum {string} */
+            state: "pending" | "leased" | "sending" | "succeeded" | "retry_wait" | "terminal_failed" | "outcome_unknown";
+            attemptCount: number;
+            reasonToken: string;
+            correlationId: string;
+        };
+        DirectActionReconciliation: {
+            /** @enum {string} */
+            outcome: "confirmed_success" | "confirmed_not_applied";
+            /** @description Safe operator reason; do not include payloads or secrets. */
+            reason: string;
+        };
+        DirectEventReviewPage: {
+            items: components["schemas"]["DirectEventReview"][];
+            nextCursor: string | null;
+        };
+        DirectEventReview: {
+            /** Format: uuid */
+            inboxId: string;
+            /** Format: uuid */
+            connectionId: string;
+            source: string;
+            type: string;
+            /** Format: date-time */
+            occurredAt: string;
+            /** @enum {string} */
+            state: "review";
+            candidate?: components["schemas"]["DirectEventReviewCandidate"];
+        };
+        DirectEventReviewCandidate: {
+            /** Format: uuid */
+            contactId: string;
+            /** Format: int64 */
+            version: number;
+        };
+        AttachDirectEvent: {
+            /** Format: uuid */
+            contactId: string;
+        };
+        DirectEventAttachment: {
+            /** Format: uuid */
+            inboxId: string;
+            /** Format: uuid */
+            contactId: string;
+            /** Format: uuid */
+            timelineEntryId: string;
+        };
+        DirectEventCatalogEntry: {
+            source: string;
+            type: string;
+            schemaVersion: number;
+            /** @description RFC 6901 pointer relative to data; resolves to a string on admission. */
+            emailPointer: string;
+            /** @description JSON Schema draft 2020-12. Only local references are allowed; schema maximum serialized size is 65536 bytes, nesting depth is at most 8, and the maximum traversal budget is 8192 schema nodes. Cyclic references and remote schema resolution are rejected. Regex keywords pattern and patternProperties are not supported. */
+            dataSchema: Record<string, unknown>;
+        };
         Problem: {
             /** Format: uri */
             type: string;
@@ -722,6 +1263,13 @@ export interface components {
             /** @enum {string} */
             status: "pending" | "accepted" | "duplicate";
             correlationId: string;
+        };
+        DefaultOrganization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            status: "active";
         };
         Tenant: {
             /** Format: uuid */
@@ -859,6 +1407,27 @@ export interface components {
             /** Format: uri */
             manifestUrl: string;
         };
+        InstallationReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "discovered";
+        };
+        InstallationDiscoveryFailure: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "discovery_failed";
+            reasonToken: string;
+            correlationId: string;
+        };
+        InstallationTombstone: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            state: "uninstalled";
+        };
+        InstallationDetail: components["schemas"]["InstallationReceipt"] | components["schemas"]["InstallationDiscoveryFailure"] | components["schemas"]["InstallationTombstone"] | components["schemas"]["Installation"];
         Installation: {
             /** Format: uuid */
             id: string;
@@ -866,7 +1435,7 @@ export interface components {
             version: string;
             manifestHash: string;
             /** @enum {string} */
-            state: "discovered" | "validated" | "pending_approval" | "active" | "degraded" | "disabled" | "uninstalled";
+            state: "validated" | "pending_approval" | "active" | "degraded" | "disabled" | "uninstalled";
             requestedScopes: string[];
             grantedScopes: string[];
             /** Format: date-time */
@@ -1099,7 +1668,7 @@ export interface components {
             nextCursor: string | null;
         };
         InstallationPage: {
-            items: components["schemas"]["Installation"][];
+            items: components["schemas"]["InstallationDetail"][];
             nextCursor: string | null;
         };
         ExternalLinkPage: {
@@ -1144,8 +1713,102 @@ export interface components {
             /** @description Single-use secret returned once, no logs/list/audit. Persist hash only. */
             token: string;
         };
+        DirectConnectionCreate: components["schemas"]["direct-connection-create.schema"];
+        DirectConnection: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uri */
+            baseUrl: string;
+            /** @enum {string} */
+            state: "draft" | "active" | "disabled";
+            /** Format: int64 */
+            version: number;
+        };
+        DirectConnectionRetirementReceipt: {
+            /** Format: uuid */
+            connectionId: string;
+            /** Format: date-time */
+            retiredAt: string;
+            /** Format: int64 */
+            version: number;
+        };
+        DirectConnectionRetirement: {
+            /** Format: uuid */
+            connectionId: string;
+            /** Format: date-time */
+            retiredAt: string | null;
+            /** Format: int64 */
+            version: number;
+        };
+        DirectConnectionPage: {
+            items: components["schemas"]["DirectConnection"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        DirectCredentialWrite: components["schemas"]["direct-credential-write.schema"];
+        DirectCredentialMetadata: {
+            /** @enum {string} */
+            slot: "outbound-api-key" | "inbound-hmac";
+            /** Format: int64 */
+            version: number;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked" | "retry_required";
+            keyId: string | null;
+        };
+        DirectCredentialList: {
+            items: components["schemas"]["DirectCredentialMetadata"][];
+        };
+        DirectCredentialOperation: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked" | "retry_required" | "failed";
+            reasonToken?: string;
+            /** Format: uuid */
+            correlationId?: string;
+        };
+        DirectCredentialTestResult: {
+            /** @enum {string} */
+            status: "ready" | "unavailable" | "failed";
+            reasonToken: string;
+            /** Format: uuid */
+            correlationId: string;
+        };
+        /**
+         * Direct connection creation request
+         * @description Configuration metadata only; authorization, tenant context, secret storage and network destination policy are enforced separately.
+         */
+        "direct-connection-create.schema": {
+            name: string;
+            /** Format: uri */
+            baseUrl: string;
+        };
+        /**
+         * Direct connection credential write
+         * @description The slot in the body must match the route slot; the value is accepted only on write and never returned.
+         */
+        "direct-credential-write.schema": {
+            /** @constant */
+            slot: "outbound-api-key";
+            value: string;
+        } | {
+            /** @constant */
+            slot: "inbound-hmac";
+            value: string;
+        };
     };
     responses: {
+        /** @description Closed credential error; no secret, token or raw payload. */
+        DirectCredentialProblem: {
+            headers: {
+                "Cache-Control": "no-store";
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Closed error; safe reasonToken and correlationId. No secrets or raw payload. */
         Problem: {
             headers: {
@@ -1174,6 +1837,57 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getDefaultOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active organization for the verified staff member. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultOrganization"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description TENANT_ACCESS_DENIED for every inaccessible organization or ineligible caller. */
+            403: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DEFAULT_ORGANIZATION_CONFIGURATION_INVALID or IDENTITY_STORE_UNAVAILABLE. */
+            503: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMyTenants: {
         parameters: {
             query?: {
@@ -2299,6 +3013,8 @@ export interface operations {
             header: {
                 /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
                 "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description One canonical lowercase UUID scoped to the authenticated tenant. */
+                "Idempotency-Key": string;
             };
             path?: never;
             cookie?: never;
@@ -2309,13 +3025,15 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Durably accepted or idempotently scheduled */
+            /** @description Immutable receipt returned after confirmed commit, including exact-key/URL replay. */
             202: {
                 headers: {
+                    /** @description Relative tenant-scoped detail path for the receipt ID. */
+                    Location: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Installation"];
+                    "application/json": components["schemas"]["InstallationReceipt"];
                 };
             };
             400: components["responses"]["Problem"];
@@ -2348,11 +3066,11 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Installation"];
+                    "application/json": components["schemas"]["InstallationDetail"];
                 };
             };
             400: components["responses"]["Problem"];
@@ -2428,7 +3146,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2473,7 +3191,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description Strong optimistic concurrency token. */
-                    ETag?: string;
+                    ETag: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3173,6 +3891,885 @@ export interface operations {
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
+        };
+    };
+    listDirectConnections: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description ID of the last item from the previous page. */
+                cursor?: string;
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connection metadata without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["direct-connection-create.schema"];
+            };
+        };
+        responses: {
+            /** @description Draft connection metadata */
+            201: {
+                headers: {
+                    ETag: string;
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            415: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    getDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Draft connection metadata */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    listDirectCredentials: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read credential slot metadata */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialList"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    putDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["direct-credential-write.schema"];
+            };
+        };
+        responses: {
+            /** @description Accept credential write */
+            202: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    deleteDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accept credential revocation */
+            202: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    testDirectCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                id: string;
+                slot: "outbound-api-key" | "inbound-hmac";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Test configured credential readiness */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialTestResult"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    getDirectCredentialOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path: {
+                id: string;
+                operationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read credential operation status */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectCredentialOperation"];
+                };
+            };
+            400: components["responses"]["DirectCredentialProblem"];
+            401: components["responses"]["DirectCredentialProblem"];
+            403: components["responses"]["DirectCredentialProblem"];
+            404: components["responses"]["DirectCredentialProblem"];
+            409: components["responses"]["DirectCredentialProblem"];
+            412: components["responses"]["DirectCredentialProblem"];
+            413: components["responses"]["DirectCredentialProblem"];
+            415: components["responses"]["DirectCredentialProblem"];
+            428: components["responses"]["DirectCredentialProblem"];
+            429: components["responses"]["DirectCredentialProblem"];
+            503: components["responses"]["DirectCredentialProblem"];
+            default: components["responses"]["DirectCredentialProblem"];
+        };
+    };
+    readDirectEventCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-owned immutable catalog entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventCatalogEntry"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectEventCatalogEntry: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectEventCatalogEntry"];
+            };
+        };
+        responses: {
+            /** @description Catalog version created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventCatalogEntry"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    activateDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active connection and new version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    disableDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled connection and new version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnection"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    retireDirectConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Current strong connection ETag; weak or wildcard preconditions are rejected. */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Retirement receipt after durable commit, or original receipt on an idempotent repeat with the current ETag. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionRetirementReceipt"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description DIRECT_CONNECTION_WORK_PENDING or DIRECT_CONNECTION_OPERATIONS_PENDING; accepted data remains unchanged. */
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getDirectConnectionRetirement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Retirement status and current connection version. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectConnectionRetirement"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-owned immutable action entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntry"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntry: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntry"];
+            };
+        };
+        responses: {
+            /** @description Action catalog entry created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntry"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntryV2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned action definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntryV2: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV2"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionCatalogEntryV3: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned action definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    putDirectActionCatalogEntryV3: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionCatalogEntryV3"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listDirectActionDeliveries: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Safe delivery metadata. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    readDirectActionDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Safe delivery metadata. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryStatus"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    reconcileDirectActionDelivery: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectActionReconciliation"];
+            };
+        };
+        responses: {
+            /** @description Recorded result. */
+            200: {
+                headers: {
+                    ETag: string;
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectActionDeliveryStatus"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            428: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listDirectEventReviews: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventReviewPage"];
+                };
+            };
+            /** @description REQUEST_INVALID, CURSOR_INVALID or TENANT_CONTEXT_INVALID */
+            400: components["responses"]["Problem"];
+            /** @description Unauthenticated */
+            401: components["responses"]["Problem"];
+            /** @description Forbidden */
+            403: components["responses"]["Problem"];
+            /** @description EVENT_REVIEW_UNAVAILABLE */
+            503: components["responses"]["Problem"];
+        };
+    };
+    attachDirectEvent: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Selected tenant only; server verifies active membership or credential binding. Never an authorization assertion. */
+                "X-Tenant-Id": components["parameters"]["TenantContext"];
+                /** @description Strong ETag from latest resource read; wildcard and weak tags rejected. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                inboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachDirectEvent"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectEventAttachment"];
+                };
+            };
+            /** @description REQUEST_INVALID or PRECONDITION_INVALID or TENANT_CONTEXT_INVALID */
+            400: components["responses"]["Problem"];
+            /** @description Unauthenticated */
+            401: components["responses"]["Problem"];
+            /** @description Forbidden */
+            403: components["responses"]["Problem"];
+            /** @description NOT_FOUND */
+            404: components["responses"]["Problem"];
+            /** @description EVENT_ALREADY_ATTACHED */
+            409: components["responses"]["Problem"];
+            /** @description VERSION_CONFLICT */
+            412: components["responses"]["Problem"];
+            /** @description PRECONDITION_REQUIRED */
+            428: components["responses"]["Problem"];
+            /** @description EVENT_REVIEW_UNAVAILABLE */
+            503: components["responses"]["Problem"];
         };
     };
 }

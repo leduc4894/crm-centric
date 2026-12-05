@@ -49,6 +49,48 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
     private static async Task SetTenant(NpgsqlConnection conn, Guid id) =>
         await Sql(conn, "SELECT set_config('crm.tenant_id',$1,true)", id.ToString());
 
+    private sealed class HistoricalDatabase(PostgresFixture database, NpgsqlConnection connection, PlatformDbContext dbContext) : IAsyncDisposable
+    {
+        public PostgresFixture Database { get; } = database;
+        public NpgsqlConnection Owner { get; } = connection;
+        public PlatformDbContext Context { get; } = dbContext;
+
+        public static async Task<HistoricalDatabase> CreateAsync(string target, params Guid[] tenants)
+        {
+            var database = new PostgresFixture();
+            NpgsqlConnection? connection = null;
+            PlatformDbContext? context = null;
+            try
+            {
+                await database.InitializeAsync();
+                connection = new NpgsqlConnection(database.MigrationConnectionString);
+                await connection.OpenAsync();
+                context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(connection,
+                    p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+                var migrator = context.GetService<IMigrator>();
+                await migrator.MigrateAsync(Previous);
+                foreach (var id in tenants)
+                    await Sql(connection, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", id);
+                if (target != Previous) await migrator.MigrateAsync(target);
+                return new HistoricalDatabase(database, connection, context);
+            }
+            catch
+            {
+                if (context is not null) await context.DisposeAsync();
+                if (connection is not null) await connection.DisposeAsync();
+                await database.DisposeAsync();
+                throw;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Context.DisposeAsync();
+            await Owner.DisposeAsync();
+            await Database.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task Audit_actions_in_model_and_snapshot_match_the_migrated_database()
     {
@@ -80,8 +122,9 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
         await app.OpenAsync();
         Assert.Equal(false, await Sql(app, "SELECT has_table_privilege(current_user,'crm.custom_field_defs','UPDATE,DELETE')"));
         Assert.Equal(0L, await Sql(app, "SELECT count(*) FROM crm.custom_field_defs"));
-        await context.GetService<IMigrator>().MigrateAsync(Previous);
-        Assert.Equal(DBNull.Value, await Sql(owner, "SELECT to_regclass('crm.custom_field_defs')::text"));
+        await using var historical = await HistoricalDatabase.CreateAsync("20261127030000_CustomFields", tenant, other);
+        await historical.Context.GetService<IMigrator>().MigrateAsync(Previous);
+        Assert.Equal(DBNull.Value, await Sql(historical.Owner, "SELECT to_regclass('crm.custom_field_defs')::text"));
     }
     [Fact]
     public async Task Application_executes_only_the_journaled_attribute_mutation()
@@ -98,18 +141,23 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Existing_app_grants_upgrade_to_the_atomic_interface()
     {
-        await context.GetService<IMigrator>().MigrateAsync("20261127032000_ContactFieldValue");
-        var role = new NpgsqlCommandBuilder().QuoteIdentifier(db.ApplicationRole);
+        await using var historical = await HistoricalDatabase.CreateAsync("20261127032000_ContactFieldValue", tenant, other);
+        var owner = historical.Owner;
+        var context = historical.Context;
+        var role = new NpgsqlCommandBuilder().QuoteIdentifier(historical.Database.ApplicationRole);
         await Sql(owner, $"GRANT EXECUTE ON FUNCTION platform.set_contact_tag(uuid,uuid,uuid,text,text,boolean) TO {role}");
-        await DatabaseRoleGrants.ValidateAsync(owner, db.ApplicationRole, default);
-        await context.Database.MigrateAsync();
-        await DatabaseRoleGrants.ApplyAsync(owner, db.ApplicationRole, default);
-        Assert.Equal(false, await Sql(owner, "SELECT has_function_privilege($1,'platform.set_contact_tag(uuid,uuid,uuid,text,text,boolean)','EXECUTE')", db.ApplicationRole));
+        await DatabaseRoleGrants.ValidateAsync(owner, historical.Database.ApplicationRole, default);
+        await context.GetService<IMigrator>().MigrateAsync("20261127033000_AtomicContactAttributes");
+        Assert.Equal(false, await Sql(owner, "SELECT has_function_privilege($1,'platform.set_contact_tag(uuid,uuid,uuid,text,text,boolean)','EXECUTE')", historical.Database.ApplicationRole));
+        Assert.Equal(false, await Sql(this.owner, "SELECT has_function_privilege($1,'platform.set_contact_tag(uuid,uuid,uuid,text,text,boolean)','EXECUTE')", db.ApplicationRole));
     }
 
     [Fact]
     public async Task Downgrade_preserves_embedded_nul_names_in_another_tenant()
     {
+        await using var historical = await HistoricalDatabase.CreateAsync("20261127034000_DefinitionNames", tenant, other);
+        var owner = historical.Owner;
+        var context = historical.Context;
         await using (var tx = await owner.BeginTransactionAsync())
         {
             await SetTenant(owner, other);
@@ -132,9 +180,11 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
     {
         const string old = "20261127035000_ExactFieldNumbers";
         const string definition = "SELECT pg_get_functiondef('platform.set_contact_field(uuid,uuid,uuid,text,text,text)'::regprocedure)";
-        await context.GetService<IMigrator>().MigrateAsync(old);
+        await using var historical = await HistoricalDatabase.CreateAsync(old, tenant, other);
+        var owner = historical.Owner;
+        var context = historical.Context;
         Assert.DoesNotContain("raw:=btrim", (string)(await Sql(owner, definition))!);
-        await context.Database.MigrateAsync();
+        await context.GetService<IMigrator>().MigrateAsync("20261127036000_ExactNumberWhitespace");
         Assert.Contains("raw:=btrim", (string)(await Sql(owner, definition))!);
         await using var app = new NpgsqlConnection(db.ApplicationConnectionString);
         await app.OpenAsync();
@@ -162,7 +212,9 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
     public async Task Exact_numbers_upgrade_existing_values_and_guard_downgrade_across_tenants()
     {
         const string previous = "20261127034000_DefinitionNames";
-        await context.GetService<IMigrator>().MigrateAsync(previous);
+        await using var historical = await HistoricalDatabase.CreateAsync(previous, tenant, other);
+        var owner = historical.Owner;
+        var context = historical.Context;
         var contact = Guid.NewGuid();
         var field = Guid.NewGuid();
         await using (var tx = await owner.BeginTransactionAsync())
@@ -173,7 +225,7 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
             await Sql(owner, "INSERT INTO crm.contact_field_values(tenant_id,contact_id,field_id,data_type,value) VALUES($1,$2,$3,'number','123.4500'::jsonb)", other, contact, field);
             await tx.CommitAsync();
         }
-        await context.Database.MigrateAsync();
+        await context.GetService<IMigrator>().MigrateAsync("20261127035000_ExactFieldNumbers");
         await using (var tx = await owner.BeginTransactionAsync())
         {
             await SetTenant(owner, other);
@@ -238,7 +290,14 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
         Assert.Equal(true, await Sql(app, "SELECT NOT rolbypassrls AND NOT rolsuper FROM pg_roles WHERE rolname=current_user"));
         Assert.Equal(false, await Sql(owner, "SELECT has_table_privilege($1,'audit.entries','INSERT,UPDATE,DELETE')", db.ApplicationRole));
         Assert.Equal(false, await Sql(app, "SELECT bool_or(pg_has_role(current_user,relowner,'MEMBER')) FROM pg_class WHERE oid IN ('crm.contact_field_values'::regclass,'crm.custom_field_defs'::regclass)"));
-        var failure = await Assert.ThrowsAsync<PostgresException>(() => context.GetService<IMigrator>().MigrateAsync(Previous));
+        await using var historical = await HistoricalDatabase.CreateAsync("20261127030000_CustomFields", tenant, other);
+        await using (var tx = await historical.Owner.BeginTransactionAsync())
+        {
+            await SetTenant(historical.Owner, tenant);
+            await Sql(historical.Owner, InsertDefinition, tenant, field);
+            await tx.CommitAsync();
+        }
+        var failure = await Assert.ThrowsAsync<PostgresException>(() => historical.Context.GetService<IMigrator>().MigrateAsync(Previous));
         Assert.Contains("back up", failure.MessageText);
         Assert.Contains("forward fix", failure.MessageText);
     }
@@ -246,6 +305,9 @@ public sealed class CustomFieldSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Downgrade_preserves_strings_that_need_json_escaping()
     {
+        await using var historical = await HistoricalDatabase.CreateAsync("20261127032000_ContactFieldValue", tenant, other);
+        var owner = historical.Owner;
+        var context = historical.Context;
         var contact = Guid.NewGuid();
         var field = Guid.NewGuid();
         await using (var tx = await owner.BeginTransactionAsync())

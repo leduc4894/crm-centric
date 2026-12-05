@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Installation challenge v1 request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tenantId",
+    "installationId",
+    "challengeId",
+    "source",
+    "keyId",
+    "origin",
+    "manifestHash",
+    "nonce",
+    "issuedAt",
+    "expiresAt"
+  ],
+  "properties": {
+    "tenantId": {
+      "format": "uuid",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "installationId": {
+      "format": "uuid",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "challengeId": {
+      "format": "uuid",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^/modules/[a-z0-9]+(\\.[a-z0-9-]+)+/installations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "keyId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "origin": {
+      "format": "uri",
+      "type": "string",
+      "pattern": "^https://([a-z0-9.-]+|\\[[a-f0-9:]+\\])(:[0-9]+)?$"
+    },
+    "manifestHash": {
+      "minLength": 64,
+      "maxLength": 64,
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "nonce": {
+      "minLength": 64,
+      "maxLength": 64,
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "issuedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

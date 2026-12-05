@@ -6,7 +6,7 @@ const id = '10000000-0000-4000-8000-000000000001';
 vi.mock('../tenant/TenantProvider', () => ({ useTenant: () => ({ identity: '["i","s"]', selectedTenantId: id }) }));
 vi.mock('../auth/AuthProvider', () => ({ useAuthClient: () => auth, useAuth: () => ({ state: authState }) }));
 const authState = { status: 'authenticated', issuer: 'i', subject: 's' };
-const auth = { getAccessToken: () => 'test', getSnapshot: () => ({ status: 'authenticated', issuer: 'i', subject: 's' }) };
+const auth = { getAccessToken: () => 'test', getSnapshot: () => authState };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('retries a failed read, applies literal filters, resets paging and rejects repeated cursors', async () => {
   history.replaceState(null, '', '/app/contacts');

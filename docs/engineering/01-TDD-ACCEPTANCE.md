@@ -5,7 +5,7 @@
 2. Application tests: use cases with ports mocked; tenant auth guard.
 3. Integration: PostgreSQL/Testcontainers, EF migration, outbox transaction, RLS, HTTP integration with fake IdP.
 4. Contract: OpenAPI validation, schema snapshots and diff, consumer compatibility, signature fixtures.
-5. E2E: React UI + API + IdP + DemoModule + workers via compose, Playwright.
+5. E2E: React UI + API + IdP + ứng dụng ngoài độc lập + workers qua môi trường triển khai phù hợp, Playwright.
 6. Security and resilience: cross-tenant, tokens, SSRF, kill worker, replay, connection outage, concurrency.
 
 ## RED→GREEN→REFACTOR
@@ -18,13 +18,13 @@
 - [ ] `tenant_A` không truy cập contact, tag, timeline, installation, event hoặc export của tenant_B.
 - [ ] JWT sai issuer/audience, thiếu scope, hết hạn đều 401/403 chính xác.
 - [ ] Contact create/update/delete-soft và tags/custom fields có audit và optimistic concurrency.
-- [ ] Cùng ingress identity `(tenant,installation,source,event_id)` gửi 100 lần concurrent chỉ tạo 1 inbox row, 1 execution/matching rule revision và 1 logical timeline entry. Hai installations/sources dùng cùng event_id vẫn là hai logical events hợp lệ.
+- [ ] Cùng ingress identity trực tiếp `(tenant,connection,source,event_id)` gửi 100 lần concurrent chỉ tạo 1 inbox row, 1 execution/matching rule revision và 1 logical timeline entry. Hai connections/sources dùng cùng event_id vẫn là hai logical events hợp lệ.
 - [ ] Outbox crash before/after HTTP send không tạo double side-effect ở receiver.
-- [ ] Module offline 30 phút vẫn không mất accepted event; replay tiếp tục từ checkpoint.
-- [ ] Module register mới (DemoModule) không thay code CRM Core; menu, panel, trigger/action xuất hiện qua manifest.
-- [ ] Gỡ module khóa actions mới và revoke secret, lịch sử không mất.
+- [ ] Ứng dụng ngoài offline 30 phút vẫn không mất accepted event; replay tiếp tục từ checkpoint.
+- [ ] Ứng dụng ngoài độc lập gửi event qua connection trực tiếp không thay code CRM Core hoặc dùng chung database; xác minh kết quả bền vững theo luồng đã triển khai.
+- [ ] Disable/retire connection chặn công việc mới theo lifecycle; công việc đã nhận và lịch sử không mất.
 - [ ] Migrate database từ phiên bản trước lên phiên bản mới trên dữ liệu fixture; chạy rollback drill cho schema change.
-- [ ] Từ empty environment Docker compose start, seeded admin login, E2E demo thành công.
+- [ ] Từ empty environment Docker compose start, seeded admin login, E2E direct connection thành công với ứng dụng ngoài độc lập.
 - [ ] Logs có trace/correlation ID; không log token, secret hoặc PII không cần thiết.
 
 - [ ] Restore backup+WAL trong isolated environment đo RPO <=15 phút/RTO <=4 giờ; reconcile external outboxes, replay không double effect; lưu timestamp/data-loss evidence. Chỉ đóng khi runtime drill pass.

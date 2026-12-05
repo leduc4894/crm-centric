@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Integration.Fixtures;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration;
@@ -43,6 +46,33 @@ public sealed class ReadinessTests : IAsyncLifetime
             body.RootElement.GetProperty("correlationId").GetString());
         using var live = await client.GetAsync("/health/live");
         Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Approval_database_is_isolated_from_the_application_context(bool verifierHost)
+    {
+        await MigrateAsync();
+        var settings = new Dictionary<string,string?> { ["ConnectionStrings:Platform"] = database.ApplicationConnectionString };
+        if (verifierHost)
+        {
+            var password = Guid.NewGuid().ToString("N");
+            await using var admin = new NpgsqlConnection(database.AdminConnectionString);
+            await admin.OpenAsync();
+            await PostgresFixture.ExecuteAsync(admin, $"CREATE ROLE readiness_verifier LOGIN PASSWORD '{password}'");
+            settings["Integrations:ServiceRole"] = "approval-verifier";
+            settings["ConnectionStrings:ApprovalVerifier"] = new NpgsqlConnectionStringBuilder(database.ApplicationConnectionString)
+                { Username = "readiness_verifier", Password = password }.ConnectionString;
+        }
+        await using var factory = new ApiFactory(settings);
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        // Optional data-source consumers such as EF must never receive the privileged pool.
+        Assert.False(services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(NpgsqlDataSource)));
+        var application = services.GetRequiredService<PlatformDbContext>();
+        Assert.Equal(database.ApplicationRole, await application.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync());
+        if (!verifierHost) await AssertReadyAsync(factory.CreateClient());
     }
 
     [Fact]
