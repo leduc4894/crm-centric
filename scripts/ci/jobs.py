@@ -759,20 +759,17 @@ def atomic_write(output, report):
 
 
 def publish_report(report, output, identity, mode="hardening"):
-    from scripts.ci.summary import parse_cases
-    # The validation input contains native diagnostic payloads. Keep it private
-    # and outside the always-uploaded artifact tree even on cancellation.
+    from scripts.ci.publication import normalized_report
+    # Validation inputs may contain private theory parameters. Neither native
+    # nor unreviewed normalized identities reach the upload path.
     with tempfile.TemporaryDirectory(prefix='ci-private-validation-') as directory:
         private = Path(directory)/'native.json'
         private.write_text(json.dumps(report))
         parsed = parse_report('normalized',private,identity,mode=mode)
-    for suite in report['suites']:
-        if 'format' in suite:
-            name = suite['name']
-            cases = parse_cases(suite['format'],suite['report'])
-            suite.clear(); suite.update(name=name, tests=cases)
-    report.update(passed=parsed.passed,failed=parsed.failed,skipped=parsed.skipped,total=parsed.total)
-    atomic_write(output,report)
+        clean = normalized_report(report,parsed,identity,mode=mode)
+        private.write_text(json.dumps(clean))
+        if parse_report('normalized',private,identity,mode=mode)!=parsed:raise ReportError()
+    atomic_write(output,clean)
     return parsed
 
 
@@ -895,29 +892,18 @@ def main():
         report['status'] = 'success'
         report['elapsed_seconds'] = time.monotonic()-started
         publish_report(report,args.output,identity,mode=args.mode)
-        token = 'CI_JOB_COMPLETE'
+        print(json.dumps({'job':args.job,'status':'success','reasonToken':'CI_JOB_COMPLETE','correlationId':correlation}))
+        return 0
     except (JobError, ReportError, ValueError, KeyError, OSError) as failure:
         report['status'] = 'failure'
         token = failure.token if isinstance(failure,JobError) else (failure.reason_token if isinstance(failure,ReportError) else 'CI_JOB_INPUT_INVALID')
-    # Retain safe discovered counts on failure; missing suites still fail aggregation.
-    for suite in report['suites']:
-        if 'format' in suite:
-            from scripts.ci.summary import parse_cases
-            name = suite['name']
-            try:
-                cases = parse_cases(suite['format'],suite['report'])
-            except ReportError:
-                cases = []
-            suite.clear(); suite.update(name=name,tests=cases)
-    cases = [case for suite in report['suites'] for case in suite['tests']]
-    report.update(passed=sum(c['outcome']=='passed' for c in cases),
-                  failed=sum(c['outcome']=='failed' for c in cases),
-                  skipped=sum(c['outcome']=='skipped' for c in cases), total=len(cases))
-    report['reason_token'] = token
-    report['elapsed_seconds'] = time.monotonic()-started
-    atomic_write(args.output,report)
-    print(json.dumps({'job':args.job,'status':report['status'],'reasonToken':token,'correlationId':correlation}))
-    return 0 if report['status'] == 'success' else 1
+    # A failed or incomplete run must not publish raw test identities, theory
+    # arguments or diagnostics, even if completion is interrupted.
+    failure_report={'job':args.job,'status':'failure','reason_token':token,'correlation_id':correlation,
+                    'suites':[],'passed':0,'failed':0,'skipped':0,'total':0}
+    atomic_write(args.output,failure_report)
+    print(json.dumps({'job':args.job,'status':'failure','reasonToken':token,'correlationId':correlation}))
+    return 1
 
 if __name__ == '__main__':
     sys.exit(main())

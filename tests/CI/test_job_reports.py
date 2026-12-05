@@ -136,7 +136,7 @@ class JobReportTests(unittest.TestCase):
         from test_image_identity import evidence
         identity=RunIdentity('123','1','a'*40,'b'*40,None)
         policy=json.loads(Path('tools/ci/coverage.json').read_text())
-        native=policy['suites']['non-compose']['required']
+        native=policy['suites']['non-compose']['required'] + ['Integration.PrivateTheory.Case(secret-parameter-sentinel)', 'Integration.PrivateTheory.Case(second-private-sentinel)']
         local=policy['suites']['local']['required']
         examples=policy['suites']['examples']['required'] + [f'example-{i}' for i in range(policy['suites']['examples']['minimum'] - len(policy['suites']['examples']['required']))]
         trx='<TestRun><Results>'+''.join('<UnitTestResult testName='+quoteattr(name)+' outcome="Passed" />' for name in native)+'</Results><ResultSummary outcome="Completed"><Counters total="'+str(len(native))+'" passed="'+str(len(native))+'" failed="0" /></ResultSummary><Output>synthetic-native-secret-sentinel</Output></TestRun>'
@@ -152,6 +152,10 @@ class JobReportTests(unittest.TestCase):
             publish_report(report,output,identity)
             text=output.read_text()
             self.assertNotIn('synthetic-native-secret-sentinel',text)
+            self.assertNotIn('secret-parameter-sentinel',text)
+            self.assertNotIn('second-private-sentinel',text)
+            ids=[t['id'] for suite in json.loads(text)['suites'] for t in suite['tests']]
+            self.assertEqual(len(ids),len(set(ids)))
             self.assertNotIn('<TestRun>',text)
             self.assertEqual(json.loads(text)['total'],len(native)+len(local)+len(examples))
 
