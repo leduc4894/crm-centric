@@ -179,7 +179,8 @@ public sealed class DirectEventReviewTests() : DefinitionEndpointFixture(durable
         await using var migration = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(owner,
             p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var denied = await Assert.ThrowsAsync<PostgresException>(() => migration.GetService<IMigrator>().MigrateAsync("20261201086200_DirectEventReviewList"));
-        Assert.Equal("DIRECT_ATTACHMENT_ROLLBACK_UNSAFE", denied.MessageText);
+        Assert.Equal("P0001", denied.SqlState);
+        Assert.Equal("DIRECT_ACTION_LIST_ROLLBACK_UNSAFE", denied.MessageText);
         Assert.Equal(1, await Count("crm.timeline_entries", tenant));
     }
 
