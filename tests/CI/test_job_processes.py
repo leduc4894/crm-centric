@@ -267,6 +267,41 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['Cold_import_has_two_pkce_clients_and_canonical_discovery'],
             dotnet_failure_methods(b'Integration.KeycloakContainerTests.Cold_import_has_two_pkce_clients_and_canonical_discovery [FAIL]',b''))
 
+    def test_wave3_failures_report_reviewed_families_without_private_output(self):
+        from scripts.ci.jobs import dotnet_failure_diagnostic
+        output = (b'[xUnit.net 00:00:35.22]     Integration.DirectConnectionRetirementTests.Case(private-sentinel) [FAIL]\n'
+                  b'  Failed Integration.DirectEventReviewTests.Other [1 s]\n'
+                  b'  Failed Integration.InstallationChallengeWorkerTests.Third [1 s]\n')
+        self.assertEqual(['DIRECT_CONNECTION_RETIREMENT_TESTS_FAILED', 'DIRECT_EVENT_REVIEW_TESTS_FAILED',
+                          'INSTALLATION_CHALLENGE_WORKER_TESTS_FAILED'], dotnet_failure_diagnostic(output,b''))
+        self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(
+            b'private payload Integration.DirectEventReviewTests.Noise [FAIL]',b''))
+        self.assertEqual(['DIRECT_ACTION_CATALOG_TESTS_FAILED'], dotnet_failure_diagnostic(
+            b'\x1b[31m  Failed Integration.DirectActionCatalogTests.Valid_case [25 ms]\x1b[0m',b''))
+        for spoof in (b'Failed Integration.DirectEventReviewTestsExtra.Noise [1 s]',
+                      b'  Error Message: Integration.DirectEventReviewTests.Noise [FAIL]',
+                      b'  Failed Integration.DirectEventReviewTests.Noise private-sentinel [1 s]',
+                      b'[xUnit.net 00:01] Integration.DirectEventReviewTests.Noise private-sentinel [FAIL]'):
+            self.assertEqual(['OTHER_TESTS_FAILED'], dotnet_failure_diagnostic(spoof,b''))
+
+    def test_wave3_diagnostics_are_bounded_fixed_and_keep_failure(self):
+        import contextlib, io, json
+        from scripts.ci.jobs import dotnet_failure_diagnostic, execute, JobError
+        output=(b'private-prefix\n' + b'x'*1000000 + b'\n'
+                + b'  Failed Integration.DirectEventReviewTests.Case(private-sentinel) [1 m 12 s]\n')
+        self.assertEqual(['DIRECT_EVENT_REVIEW_TESTS_FAILED'],dotnet_failure_diagnostic(b'',output))
+        process=unittest.mock.Mock(returncode=1)
+        process.communicate.return_value=(output,b'')
+        stream=io.StringIO()
+        with contextlib.redirect_stdout(stream),patch('scripts.ci.jobs.subprocess.Popen',return_value=process):
+            with self.assertRaises(JobError) as caught:execute(['dotnet','test','private-command'])
+        self.assertEqual('CI_COMMAND_FAILED',caught.exception.token)
+        diagnostic=json.loads(stream.getvalue())
+        self.assertEqual(['DIRECT_EVENT_REVIEW_TESTS_FAILED'],diagnostic['dotnetTests'])
+        self.assertEqual(['OTHER'],diagnostic['dotnetMethods'])
+        self.assertNotIn('private-sentinel',stream.getvalue())
+        self.assertNotIn('private-command',stream.getvalue())
+
     def test_compose_failure_reports_only_allowlisted_test_identity(self):
         from scripts.ci.jobs import dotnet_failure_diagnostic, dotnet_failure_methods
         output = (b"[xUnit.net 00:01] Integration.Compose.LocalStackTests."
