@@ -74,8 +74,16 @@ public sealed class DirectEventInboxOpenBaoTests : IAsyncLifetime
             var progress=Path.Combine(Path.GetTempPath(),"direct-inbox-progress-"+Guid.NewGuid().ToString("N"));
             try
             {
-                var start=new ProcessStartInfo("/usr/share/dotnet/dotnet");
-                start.ArgumentList.Add("/usr/share/dotnet/sdk/10.0.403/vstest.console.dll");
+                var runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                var root = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+                if (string.IsNullOrWhiteSpace(root))
+                    root = Directory.GetParent(runtime.TrimEnd(Path.DirectorySeparatorChar))?.Parent?.Parent?.FullName;
+                Assert.False(string.IsNullOrWhiteSpace(root), "DOTNET_TEST_HOST_UNAVAILABLE");
+                var host = Path.Combine(root!, "dotnet");
+                var vstest = Path.Combine(root!, "sdk", "10.0.403", "vstest.console.dll");
+                Assert.True(File.Exists(host) && File.Exists(vstest), "DOTNET_TEST_HOST_UNAVAILABLE");
+                var start=new ProcessStartInfo(host);
+                start.ArgumentList.Add(vstest);
                 start.ArgumentList.Add(typeof(DirectEventInboxOpenBaoTests).Assembly.Location);
                 start.ArgumentList.Add("--TestCaseFilter:FullyQualifiedName~DirectEventInboxOpenBaoTests&DisplayName~test_only_concurrency");
                 start.Environment["DIRECT_EVENT_CONCURRENCY_CHILD"]="1";
