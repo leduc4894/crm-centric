@@ -434,6 +434,36 @@ def dotnet_failure_methods(stdout, stderr):
         if '[FAIL]' not in line: continue
         found=re.search(r'Integration\.(?:ContainerRuntimeTests|KeycloakContainerTests)\.([A-Za-z0-9_]+)',line)
         if found and found.group(1) in allowed and found.group(1) not in observed: observed.append(found.group(1))
+    wave3_methods = {
+        'DirectEventInboxOpenBaoTests': (
+            'Ingress_login_and_real_openbao_persist_only_bound_ciphertext_and_fail_closed_on_outage',
+            'Trigger_processor_decrypts_real_transit_only_for_lease_and_preserves_work_when_sealed',
+        ),
+        'DirectSimulatedAppsTests': (
+            'IndependentLmsReceivesAuthorizedActionOnce', 'PermanentLmsLostAckRetriesSameActionOnce',
+            'OldPermittedWorkerResumesAfterReplacementSucceeds', 'FiniteLmsLostAckRemainsUnknown',
+            'RestoredStaleLmsCannotReportSuccess', 'ForeignTenantCannotInspectOrTrigger',
+            'RestrictedProducerAtomicallyCommitsIntent', 'CredentialAndPayloadNeverAppearInSecretStoreLogs',
+            'RestrictedProducerRollbackRemovesBusinessAndIntent', 'DisabledConnectionOrRevokedCredentialCannotSend',
+            'OfflineLmsPreservesIntentAndRecovers', 'InvalidOrAcceptedLmsResponseNeverClaimsSuccess',
+            'ExampleCatalogSchemasRespectCrmSchemaPolicy', 'LmsCatalogCreatedByAuthorizedOperator',
+        ),
+        'DirectWorkerSecretFileTests': (
+            'ReadsRegularOwnerOnlyFile', 'RejectsFinalAndParentSymlinks',
+            'RejectsWritableUntrustedParentAndTraversal', 'ParentReplacementRaceNeverReadsOtherDirectory',
+            'DockerBindMountRejectsWrongOwnerAndAcceptsMatchingOwner', 'RejectsDirectoriesAndFifosWithoutBlocking',
+        ),
+    }
+    header=re.compile(r'^\s*\[xUnit\.net [0-9:.]+\]\s+Integration\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)(?:\([^\r\n]*\))? \[FAIL\]\s*$')
+    failed=set()
+    for line in text.splitlines():
+        if len(line)>8192: continue
+        match=header.fullmatch(line)
+        if match and match.group(2) in wave3_methods.get(match.group(1), ()):
+            failed.add((match.group(1), match.group(2)))
+    for family, methods in wave3_methods.items():
+        for name in methods:
+            if (family, name) in failed and name not in observed: observed.append(name)
     for family, name in _compose_failure_records(text):
         if name in _COMPOSE_FAILURE_METHODS[family] and name not in observed: observed.append(name)
     return observed or ['OTHER']

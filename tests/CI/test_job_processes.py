@@ -393,6 +393,20 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(['Parallel_projects_do_not_share_resources'], diagnostic['dotnetMethods'])
         self.assertNotIn('private-sentinel', stream.getvalue())
 
+    def test_wave3_failure_methods_are_allowlisted_and_hide_theory_arguments(self):
+        from scripts.ci.jobs import dotnet_failure_methods
+        output = (b'[xUnit.net 00:01:23.00] Integration.DirectWorkerSecretFileTests.DockerBindMountRejectsWrongOwnerAndAcceptsMatchingOwner [FAIL]\n'
+                  b'[xUnit.net 00:01:23.00] Integration.DirectSimulatedAppsTests.InvalidOrAcceptedLmsResponseNeverClaimsSuccess(mode: "private-sentinel") [FAIL]\n'
+                  b'[xUnit.net 00:01:23.00] Integration.DirectEventInboxOpenBaoTests.Ingress_login_and_real_openbao_persist_only_bound_ciphertext_and_fail_closed_on_outage(scenario: "private-sentinel") [FAIL]\n'
+                  b'[xUnit.net 00:01:23.00] Integration.DirectWorkerSecretFileTests.private_sentinel [FAIL]\n')
+        self.assertEqual(['Ingress_login_and_real_openbao_persist_only_bound_ciphertext_and_fail_closed_on_outage',
+                          'InvalidOrAcceptedLmsResponseNeverClaimsSuccess',
+                          'DockerBindMountRejectsWrongOwnerAndAcceptsMatchingOwner'], dotnet_failure_methods(output, b''))
+        self.assertEqual(['OTHER'], dotnet_failure_methods(b'private-sentinel [FAIL]', b''))
+        forged = (b'[xUnit.net 00:01:23.00] Integration.DirectWorkerSecretFileTests.OfflineLmsPreservesIntentAndRecovers [FAIL]\n'
+                  b'private [xUnit.net 00:01:23.00] Integration.DirectWorkerSecretFileTests.ReadsRegularOwnerOnlyFile [FAIL]\n')
+        self.assertEqual(['OTHER'], dotnet_failure_methods(forged, b''))
+
     def test_compatibility_failure_reports_only_allowlisted_reason(self):
         import contextlib, io, json, sys
         cases = [(b'{"reason":"SDK_TOOLCHAIN_REVIEW_REQUIRED","detail":"private-sentinel"}', 'SDK_TOOLCHAIN_REVIEW_REQUIRED'),
