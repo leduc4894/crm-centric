@@ -1,0 +1,19 @@
+# ADR-026 — Permanent retirement of direct connections
+
+Date: 2026-12-03. Status: accepted as the user-approved design; implementation, release/security review and P0 acceptance remain open. Related: [design](../superpowers/specs/2026-12-03-direct-connection-retirement-design.md), [plan](../superpowers/plans/2026-12-03-direct-connection-retirement.md), [ADR-024](14-ADR-024-DIRECT-EVENTS-DRAFT.md), and [ADR-025](15-ADR-025-DIRECT-CONNECTION-LIFECYCLE-DRAFT.md).
+
+## Decision
+
+A tenant owner/admin with `integrations.install` can permanently retire a direct connection using its strong connection ETag. A retired connection cannot be reactivated or used for new inbound events, credentials, catalog changes or work. A pending or leased destination blocks retirement with `DIRECT_CONNECTION_WORK_PENDING` so accepted work is not stranded; an event with no subscription remains reviewable and does not block. Unresolved credential operations fail closed with `DIRECT_CONNECTION_OPERATIONS_PENDING`. No event, ciphertext, tombstone or external credential is silently deleted, and this decision does not claim remote credentials or previously issued tokens are revoked.
+
+The retirement marker and timestamp are server-owned, immutable, tenant-scoped and audited. Commit the marker, state change to `disabled` and version bump atomically with the required authorization and fence checks. A POST with the current ETag against a retired connection returns the original receipt without another version bump or audit. A stale precondition returns 412; a client reconciling an unknown outcome reads the separate status endpoint. Preserve original response shapes: legacy consumers still see `state: disabled` and cannot reactivate the connection. New clients use the separate retirement receipt and do not offer activation or mutation when status is retired or unavailable.
+
+Tombstones remain indefinitely during this MVP, and therefore are preserved at least 90 days after the persisted retirement time. No automatic tombstone purge is introduced. Retain the OpenBao key versions needed by every retained ciphertext and backup; retirement does not authorize destroying those keys. Since existing ciphertext rotation only supports active connections, a compromised key affecting retired data requires separately designed recovery. Preserve work, holds and tombstones during migration and restore. A downgrade that would remove existing retirement state must fail closed.
+
+## Contract and compatibility
+
+The change is additive to the [canonical OpenAPI](../contracts/crm-api.openapi.yaml): POST `/api/v1/integrations/connections/{id}/retire` and GET `/api/v1/integrations/connections/{id}/retirement` return a closed status `{connectionId, retiredAt, version}`; `retiredAt` is null before retirement. This avoids widening the existing closed `DirectConnection` schema or its state enum. Existing clients may still display `disabled`; their attempt to activate a retired connection must fail with a reason token rather than change its state. A future UI must display permanent status separately and fail closed on status-load failure.
+
+Both routes derive the tenant from authentication, require active membership and `integrations.install`, and the mutation requires the same tenant-admin authorization as lifecycle transitions. 409 distinguishes unresolved work/operations; stale/missing preconditions return 412/428; errors carry reason and correlation identifiers. Old and new contract consumers, real PostgreSQL tenant/race/rollback tests, and generated SDK compatibility remain required before release. Existing installation v1 and credential protocols are not replaced.
+
+The actual-base compatibility review, consumer-owner coordination required by ADR-022, patched OpenBao production image, security and restore drills remain open. No automatic production rollout, full compatibility or P0 acceptance follows from this ADR or its contract alone.

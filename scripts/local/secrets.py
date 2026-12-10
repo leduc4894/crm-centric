@@ -56,6 +56,16 @@ def _publish(source: Path, destination: Path):
 
 def ensure_secret_state(state_dir: Path, project: str, existing_volumes: bool) -> SecretState:
     """Return fixed secret-file paths; never print or rotate credential values."""
+    return _ensure_state(state_dir, project, existing_volumes, PASSWORDS, CONNECTIONS)
+
+def ensure_workload_secret_state(state_dir: Path, project: str, existing_volumes: bool) -> SecretState:
+    roles = ('crm_discovery', 'crm_approval', 'crm_proof', 'crm_reconcile', 'crm_prepare', 'crm_dispatch', 'crm_restart')
+    passwords = tuple(role + '_password' for role in roles)
+    connections = {role + '_connection': ('crm', role, role + '_password') for role in roles}
+    return _ensure_state(state_dir, project, existing_volumes, passwords, connections)
+
+def _ensure_state(state_dir, project, existing_volumes, passwords, connections):
+    names = (*passwords, *connections)
     state_dir = Path(os.path.abspath(state_dir))
     temporary = None
     try:
@@ -66,10 +76,10 @@ def ensure_secret_state(state_dir: Path, project: str, existing_volumes: bool) -
         for parent in (state_dir, *state_dir.parents):
             if parent.is_symlink():
                 raise SecretStateMismatch()
-        files = {name: state_dir / name for name in NAMES}
+        files = {name: state_dir / name for name in names}
         if state_dir.exists():
             _private(state_dir, True)
-            if set(p.name for p in state_dir.iterdir()) != {*NAMES, 'manifest.json'}:
+            if set(p.name for p in state_dir.iterdir()) != {*names, 'manifest.json'}:
                 raise SecretStateMismatch()
             for file in [*files.values(), state_dir / 'manifest.json']:
                 _private(file)
@@ -83,8 +93,8 @@ def ensure_secret_state(state_dir: Path, project: str, existing_volumes: bool) -
         # Parent is a lifecycle-owned directory; never chmod an existing parent.
         state_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary = Path(tempfile.mkdtemp(prefix='.secrets-', dir=state_dir.parent))
-        values = {name: os.urandom(32).hex().encode('ascii') for name in PASSWORDS}
-        for name, (database, role, password) in CONNECTIONS.items():
+        values = {name: os.urandom(32).hex().encode('ascii') for name in passwords}
+        for name, (database, role, password) in connections.items():
             values[name] = (f'Host=crm-db;Port=5432;Database={database};Username={role};Password=' + values[password].decode('ascii')).encode('ascii')
         for name, value in values.items():
             _write(temporary / name, value)

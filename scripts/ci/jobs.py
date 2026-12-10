@@ -250,6 +250,113 @@ def dotnet_failure_diagnostic(stdout, stderr):
         if (re.search(rf'Integration\.{escaped}\.[^\r\n]*\[FAIL\]',text)
                 or re.search(rf'Failed Integration\.{escaped}\.',text)):
             matches.append(re.sub(r'(?<!^)(?=[A-Z])','_',name).upper()+'_FAILED')
+    # Reviewed Wave 3 family names only. Never emit a method, theory argument,
+    # assertion message or arbitrary name from test output.
+    wave3_classes = (
+        'DirectActionCatalogTests',
+        'DirectActionClockFenceMigrationTests',
+        'DirectActionDeliveryApiTests',
+        'DirectActionDeliveryStorageTests',
+        'DirectActionDeliveryTests',
+        'DirectActionHostedPostgresTlsTests',
+        'DirectActionLegacyScopeUpgradeTests',
+        'DirectActionOperatorScopeCommandTests',
+        'DirectActionOperatorScopeTests',
+        'DirectActionOperatorScopeTlsProcessTests',
+        'DirectActionOutboxStorageTests',
+        'DirectActionOutboxTests',
+        'DirectActionSecurityStorageTests',
+        'DirectActionSecurityTests',
+        'DirectActionWorkerBaoReadinessTests',
+        'DirectActionWorkerTenantTests',
+        'DirectConnectionLifecycleDisabledTests',
+        'DirectConnectionLifecycleHistoricalMigrationTests',
+        'DirectConnectionLifecycleTests',
+        'DirectConnectionRetirementHistoricalTests',
+        'DirectConnectionRetirementRaceTests',
+        'DirectConnectionRetirementTests',
+        'DirectConnectionTests',
+        'DirectCredentialHistoricalMigrationTests',
+        'DirectCredentialLiveRouteTests',
+        'DirectCredentialRouteFenceTests',
+        'DirectCredentialTests',
+        'DirectEventAttachmentMigrationTests',
+        'DirectEventBindingTests',
+        'DirectEventCatalogTests',
+        'DirectEventDispatchRoleTests',
+        'DirectEventDispatchTests',
+        'DirectEventEnvelopeTests',
+        'DirectEventHttpBoundaryTests',
+        'DirectEventIdentityTests',
+        'DirectEventInboxOpenBaoTests',
+        'DirectEventInboxStoreTests',
+        'DirectEventIngressTests',
+        'DirectEventKestrelRawTargetTests',
+        'DirectEventPayloadValidationTests',
+        'DirectEventRequestTests',
+        'DirectEventReviewTests',
+        'DirectEventRuntimeHostTests',
+        'DirectEventSchemaPolicyTests',
+        'DirectEventSignatureTests',
+        'DirectEventSignedRequestTests',
+        'DirectInboxAdmissionStorageTests',
+        'DirectInboxAuthorityFenceTests',
+        'DirectInboxDedupGuardTests',
+        'DirectInboxDedupKeyTests',
+        'DirectInboxDedupOpenBaoTests',
+        'DirectInboxDedupSecretBufferTests',
+        'DirectInboxGuardConcurrencyDiagnosticTests',
+        'DirectInboxIngressRoleTests',
+        'DirectInboxRotationTests',
+        'DirectInboxStorageTests',
+        'DirectInboxSubscriptionTests',
+        'DirectInboxTransitCapabilityTests',
+        'DirectInboxTransitTests',
+        'DirectProbeProfileTests',
+        'DirectProbeTransportTests',
+        'DirectProjectionWorkerSecurityTests',
+        'DirectRestoreFenceTests',
+        'DirectSecretStorageTests',
+        'DirectSimulatedAppsTests',
+        'DirectTimelineProjectionTests',
+        'DirectWorkerRestoreFenceStartupTests',
+        'DirectWorkerSecretFileTests',
+        'HistoricalDirectInboxStorageRollbackTests',
+        'HistoricalDirectInboxSubscriptionTests',
+        'HistoricalDirectSecretRollbackTests',
+        'HistoricalDirect_connection_migration_rejects_rollback_with_a_retained_draft',
+        'HistoricalListMigrationRollbackAndUpgradePreserveConnections',
+        'HistoricalSubscriptionRevisionRollbackTests',
+        'HistoricalUpgradePreservesExistingDraftAndAddsVerifiedMemberReadAccess',
+        'InstallationCatalogTests',
+        'InstallationChallengeProofTests',
+        'InstallationChallengeTransportTests',
+        'InstallationChallengeWorkerTests',
+        'InstallationReapprovalMigrationTests',
+        'InstallationReceiptTests',
+        'InstallationSecurityTests',
+        'OpenBaoIdentityTests',
+        'OpenBaoOperationsTests',
+        'OpenBaoRecoveryTests',
+        'OpenBaoServerTests',
+        'OutboundAuthorityTests',
+        'OutboundFixtureTlsRegressionTests',
+        'OutboundMigrationOrderTests',
+        'OutboundReceiptTests',
+        'TradingIngressProcessTests',
+    )
+    wave3_seen=set()
+    header=re.compile(r'^\s*\[xUnit\.net [0-9:.]+\]\s+Integration\.([A-Za-z0-9_]+)\.[A-Za-z0-9_]+(?:\([^\r\n]*\))? \[FAIL\]\s*$')
+    summary=re.compile(r'^\s*Failed Integration\.([A-Za-z0-9_]+)\.[A-Za-z0-9_]+(?:\([^\r\n]*\))? \[(?:[0-9.]+ (?:ms|s|m|h))(?: [0-9.]+ (?:ms|s|m))?\]\s*$')
+    reviewed=set(wave3_classes)
+    for line in text.splitlines():
+        if len(line)>8192:continue
+        match=header.fullmatch(line) or summary.fullmatch(line)
+        if match and match.group(1) in reviewed:wave3_seen.add(match.group(1))
+    for name in wave3_classes:
+        if name in wave3_seen:
+            token=re.sub(r'(?<!^)(?=[A-Z])','_',name).upper()+'_FAILED'
+            if token not in matches:matches.append(token)
     compose_families = {family for family, _ in _compose_failure_records(text)}
     for name, token in (
         ('LocalStackTests', 'COMPOSE_LOCAL_STACK_TESTS_FAILED'),
@@ -268,9 +375,15 @@ def dotnet_failure_diagnostic(stdout, stderr):
             continue
         detail_line = lines[index + 2].strip()
         stage, separator, detail = detail_line.partition(': ')
-        if separator and stage in ('operation', 'initial startup') and 'LOCAL_START_TIMEOUT' in detail.split(', '):
-            if 'LOCAL_START_TIMEOUT' not in matches:
-                matches.append('LOCAL_START_TIMEOUT')
+        if separator and stage in ('operation', 'initial startup'):
+            allowed = ('LOCAL_START_TIMEOUT', 'LOCAL_CONFIGURATION_INVALID', 'LOCAL_PORT_CONFLICT',
+                       'LOCAL_PREREQUISITE_MISSING', 'LOCAL_BOOTSTRAP_FAILED', 'LOCAL_MIGRATION_FAILED',
+                       'LOCAL_IDP_NOT_READY', 'LOCAL_REALM_DRIFT', 'LOCAL_SECRET_STATE_MISMATCH',
+                       'LOCAL_LIFECYCLE_BUSY', 'LOCAL_SMOKE_FAILED')
+            details = detail.split(', ')
+            for token in allowed:
+                if token in details and token not in matches:
+                    matches.append(token)
         record = next(_compose_failure_records(line), None)
         if record == ('LocalStackTests', 'Api_uses_trusted_tls_backchannel_with_unchanged_public_issuer'):
             safe_stage = re.fullmatch(
@@ -321,6 +434,36 @@ def dotnet_failure_methods(stdout, stderr):
         if '[FAIL]' not in line: continue
         found=re.search(r'Integration\.(?:ContainerRuntimeTests|KeycloakContainerTests)\.([A-Za-z0-9_]+)',line)
         if found and found.group(1) in allowed and found.group(1) not in observed: observed.append(found.group(1))
+    wave3_methods = {
+        'DirectEventInboxOpenBaoTests': (
+            'Ingress_login_and_real_openbao_persist_only_bound_ciphertext_and_fail_closed_on_outage',
+            'Trigger_processor_decrypts_real_transit_only_for_lease_and_preserves_work_when_sealed',
+        ),
+        'DirectSimulatedAppsTests': (
+            'IndependentLmsReceivesAuthorizedActionOnce', 'PermanentLmsLostAckRetriesSameActionOnce',
+            'OldPermittedWorkerResumesAfterReplacementSucceeds', 'FiniteLmsLostAckRemainsUnknown',
+            'RestoredStaleLmsCannotReportSuccess', 'ForeignTenantCannotInspectOrTrigger',
+            'RestrictedProducerAtomicallyCommitsIntent', 'CredentialAndPayloadNeverAppearInSecretStoreLogs',
+            'RestrictedProducerRollbackRemovesBusinessAndIntent', 'DisabledConnectionOrRevokedCredentialCannotSend',
+            'OfflineLmsPreservesIntentAndRecovers', 'InvalidOrAcceptedLmsResponseNeverClaimsSuccess',
+            'ExampleCatalogSchemasRespectCrmSchemaPolicy', 'LmsCatalogCreatedByAuthorizedOperator',
+        ),
+        'DirectWorkerSecretFileTests': (
+            'ReadsRegularOwnerOnlyFile', 'RejectsFinalAndParentSymlinks',
+            'RejectsWritableUntrustedParentAndTraversal', 'ParentReplacementRaceNeverReadsOtherDirectory',
+            'DockerBindMountRejectsWrongOwnerAndAcceptsMatchingOwner', 'RejectsDirectoriesAndFifosWithoutBlocking',
+        ),
+    }
+    header=re.compile(r'^\s*\[xUnit\.net [0-9:.]+\]\s+Integration\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)(?:\([^\r\n]*\))? \[FAIL\]\s*$')
+    failed=set()
+    for line in text.splitlines():
+        if len(line)>8192: continue
+        match=header.fullmatch(line)
+        if match and match.group(2) in wave3_methods.get(match.group(1), ()):
+            failed.add((match.group(1), match.group(2)))
+    for family, methods in wave3_methods.items():
+        for name in methods:
+            if (family, name) in failed and name not in observed: observed.append(name)
     for family, name in _compose_failure_records(text):
         if name in _COMPOSE_FAILURE_METHODS[family] and name not in observed: observed.append(name)
     return observed or ['OTHER']
@@ -392,6 +535,50 @@ def browser_failure_diagnostic(env, stdout, stderr):
             'browserCommands':commands,'browserStatuses':sorted(statuses)}
 
 
+def compatibility_failure_reason(stdout):
+    allowed = {'CONTRACT_BASE_UNAVAILABLE', 'CONTRACT_POLICY_REVIEW_REQUIRED',
+               'SDK_TOOLCHAIN_REVIEW_REQUIRED', 'CONTRACT_TOOL_UNAVAILABLE',
+               'CONTRACT_INPUT_INVALID', 'CONTRACT_INPUT_REVIEW_REQUIRED',
+               'CONTRACT_DIFF_ERROR', 'CONTRACT_TOOL_ERROR', 'CONTRACT_BREAKING',
+               'SDK_SURFACE_INCOMPATIBLE', 'SECURITY_REVIEW_REQUIRED',
+               'SCHEMA_COMPATIBILITY_REVIEW_REQUIRED'}
+    if len(stdout) > 1024 * 1024:
+        return 'other'
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result: raise ValueError('duplicate key')
+            result[key] = value
+        return result
+    def reject_constant(_):
+        raise ValueError('non-finite constant')
+    try:
+        value = json.loads(stdout, object_pairs_hook=unique, parse_constant=reject_constant)
+        reason = value.get('reason') if isinstance(value, dict) else None
+        return reason if isinstance(reason, str) and reason in allowed else 'other'
+    except (ValueError, UnicodeError, RecursionError):
+        return 'other'
+
+
+def plan3_aggregate_failed_cases(stdout):
+    allowed = {'argument error', 'ci checkout', 'clean export target', 'early failure',
+               'failed stack start', 'harness argument error', 'interrupt', 'interrupt envelope',
+               'interrupted teardown failure', 'missing typescript', 'ordinary teardown failure',
+               'scratch cleanup', 'staged mutation', 'teardown failure', 'terminate envelope',
+               'toolchain mismatch'}
+    if len(stdout) > 1024 * 1024:
+        return ['other']
+    try:
+        lines = stdout.decode('utf-8', errors='strict').splitlines()
+        names = {line[6:] if line[6:] in allowed else 'other' for line in lines if line.startswith('FAIL  ')}
+        return sorted(names) if names else ['other']
+    except UnicodeError:
+        return ['other']
+
+
+BACKEND_TEST_TIMEOUT = 6600
+
+
 def execute(command, timeout=3300, env=None):
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -403,6 +590,10 @@ def execute(command, timeout=3300, env=None):
     except subprocess.TimeoutExpired:
         stop_process_group(process)
         process.communicate()
+        timeout_stages = {('dotnet','test'):'dotnet-test', ('dotnet','restore'):'dotnet-restore',
+                          ('dotnet','build'):'dotnet-build', ('npm','ci'):'npm-install'}
+        print(json.dumps({'reasonToken':'CI_COMMAND_TIMEOUT',
+                          'commandStage':timeout_stages.get(tuple(command[:2]),'other')}))
         raise JobError('CI_COMMAND_TIMEOUT') from None
     except BaseException:
         stop_process_group(process)
@@ -421,7 +612,8 @@ def execute(command, timeout=3300, env=None):
             try:
                 result = json.loads(line)
                 for field, basis in (('securityReview', 'maintainer-reviewed-adr-019'),
-                                     ('contactReview', 'maintainer-reviewed-adr-020-021')):
+                                     ('contactReview', 'maintainer-reviewed-adr-020-021'),
+                                     ('directReview', 'maintainer-reviewed-unreleased-direct-integration')):
                     review = result.get(field, {})
                     if (result.get('reason') == 'CONTRACT_BREAKING_REVIEWED'
                             and review.get('basis') == basis
@@ -456,6 +648,8 @@ def execute(command, timeout=3300, env=None):
             }
             stage = browser_stages.get(tuple(command[5:8]), browser_stages.get(tuple(command[5:7]), stage))
         diagnostic={'reasonToken':'CI_COMMAND_FAILED','commandStage':stage}
+        if stage == 'contract-compatibility': diagnostic['compatibilityReason'] = compatibility_failure_reason(stdout)
+        if stage == 'plan3-aggregate-reporting': diagnostic['plan3FailedCases'] = plan3_aggregate_failed_cases(stdout)
         if stage == 'browser-vitest': diagnostic['vitestFailedFiles'] = vitest_failure_files(command)
         if stage in ('browser-provider','browser-contacts'):
             diagnostic.update(browser_failure_diagnostic(env,stdout,stderr))
@@ -471,14 +665,31 @@ def execute(command, timeout=3300, env=None):
     return stdout.decode().strip()
 
 
-def native_suite(command, suites, name, format, output, env=None):
+def native_suite(command, suites, name, format, output, env=None, timeout=None):
     try:
-        execute(command, env=env)
+        if timeout is None:
+            execute(command, env=env)
+        else:
+            execute(command, env=env, timeout=timeout)
     finally:
         if output.is_file():
             payload = output.read_text()
             suites.append({'name':name,'format':format,
                            'report':payload if format == 'trx' else json.loads(payload)})
+
+
+
+def run_integration_native_suite(job, suites, scratch):
+    if job not in ('backend','compose'):
+        raise ValueError('invalid integration job')
+    category = 'Category=Compose' if job == 'compose' else 'Category!=Compose'
+    native_suite(['dotnet','test','tests/Integration/Integration.csproj','-c','Release',
+                  '--no-build','--no-restore','--filter',category,
+                  '--logger','trx;LogFileName=results.trx','--logger','console;verbosity=normal',
+                  '--results-directory',str(scratch)],
+                 suites,'compose' if job == 'compose' else 'non-compose',
+                 'trx',scratch/'results.trx',
+                 **({'timeout': BACKEND_TEST_TIMEOUT} if job == 'backend' else {}))
 
 
 def cleanup_resources(owner):
@@ -578,20 +789,17 @@ def atomic_write(output, report):
 
 
 def publish_report(report, output, identity, mode="hardening"):
-    from scripts.ci.summary import parse_cases
-    # The validation input contains native diagnostic payloads. Keep it private
-    # and outside the always-uploaded artifact tree even on cancellation.
+    from scripts.ci.publication import normalized_report
+    # Validation inputs may contain private theory parameters. Neither native
+    # nor unreviewed normalized identities reach the upload path.
     with tempfile.TemporaryDirectory(prefix='ci-private-validation-') as directory:
         private = Path(directory)/'native.json'
         private.write_text(json.dumps(report))
         parsed = parse_report('normalized',private,identity,mode=mode)
-    for suite in report['suites']:
-        if 'format' in suite:
-            name = suite['name']
-            cases = parse_cases(suite['format'],suite['report'])
-            suite.clear(); suite.update(name=name, tests=cases)
-    report.update(passed=parsed.passed,failed=parsed.failed,skipped=parsed.skipped,total=parsed.total)
-    atomic_write(output,report)
+        clean = normalized_report(report,parsed,identity,mode=mode)
+        private.write_text(json.dumps(clean))
+        if parse_report('normalized',private,identity,mode=mode)!=parsed:raise ReportError()
+    atomic_write(output,clean)
     return parsed
 
 
@@ -601,6 +809,11 @@ def ci_tests_prerequisites():
         ['npm','ci','--ignore-scripts','--no-audit','--no-fund'],
         ['docker','pull',image],
     ]
+
+
+def run_backend_python_suites(run):
+    run('local', 'tests/Local')
+    run('examples', 'tests/Examples')
 
 
 def run_ci_python_suites(run):
@@ -662,14 +875,8 @@ def main():
             elif args.job in ('backend','compose'):
                 execute(['dotnet','restore','CrmPlatform.sln','--locked-mode'])
                 execute(['dotnet','build','CrmPlatform.sln','-c','Release','--no-restore'])
-                category = 'Category=Compose' if args.job == 'compose' else 'Category!=Compose'
-                native_suite(['dotnet','test','tests/Integration/Integration.csproj','-c','Release',
-                         '--no-build','--no-restore','--filter',category,
-                         '--logger','trx;LogFileName=results.trx','--logger','console;verbosity=normal',
-                         '--results-directory',str(scratch)],
-                             report['suites'],'compose' if args.job == 'compose' else 'non-compose',
-                             'trx',scratch/'results.trx')
-                if args.job == 'backend': py_suite('local','tests/Local')
+                run_integration_native_suite(args.job, report['suites'], scratch)
+                if args.job == 'backend': run_backend_python_suites(py_suite)
             else:
                 execute(['npm','ci','--ignore-scripts','--no-audit','--no-fund'])
                 image = json.loads(Path('tools/contracts/toolchain.json').read_text())['dotnetImage']
@@ -715,29 +922,18 @@ def main():
         report['status'] = 'success'
         report['elapsed_seconds'] = time.monotonic()-started
         publish_report(report,args.output,identity,mode=args.mode)
-        token = 'CI_JOB_COMPLETE'
+        print(json.dumps({'job':args.job,'status':'success','reasonToken':'CI_JOB_COMPLETE','correlationId':correlation}))
+        return 0
     except (JobError, ReportError, ValueError, KeyError, OSError) as failure:
         report['status'] = 'failure'
         token = failure.token if isinstance(failure,JobError) else (failure.reason_token if isinstance(failure,ReportError) else 'CI_JOB_INPUT_INVALID')
-    # Retain safe discovered counts on failure; missing suites still fail aggregation.
-    for suite in report['suites']:
-        if 'format' in suite:
-            from scripts.ci.summary import parse_cases
-            name = suite['name']
-            try:
-                cases = parse_cases(suite['format'],suite['report'])
-            except ReportError:
-                cases = []
-            suite.clear(); suite.update(name=name,tests=cases)
-    cases = [case for suite in report['suites'] for case in suite['tests']]
-    report.update(passed=sum(c['outcome']=='passed' for c in cases),
-                  failed=sum(c['outcome']=='failed' for c in cases),
-                  skipped=sum(c['outcome']=='skipped' for c in cases), total=len(cases))
-    report['reason_token'] = token
-    report['elapsed_seconds'] = time.monotonic()-started
-    atomic_write(args.output,report)
-    print(json.dumps({'job':args.job,'status':report['status'],'reasonToken':token,'correlationId':correlation}))
-    return 0 if report['status'] == 'success' else 1
+    # A failed or incomplete run must not publish raw test identities, theory
+    # arguments or diagnostics, even if completion is interrupted.
+    failure_report={'job':args.job,'status':'failure','reason_token':token,'correlation_id':correlation,
+                    'suites':[],'passed':0,'failed':0,'skipped':0,'total':0}
+    atomic_write(args.output,failure_report)
+    print(json.dumps({'job':args.job,'status':'failure','reasonToken':token,'correlationId':correlation}))
+    return 1
 
 if __name__ == '__main__':
     sys.exit(main())

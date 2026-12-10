@@ -184,6 +184,26 @@ PY
   chmod +x "$dir/scripts/dev-up.sh" "$dir/scripts/dev-smoke.sh"
 }
 
+# Signal cases exercise the real gate and smoke/teardown process boundary, not
+# package installation or SDK generation. Keep their unrelated setup local and
+# deterministic; the normal gate continues to run the real commands.
+stub_signal_prerequisites() {
+  local dir="$1"
+  mkdir -p "$dir/.signal-bin"
+  cat > "$dir/.signal-bin/npm" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'ci --ignore-scripts --no-audit --no-fund' | \
+  'run typecheck -w apps/crm-web' | 'run lint -w apps/crm-web' | \
+  'run test -w apps/crm-web' | 'run build -w apps/crm-web' | \
+  'run scan:leaks -w apps/crm-web' | 'run test:e2e -w apps/crm-web') exit 0 ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$dir/.signal-bin/npm"
+  printf 'raise SystemExit(0)\n' > "$dir/scripts/contracts/check.py"
+}
+
 # Runs the aggregate gate and captures its exit code and output.
 run_gate() {
   local dir="$1"
@@ -394,13 +414,14 @@ case_interrupt_tears_the_stack_down() {
   local dir="$work/interrupt"
   make_sandbox "$dir"
   stub_driven_tools "$dir"
+  stub_signal_prerequisites "$dir"
   printf '#!/usr/bin/env bash\nprintf "%%s" "$$" > "%s/.smoke-pid"\nsleep 30\n' "$dir" > "$dir/scripts/dev-smoke.sh"
   printf '#!/usr/bin/env bash\ntouch "%s/.teardown-marker"\nexit 0\n' "$dir" > "$dir/scripts/dev-down.sh"
   chmod +x "$dir/scripts/dev-smoke.sh" "$dir/scripts/dev-down.sh"
   local out="$work/interrupt.out"
   # A background job inherits SIGINT as ignored, so the disposition is reset
   # before the gate is executed; otherwise the interrupt would never reach it.
-  setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  PATH="$dir/.signal-bin:$PATH" setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
     bash "$dir/scripts/check-plan3.sh" --base-ref "$base_ref" --with-browser > "$out" 2>&1 &
   local pid=$!
   local waited=0
@@ -444,7 +465,7 @@ run_interrupted_gate() {
   local out="$work/interrupt-$signal.out"
   # A background job inherits SIGINT as ignored, so the disposition is reset
   # before the gate is executed; otherwise the interrupt would never reach it.
-  setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  PATH="$dir/.signal-bin:$PATH" setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
     bash "$dir/scripts/check-plan3.sh" --base-ref "$base_ref" --with-browser > "$out" 2>&1 &
   local pid=$!
   local waited=0
@@ -477,6 +498,7 @@ make_interruptible_sandbox() {
   local dir="$1"
   make_sandbox "$dir"
   stub_driven_tools "$dir"
+  stub_signal_prerequisites "$dir"
   printf '#!/usr/bin/env bash\nprintf "%%s" "$$" > "%s/.smoke-pid"\nsleep 30\n' "$dir" > "$dir/scripts/dev-smoke.sh"
   printf '#!/usr/bin/env bash\ntouch "%s/.teardown-marker"\nexit 0\n' "$dir" > "$dir/scripts/dev-down.sh"
   chmod +x "$dir/scripts/dev-smoke.sh" "$dir/scripts/dev-down.sh"

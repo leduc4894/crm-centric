@@ -40,6 +40,15 @@ it('rejects malformed response bodies', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ items: [{}], nextCursor: null }));
   await expect(client().listContacts()).rejects.toMatchObject({ reasonToken: 'WEB_CRM_CONTRACT_INVALID' });
 });
+it.each(['1990-12-31T23:59:60.123456789Z', '1991-01-01t01:59:60.1+02:00', '2026-12-03T23:59:00.123456789+23:59'])(
+  'preserves an admitted timeline timestamp %s', async occurredAt => {
+    vi.stubGlobal('fetch', async () => Response.json({ items: [{ id, contactId: id, inboxId: id, source: 'partner', type: 'event', occurredAt, summary: 'External event' }], nextCursor: null }));
+    expect((await client().listTimeline(id)).data.items[0]?.occurredAt).toBe(occurredAt);
+  });
+it.each(['1990-12-30T23:59:60Z', '1990-12-31T23:59:61Z', '2026-02-30T00:00:00+23:59', '2026-12-03T00:00:00+24:00', 'junk'])('rejects invalid timeline timestamp %s', async occurredAt => {
+  vi.stubGlobal('fetch', async () => Response.json({ items: [{ id, contactId: id, inboxId: id, source: 'partner', type: 'event', occurredAt, summary: 'External event' }], nextCursor: null }));
+  await expect(client().listTimeline(id)).rejects.toMatchObject({ reasonToken: 'WEB_CRM_CONTRACT_INVALID' });
+});
 it('aborts on timeout', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', (req: Request) => new Promise((_resolve, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason))));

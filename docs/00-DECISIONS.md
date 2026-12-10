@@ -22,13 +22,15 @@
 | [ADR-018](architecture/08-ADR-018-P0-CONTRACT-BASELINE.md) | P0 contract baseline: manifest v2, inbox identity, webhook framing, bounded DSL, error/concurrency và durability envelope | Khép gaps trước runtime | Pre-release migration/consumer fixtures; runtime gates vẫn mở |
 | [ADR-019](architecture/09-ADR-019-ACCESS-TOKEN-PROFILE.md) | Wave 1 identity APIs require issuer-reserved signed access-token purpose | Prevent same-audience ID-token authorization | Behavioral break; issuer and consumer migration before rollout |
 
+**Cập nhật phạm vi 2026-12-03:** [ADR-027](architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) quy định direct connection và E2E với ứng dụng ngoài độc lập; DemoModule/manifest không là prerequisite. Các ADR module cũ bên dưới được giữ để theo dõi lịch sử và tương thích.
+
 ## Ràng buộc không được phá vỡ
 1. Module chạy khác host phải hoạt động; không được dùng local disk, shared database hay reference assembly nội bộ CRM.
 2. Contact CRM không được dùng làm authentication principal.
 3. Token OIDC cần audience, issuer, expiry, signature validation và tenant scoped authorization.
 4. Mọi public contract phải có version + migration/deprecation policy.
 5. Không ghi đè kết quả giao dịch/hoa hồng từ CRM; owner thuộc Trading/Backcom.
-6. CRM phải chạy ổn khi DemoModule/CRM integration mất mạng; dead-letter/replay có thể khôi phục.
+6. CRM phải chạy ổn khi ứng dụng ngoài hoặc CRM integration mất mạng; dead-letter/replay có thể khôi phục.
 7. Mọi mutation tenant-bound đều enforce tenant ở backend và database access path; không tin tenant_id chỉ vì client gửi.
 
 ## Mở trước khi code

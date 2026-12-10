@@ -1,4 +1,11 @@
 import type { components, operations } from '@crm-centric/crm-client';
+type ActionPage = operations['listDirectActionDeliveries']['responses'][200]['content']['application/json'];
+const actionPage: ActionPage = { items: [], nextCursor: null };
+// @ts-expect-error Cursor presence is required, even on the last page.
+const invalidActionPage: ActionPage = { items: [] };
+// @ts-expect-error Delivery status pages never contain action payloads.
+const actionPageWithPayload: ActionPage = { items: [], nextCursor: null, payload: {} };
+void [actionPage, invalidActionPage, actionPageWithPayload];
 type Create = components['schemas']['CreateContact'];
 type Update = components['schemas']['UpdateContact'];
 type Rule = components['schemas']['AutomationRule'];
@@ -27,3 +34,38 @@ void client.GET('/api/v1/tags', { params: { header: headers, query: { cursor: 'o
 void client.POST('/api/v1/custom-fields', { params: { header: headers }, body: { key: 'due', displayName: 'Due', dataType: 'date' } });
 void client.PUT('/api/v1/contacts/{id}/fields/{fieldId}', { params: { path: { id, fieldId: id }, header: headers }, body: { value: null } });
 void client.DELETE('/api/v1/contacts/{id}/tags/{tagId}', { params: { path: { id, tagId: id }, header: headers } });
+
+// A separately packaged consumer can use the additive retirement contract.
+type Retirement = components['schemas']['DirectConnectionRetirement'];
+const activeRetirement: Retirement = { connectionId: id, retiredAt: null, version: 1 };
+const retired: components['schemas']['DirectConnectionRetirementReceipt'] = { connectionId: id, retiredAt: '2026-12-03T00:00:00Z', version: 2 };
+// @ts-expect-error a successful retirement receipt always has a timestamp
+const invalidReceipt: components['schemas']['DirectConnectionRetirementReceipt'] = { connectionId: id, retiredAt: null, version: 2 };
+void invalidReceipt;
+// @ts-expect-error receipt is closed
+const extraRetirement: Retirement = { connectionId: id, retiredAt: null, version: 1, state: 'retired' };
+// @ts-expect-error version is required
+const incompleteRetirement: Retirement = { connectionId: id, retiredAt: null };
+void [activeRetirement, retired, extraRetirement, incompleteRetirement];
+void client.POST('/api/v1/integrations/connections/{id}/retire', { params: { path: { id }, header: headers } });
+void client.GET('/api/v1/integrations/connections/{id}/retirement', { params: { path: { id } } });
+
+void client.GET('/api/v1/integrations/event-reviews', { params: { header: headers, query: { limit: 1 } } });
+void client.POST('/api/v1/integrations/event-reviews/{inboxId}/attach', {
+  params: { path: { inboxId: id }, header: headers }, body: { contactId: id }
+});
+const eventReview: components['schemas']['DirectEventReview'] = {
+  inboxId: id, connectionId: id, source: 'mailto:catalog@example.test', type: 'registered.catalog@example.test', occurredAt: '2026-12-03T00:00:00Z', state: 'review'
+};
+void eventReview;
+
+// A v2 action capability can omit either defaulted guarantee on the wire.
+type ActionCapability = components['schemas']['DirectActionDeliveryCapability'];
+const defaultCapability: ActionCapability = {};
+const receiverCapability: ActionCapability = { deliveryGuarantee: 'receiver_idempotent', dedupRetentionSeconds: 86400 };
+const synchronousCapability: ActionCapability = { completionGuarantee: 'synchronous_effect' };
+// @ts-expect-error Unknown guarantee is not a supported capability.
+const unknownGuarantee: ActionCapability = { deliveryGuarantee: 'other' };
+// @ts-expect-error Unknown completion capability is not supported.
+const unknownCompletion: ActionCapability = { completionGuarantee: 'other' };
+void [defaultCapability, receiverCapability, synchronousCapability, unknownGuarantee, unknownCompletion];

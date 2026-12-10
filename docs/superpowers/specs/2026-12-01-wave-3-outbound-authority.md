@@ -1,0 +1,30 @@
+# Outbound OAuth enrollment and cutover
+
+## Authority
+
+An environment administrator enrolls a trusted issuer by its exact HTTPS issuer URL and trusted discovery configuration. Keycloak is the default. A separate operator enrolls an issuer registration for a tenant, installation and one purpose (panel or action). Store the environment issuer ID, issuer-assigned client ID, receiver audience, exact scope set and receiver verification key, plus a monotonic enrollment revision. Resolve the receiver origin from the installation’s live, consumed approval challenge at reservation and recheck that installation revision at cutover. Require exclusive assignment of (issuer, client ID) to one such tuple so a receiver can map the token to one installation. The operator database login must be explicitly authorized for that tuple. Tenant administrators and application database roles cannot enroll themselves or sign receiver receipts. Re-enrollment fences all incomplete attempts at older revisions.
+
+## Candidate proof
+
+Use a fresh issuer client registration for rotation so that a positive grant proves the candidate registration works independently of the predecessor. Operators provision clients and receiver bindings via their administrative channels. The candidate secret enters OpenBao through protected input and the existing immutable operation/reference and MAC check. A worker takes a short database transaction to reserve a bounded attempt, persisting operation, candidate, expected predecessor, revision, nonce, expiry and correlation ID. After committing it exchanges the candidate at the configured issuer using client_credentials. Enforce TLS, constrained egress, bounded time and response size, and reject redirects and require the discovered token and signing-key endpoints to share the trusted issuer origin.
+
+Verify the token signature using trusted issuer keys and an algorithm allowlist. Require the expected issuer, client identity, receiver audience, exact granted scopes, and valid lifetime. Only send the token to an independently operated, enrolled receiver proof endpoint that performs its normal bearer authentication and resolves the registration locally. Require a signed receipt binding nonce, operation, enrollment revision, receiver-resolved tenant/installation/purpose, candidate client, audience, scopes, token digest and expiry. Specify canonical encoding, key selection and test vectors in a versioned receiver contract before implementation. A successful HTTP status or an echoed request is insufficient. Never persist or log bearer tokens, secrets, request bodies or raw error responses.
+
+## Atomic completion and recovery
+
+Acquire the installation lifecycle lock and binding locks in existing order. Recheck enrollment revision, operation fence and unconsumed nonce, deadline, lifecycle, current grants, candidate and expected predecessor. Consume proof, activate the candidate, locally deny predecessor sends, record audit and enqueue issuer retirement in one commit. Duplicate completion reads the recorded result. Revocation wins against an in-flight stale proof by invalidating the attempt under the same lock. An uncertain grant or receiver outcome stays pending and cannot change the predecessor. Resolve an unknown database commit by operation ID before scheduling another attempt. Retry issuer retirement idempotently using a separately authorized operator and verified issuer state. Record local cutover, issuer retirement and access-token expiry separately.
+
+## Migration and contract review
+
+Introduce additive private tables, indexes and restricted functions first. Existing receipt-backed outbound operations stay pending until explicitly enrolled and proven. Existing inbound controls retain their independent credential flow. Add an optional, versioned receiver proof capability before enabling any new enrollment. Existing modules can continue on their existing version. Making proof mandatory for already active consumers or changing existing callback payloads requires a breaking-contract ADR, migration plan and consumer tests before release. Roll back by fencing new attempts and sends while preserving pending operations, receipts, denial and retirement records. Never reactivate a retired predecessor as a rollback shortcut.
+
+## Tests required before cutover
+
+Exercise operator role isolation and stale revision/revocation races on PostgreSQL. Verify OpenBao lost-write acknowledgment and storage reconciliation, real Keycloak claims and scope behavior, and an independent receiver with an independently provisioned verification key. Cover swapped tenant, purpose, client, audience, scopes, key, stale receipt and cross-operation replay. Exercise crash after attempt reservation, receiver response and unknown activation commit. Leave the production gate and platform acceptance drills open until their own evidence exists.
+
+
+## Verifier and issuer-owner responsibilities
+
+The isolated verifier database login is a trusted attester. Only its workload receives an exact-path OpenBao read identity. It verifies issuer and receiver cryptography before submitting the receipt digest to its protected finalization routine. PostgreSQL serializes and checks the current authorities, fence, lifetime and predecessor. The enrollment login, staging login, CRM application and issuer retirement login cannot finalize proof. Protect verifier login credentials as production signing authority. The issuer retirement owner records a distinct human attestation only after authenticated issuer administrative read-back and a rejected new grant. CRM keeps a pending request when that observation is unavailable.
+
+Each issuer enable/disable transition advances its trust epoch. A consumed proof or in-flight attempt at a different epoch cannot confer eligibility. Registrations are immutable apart from permanent local disabling. After upgrading a database that had outbound proofs before epoch pinning, use a fresh enrollment and proof. Existing retirement work is backfilled from local binding state without marking it attested.

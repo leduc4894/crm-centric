@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crm-centric.example/schemas/direct-connection-create.schema.json",
+  "title": "Direct connection creation request",
+  "description": "Configuration metadata only; authorization, tenant context, secret storage and network destination policy are enforced separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S", "not": {"pattern": "\\u0000"}},
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^https://[^/@?#\\s]+(?:/[^?#\\s]*)?$"
+    }
+  },
+  "required": ["name", "baseUrl"]
+}

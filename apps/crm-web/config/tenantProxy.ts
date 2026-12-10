@@ -12,10 +12,11 @@ export function scopedApiProxy(target: ProxyTarget): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const raw = req.url ?? '';
-        const tenants = /^\/api\/v1\/tenants(?:\?.*)?$/.test(raw);
-        const methods = tenants ? ['GET'] : contactMethods(raw);
+        const organizationLookup = raw === '/api/v1/organization/default';
+        const unscoped = organizationLookup || /^\/api\/v1\/tenants(?:\?.*)?$/.test(raw);
+        const methods = unscoped ? ['GET'] : contactMethods(raw);
         if (!methods) { next(); return; }
-        const prefix = tenants ? 'WEB_TENANT' : 'WEB_CRM';
+        const prefix = unscoped ? 'WEB_TENANT' : 'WEB_CRM';
         const fail = (status: number, reasonToken: string) => {
           if (res.headersSent) { res.destroy(); return; }
           res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -24,7 +25,7 @@ export function scopedApiProxy(target: ProxyTarget): Plugin {
         if (!methods.includes(req.method ?? '')) { fail(405, prefix + '_METHOD_INVALID'); return; }
         const headers: Record<string, string> = { accept: 'application/json' };
         if (typeof req.headers.authorization === 'string') headers.authorization = req.headers.authorization;
-        if (!tenants) {
+        if (!unscoped) {
           for (const name of ['x-tenant-id', 'if-match', 'x-contact-id', 'content-type']) {
             const value = req.headers[name];
             if (typeof value === 'string') headers[name] = value;
@@ -35,7 +36,7 @@ export function scopedApiProxy(target: ProxyTarget): Plugin {
           const forwarded: Record<string, string> = { 'cache-control': 'no-store' };
           if (typeof response.headers['content-type'] === 'string') forwarded['content-type'] = response.headers['content-type'];
           if (typeof response.headers['x-correlation-id'] === 'string') forwarded['x-correlation-id'] = response.headers['x-correlation-id'];
-          if (!tenants && typeof response.headers.etag === 'string') forwarded.etag = response.headers.etag;
+          if (!unscoped && typeof response.headers.etag === 'string') forwarded.etag = response.headers.etag;
           response.on('aborted', () => res.destroy());
           response.on('error', () => res.destroy());
           res.writeHead(response.statusCode ?? 502, forwarded); response.pipe(res);
@@ -44,7 +45,7 @@ export function scopedApiProxy(target: ProxyTarget): Plugin {
         upstream.on('error', () => fail(502, prefix + '_PROXY_UNAVAILABLE'));
         req.on('aborted', () => upstream.destroy());
         res.on('close', () => upstream.destroy());
-        if (tenants || req.method === 'GET') upstream.end();
+        if (unscoped || req.method === 'GET') upstream.end();
         else req.pipe(upstream);
       });
     }

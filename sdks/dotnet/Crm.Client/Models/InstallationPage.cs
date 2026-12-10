@@ -51,11 +51,11 @@ public readonly partial struct InstallationPage
     /// If the instance is valid, this property will not be <see cref="JsonValueKind.Undefined"/>.
     /// </para>
     /// </remarks>
-    public Crm.Client.Models.InstallationPage.InstallationArray Items
+    public Crm.Client.Models.InstallationPage.InstallationDetailArray Items
     {
         get
         {
-            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ItemsUtf8, out Crm.Client.Models.InstallationPage.InstallationArray value))
+            if (_parent.TryGetNamedPropertyValue(_idx, JsonPropertyNames.ItemsUtf8, out Crm.Client.Models.InstallationPage.InstallationDetailArray value))
             {
                 return value;
             }

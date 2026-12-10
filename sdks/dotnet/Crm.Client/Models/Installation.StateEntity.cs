@@ -340,18 +340,16 @@ public readonly partial struct Installation
         /// <typeparam name="TContext">The immutable context to pass in to the match function.</typeparam>
         /// <typeparam name="TResult">The result of calling the match function.</typeparam>
         /// <param name="context">The context to pass to the match function.</param>
-        /// <param name="matchDiscovered">Match 1st item.</param>
-        /// <param name="matchValidated">Match 2nd item.</param>
-        /// <param name="matchPendingApproval">Match 3rd item.</param>
-        /// <param name="matchActive">Match 4th item.</param>
-        /// <param name="matchDegraded">Match 5th item.</param>
-        /// <param name="matchDisabled">Match 6th item.</param>
-        /// <param name="matchUninstalled">Match 7th item.</param>
+        /// <param name="matchValidated">Match 1st item.</param>
+        /// <param name="matchPendingApproval">Match 2nd item.</param>
+        /// <param name="matchActive">Match 3rd item.</param>
+        /// <param name="matchDegraded">Match 4th item.</param>
+        /// <param name="matchDisabled">Match 5th item.</param>
+        /// <param name="matchUninstalled">Match 6th item.</param>
         /// <param name="defaultMatch">Match any other value.</param>
         /// <returns>An instance of the value returned by the match function.</returns>
         public TResult Match<TContext, TResult>(
             in TContext context,
-            Func<TContext, TResult> matchDiscovered,
             Func<TContext, TResult> matchValidated,
             Func<TContext, TResult> matchPendingApproval,
             Func<TContext, TResult> matchActive,
@@ -365,35 +363,30 @@ public readonly partial struct Installation
         {
             if (this.ValueEquals(Constants.Enum1))
             {
-                return matchDiscovered(context);
+                return matchValidated(context);
             }
 
             if (this.ValueEquals(Constants.Enum2))
             {
-                return matchValidated(context);
+                return matchPendingApproval(context);
             }
 
             if (this.ValueEquals(Constants.Enum3))
             {
-                return matchPendingApproval(context);
+                return matchActive(context);
             }
 
             if (this.ValueEquals(Constants.Enum4))
             {
-                return matchActive(context);
+                return matchDegraded(context);
             }
 
             if (this.ValueEquals(Constants.Enum5))
             {
-                return matchDegraded(context);
-            }
-
-            if (this.ValueEquals(Constants.Enum6))
-            {
                 return matchDisabled(context);
             }
 
-            if (this.ValueEquals(Constants.Enum7))
+            if (this.ValueEquals(Constants.Enum6))
             {
                 return matchUninstalled(context);
             }
@@ -405,17 +398,15 @@ public readonly partial struct Installation
         /// Matches the value against the constant values, and returns the result of calling the provided match function for the first match found.
         /// </summary>
         /// <typeparam name="TResult">The result of calling the match function.</typeparam>
-        /// <param name="matchDiscovered">Match 1st item.</param>
-        /// <param name="matchValidated">Match 2nd item.</param>
-        /// <param name="matchPendingApproval">Match 3rd item.</param>
-        /// <param name="matchActive">Match 4th item.</param>
-        /// <param name="matchDegraded">Match 5th item.</param>
-        /// <param name="matchDisabled">Match 6th item.</param>
-        /// <param name="matchUninstalled">Match 7th item.</param>
+        /// <param name="matchValidated">Match 1st item.</param>
+        /// <param name="matchPendingApproval">Match 2nd item.</param>
+        /// <param name="matchActive">Match 3rd item.</param>
+        /// <param name="matchDegraded">Match 4th item.</param>
+        /// <param name="matchDisabled">Match 5th item.</param>
+        /// <param name="matchUninstalled">Match 6th item.</param>
         /// <param name="defaultMatch">Match any other value.</param>
         /// <returns>An instance of the value returned by the match function.</returns>
         public TResult Match<TResult>(
-            Func<TResult> matchDiscovered,
             Func<TResult> matchValidated,
             Func<TResult> matchPendingApproval,
             Func<TResult> matchActive,
@@ -426,35 +417,30 @@ public readonly partial struct Installation
         {
             if (this.ValueEquals(Constants.Enum1))
             {
-                return matchDiscovered();
+                return matchValidated();
             }
 
             if (this.ValueEquals(Constants.Enum2))
             {
-                return matchValidated();
+                return matchPendingApproval();
             }
 
             if (this.ValueEquals(Constants.Enum3))
             {
-                return matchPendingApproval();
+                return matchActive();
             }
 
             if (this.ValueEquals(Constants.Enum4))
             {
-                return matchActive();
+                return matchDegraded();
             }
 
             if (this.ValueEquals(Constants.Enum5))
             {
-                return matchDegraded();
-            }
-
-            if (this.ValueEquals(Constants.Enum6))
-            {
                 return matchDisabled();
             }
 
-            if (this.ValueEquals(Constants.Enum7))
+            if (this.ValueEquals(Constants.Enum6))
             {
                 return matchUninstalled();
             }

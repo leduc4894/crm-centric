@@ -26,7 +26,8 @@ def validate(data):
             raise ValueError('CI_WORKFLOW_TRUST_INVALID')
         if job.get('runs-on') != 'ubuntu-24.04':
             raise ValueError('CI_WORKFLOW_RUNNER_INVALID')
-        if not isinstance(job.get('timeout-minutes'), int) or not 1 <= job['timeout-minutes'] <= 90:
+        maximum_timeout = 120 if name == 'backend' else 90
+        if type(job.get('timeout-minutes')) is not int or not 1 <= job['timeout-minutes'] <= maximum_timeout:
             raise ValueError('CI_WORKFLOW_TIMEOUT_INVALID')
         if name in JOBS and 'if' in job:
             raise ValueError('CI_WORKFLOW_SKIPPED_JOB')

@@ -8,6 +8,23 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 class WorkflowTests(unittest.TestCase):
+    def test_backend_job_budget_covers_command_and_setup(self):
+        import inspect
+        from scripts.ci.jobs import execute, BACKEND_TEST_TIMEOUT
+        workflow = yaml.safe_load((ROOT / '.github/workflows/wave0.yml').read_text())
+        command_seconds = inspect.signature(execute).parameters['timeout'].default
+        self.assertGreaterEqual(BACKEND_TEST_TIMEOUT, 6600)
+        self.assertGreaterEqual(workflow['jobs']['backend']['timeout-minutes'] * 60, BACKEND_TEST_TIMEOUT + 600)
+        self.assertGreaterEqual(workflow['jobs']['backend']['timeout-minutes'] * 60, command_seconds + 300)
+
+    def test_extended_timeout_is_limited_to_backend(self):
+        from scripts.ci.workflow import validate
+        workflow=yaml.safe_load((ROOT / '.github/workflows/wave0.yml').read_text())
+        validate(workflow)
+        for job,limit in (('backend',121),('compose',91)):
+            bad=copy.deepcopy(workflow);bad['jobs'][job]['timeout-minutes']=limit
+            with self.assertRaisesRegex(ValueError,'CI_WORKFLOW_TIMEOUT_INVALID'): validate(bad)
+
     def test_ci_and_benchmark_suites_are_required_in_hosted_inventory(self):
         import json
         from scripts.ci.aggregate import INVENTORY

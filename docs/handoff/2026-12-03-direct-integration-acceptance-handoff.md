@@ -1,0 +1,11 @@
+# Direct integration acceptance documentation handoff — 2026-12-03
+
+Objective: reconcile current product and acceptance documentation with the user's explicit decision to remove the module prerequisite. On `wave-3`, the user requested updating the related documents after the previous handoff incorrectly presented remote DemoModule as a required gate.
+
+Decision: [ADR-027](../architecture/17-ADR-027-DIRECT-INTEGRATION-ACCEPTANCE.md) replaces the old DemoModule acceptance requirement with remote E2E using an independent external application through a direct connection. Manifest and DemoModule are not required for the direct flow. Panel/SSO scope is a separate decision; this does not silently remove existing contracts or authorize breaking changes. Tenant isolation, concurrent duplicate, outage/recovery and restore acceptance remain. No E2E or P0 pass is claimed.
+
+Changed: AGENTS.md, README, decisions, PRD, backlog, acceptance checklist/matrix, direct protocol and compatibility disposition, current direct-connection plans/specs and ADRs. Older reconciliation/decision documents have a scope-update notice rather than rewritten historical results. Legacy contracts and fixtures are preserved. Updated [Plan 3 handoff](2026-12-03-plan-3-retirement-exit-handoff.md) corrects the previous conflicting reference. Current product/test commit before this documentation change: `783bde6b` / correction `a8cc73cd`; see Git history for the documentation commit containing this handoff.
+
+Verification: documentation-only; no runtime tests, E2E or CI run. ADR-027 local links: PASS 15/15 targets found. `git diff --check` on tracked documentation: PASS; staged documentation check is recorded by the commit command. Existing unrelated outbound source changes and untracked migration/fixture files remain uncommitted and must not be staged or discarded.
+
+Next: implement and run the independent direct-connection E2E in its appropriate wave, record actual evidence, and complete tenant isolation, concurrent duplicate, outage/recovery and restore acceptance. Review actual-base compatibility, consumer coordination, security and OpenBao gates as recorded in the Plan 3 handoff. Historical reports remain as evidence of their time and must not be mistaken for current acceptance requirements.

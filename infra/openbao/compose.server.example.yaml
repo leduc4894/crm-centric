@@ -1,0 +1,26 @@
+# Operator template only. Do not use until an official patched image is reviewed.
+services:
+  openbao:
+    image: "${OPENBAO_IMAGE:?Set the approved official OpenBao image with its sha256 digest}"
+    user: "${OPENBAO_UID:?Set a non-root UID}:${OPENBAO_GID:?Set a non-root GID}"
+    entrypoint: [bao]
+    command: [server, -config=/openbao/config.hcl]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - ./openbao.server.example.hcl:/openbao/config.hcl:ro
+      - ${OPENBAO_TLS_DIR:?Set a restricted TLS directory}:/openbao/tls:ro
+      - ${OPENBAO_DATA_DIR:?Set a private persistent Raft data directory}:/openbao/data
+    networks: [crm-secrets]
+    healthcheck:
+      test: [CMD, bao, status, -address=https://openbao:8200, -ca-cert=/openbao/tls/ca.crt]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+networks:
+  crm-secrets:
+    external: true
+    name: "${CRM_OPENBAO_NETWORK:?Set the private shared Docker network name}"

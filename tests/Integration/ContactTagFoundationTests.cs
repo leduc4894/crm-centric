@@ -140,14 +140,24 @@ public sealed class ContactTagFoundationTests : IAsyncLifetime
     [Fact]
     public async Task Empty_rollback_succeeds_and_populated_rollback_requires_backup_and_forward_fix()
     {
-        var migrator = context.GetService<IMigrator>();
+        await using var historical = new PostgresFixture();
+        await historical.InitializeAsync();
+        await using var connection = new NpgsqlConnection(historical.MigrationConnectionString);
+        await connection.OpenAsync();
+        await using var historicalContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(connection,
+            p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = historicalContext.GetService<IMigrator>();
+        const string target = "20261127020000_ContactTagsFoundation";
         await migrator.MigrateAsync(Previous);
-        Assert.Equal(DBNull.Value, await Sql(owner, "SELECT to_regclass('crm.tags')::text"));
-        await migrator.MigrateAsync();
-        await using (var tx = await owner.BeginTransactionAsync())
+        await Sql(connection, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", tenant);
+        await migrator.MigrateAsync(target);
+        await migrator.MigrateAsync(Previous);
+        Assert.Equal(DBNull.Value, await Sql(connection, "SELECT to_regclass('crm.tags')::text"));
+        await migrator.MigrateAsync(target);
+        await using (var tx = await connection.BeginTransactionAsync())
         {
-            await SetTenant(owner, tenant);
-            await Sql(owner, "INSERT INTO crm.tags(tenant_id,id,name,normalized_name) VALUES($1,gen_random_uuid(),'Name','name')", tenant);
+            await SetTenant(connection, tenant);
+            await Sql(connection, "INSERT INTO crm.tags(tenant_id,id,name,normalized_name) VALUES($1,gen_random_uuid(),'Name','name')", tenant);
             await tx.CommitAsync();
         }
         var ex = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Previous));

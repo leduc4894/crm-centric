@@ -129,7 +129,11 @@ public sealed class TenantIsolationTests : IAsyncLifetime
     [Fact]
     public async Task Staff_binding_write_rolls_back_if_audit_fails_and_populated_audit_prevents_downgrade()
     {
-        await using var admin = new NpgsqlConnection(db.MigrationConnectionString); await admin.OpenAsync();
+        await using var historical = new PostgresFixture();
+        await historical.InitializeAsync();
+        await using var admin = new NpgsqlConnection(historical.MigrationConnectionString); await admin.OpenAsync();
+        await using var dbContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(admin, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        await dbContext.GetService<IMigrator>().MigrateAsync("20261118010000_VerifiedStaffBindings");
         await PostgresFixture.ExecuteAsync(admin, """
             CREATE FUNCTION audit.reject_binding_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit failure'; END $$;
             CREATE TRIGGER fail_binding_audit BEFORE INSERT ON audit.staff_binding_changes FOR EACH ROW EXECUTE FUNCTION audit.reject_binding_change();
@@ -137,7 +141,6 @@ public sealed class TenantIsolationTests : IAsyncLifetime
         await Assert.ThrowsAsync<PostgresException>(() => PostgresFixture.ExecuteAsync(admin, "INSERT INTO platform.staff_bindings VALUES ('issuer','alice','active','ticket')"));
         await using (var check = new NpgsqlCommand("SELECT count(*) FROM platform.staff_bindings", admin)) Assert.Equal(0L, await check.ExecuteScalarAsync());
         await PostgresFixture.ExecuteAsync(admin, "DROP TRIGGER fail_binding_audit ON audit.staff_binding_changes; DROP FUNCTION audit.reject_binding_change(); INSERT INTO platform.staff_bindings VALUES ('issuer','alice','active','ticket')");
-        await using var dbContext = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(admin, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
         var ex = await Assert.ThrowsAsync<PostgresException>(() => dbContext.GetService<IMigrator>().MigrateAsync("20261118000000_TenantLifecycle"));
         Assert.Contains("staff binding audit exists", ex.MessageText);
         await using var remaining = new NpgsqlCommand("SELECT count(*) FROM audit.staff_binding_changes", admin);

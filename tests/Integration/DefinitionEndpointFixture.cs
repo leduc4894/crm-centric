@@ -4,17 +4,18 @@ using System.Text;
 using System.Text.Json;
 using Integration.Fixtures;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
 using Platform.Infrastructure.Persistence;
 using Xunit;
 
 namespace Integration;
 
-public abstract class DefinitionEndpointFixture : IAsyncLifetime
+public abstract class DefinitionEndpointFixture(bool durableCommits = false, string? installationMode = null, bool enableDirectConnectionLifecycle = false, string? initialMigration = null, bool postgresTls = false) : IAsyncLifetime
 {
-    protected readonly PostgresFixture db = new();
+    protected readonly PostgresFixture db = new(durableCommits: durableCommits, tls: postgresTls);
     protected readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid();
-    private FakeOidcIssuer issuer = null!;
+    protected FakeOidcIssuer issuer = null!;
     private ApiFactory factory = null!;
     private HttpClient client = null!;
     public async Task InitializeAsync()
@@ -22,7 +23,19 @@ public abstract class DefinitionEndpointFixture : IAsyncLifetime
         await db.InitializeAsync(); issuer = await FakeOidcIssuer.StartAsync();
         await using var c = new NpgsqlConnection(db.MigrationConnectionString); await c.OpenAsync();
         await using var ctx = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseNpgsql(c, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
-        await ctx.Database.MigrateAsync(); await DatabaseRoleGrants.ApplyAsync(c, db.ApplicationRole, default);
+        if (initialMigration is null)
+        { await ctx.Database.MigrateAsync(); await DatabaseRoleGrants.ApplyAsync(c, db.ApplicationRole, default); }
+        else
+        {
+            await ctx.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>().MigrateAsync(initialMigration);
+            await using var grant = new NpgsqlCommand($"GRANT USAGE ON SCHEMA platform TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.create_direct_connection(uuid,text,text,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", c);
+            await grant.ExecuteNonQueryAsync();
+            if (enableDirectConnectionLifecycle)
+            {
+                await using var lifecycle = new NpgsqlCommand($"GRANT SELECT ON platform.memberships TO {PostgresFixture.Quote(db.ApplicationRole)}; GRANT EXECUTE ON FUNCTION platform.lock_verified_staff(text,text), platform.lock_active_membership(text,text,uuid), platform.read_direct_connection(uuid,uuid,text,text), platform.transition_direct_connection(uuid,uuid,bigint,text,text,text,text) TO {PostgresFixture.Quote(db.ApplicationRole)}", c);
+                await lifecycle.ExecuteNonQueryAsync();
+            }
+        }
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO platform.tenants VALUES (@t,'A','active',now()),(@o,'B','active',now());
             INSERT INTO platform.memberships VALUES
@@ -32,17 +45,30 @@ public abstract class DefinitionEndpointFixture : IAsyncLifetime
             INSERT INTO platform.staff_bindings SELECT @iss,s,'active','ticket' FROM unnest(ARRAY['owner','admin','agent','operator','revoked','other','outsider']) s;
             """, c);
         cmd.Parameters.AddWithValue("t", tenant); cmd.Parameters.AddWithValue("o", other); cmd.Parameters.AddWithValue("iss", issuer.Issuer.AbsoluteUri); await cmd.ExecuteNonQueryAsync();
-        factory = new ApiFactory(new Dictionary<string, string?> { ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
+        StartApi(installationMode);
+    }
+
+    protected async Task RestartApiAsync(string mode, string? approvalVerifier = null)
+    {
+        client.Dispose();
+        await factory.DisposeAsync();
+        StartApi(mode, approvalVerifier);
+    }
+
+    private void StartApi(string? mode, string? approvalVerifier = null)
+    {
+        factory = new ApiFactory(new Dictionary<string, string?> { ["DirectConnections:LifecycleEnabled"] = enableDirectConnectionLifecycle ? "true" : "false", ["ConnectionStrings:Platform"] = db.ApplicationConnectionString, ["ConnectionStrings:ApprovalVerifier"] = approvalVerifier, ["Integrations:ServiceRole"] = approvalVerifier is null ? null : "approval-verifier", ["Oidc:Issuer"] = issuer.Issuer.AbsoluteUri, ["Oidc:Audience"] = "crm-api", ["Oidc:MetadataAddress"] = new Uri(issuer.Issuer, ".well-known/openid-configuration").AbsoluteUri, ["Integrations:InstallationProtocol"] = mode, ["ContactCursor:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), ["Oidc:AllowHttpLoopback"] = "true" });
         client = factory.CreateClient();
     }
     public async Task DisposeAsync() { client.Dispose(); await factory.DisposeAsync(); await issuer.DisposeAsync(); await db.DisposeAsync(); }
     protected string Issuer => issuer.Issuer.AbsoluteUri;
 
-    protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body = null, string subject = "owner", string? selected = null, bool anonymous = false, string[]? match = null, HttpContent? chunkedBody = null)
+    protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body = null, string subject = "owner", string? selected = null, bool anonymous = false, string[]? match = null, HttpContent? chunkedBody = null, string[]? idempotencyKeys = null, string? scope = null)
     {
         using var req = new HttpRequestMessage(method, path);
-        if (!anonymous) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Role = "owner" }));
+        if (!anonymous) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issuer.IssueToken(new() { Subject = subject, Role = "owner", Scope = scope }));
         req.Headers.Add("X-Tenant-Id", selected ?? tenant.ToString());
+        if (idempotencyKeys is not null) req.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKeys);
         if (match is not null) req.Headers.TryAddWithoutValidation("If-Match", match);
         if (body is not null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
         if (chunkedBody is not null)

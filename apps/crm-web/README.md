@@ -2,7 +2,7 @@
 
 Minimal React + TypeScript workspace for the CRM platform frontend.
 
-This slice provides the platform shell, browser OIDC sign-in, tenant selection, a restricted
+This slice provides the platform shell, browser OIDC sign-in, automatic default organization lookup, a restricted
 same-origin development proxy and the operational health UI.
 
 ## Prerequisites
@@ -81,10 +81,10 @@ The dev server proxies the following exact paths to the validated loopback API:
 | -------------- | ---------------------------------- |
 | `/health/live` | `http://127.0.0.1:${LOCAL_API_PORT:-5080}` |
 | `/health/ready`| `http://127.0.0.1:${LOCAL_API_PORT:-5080}` |
-| `GET /api/v1/tenants` | `http://127.0.0.1:${LOCAL_API_PORT:-5080}` |
+| `GET /api/v1/organization/default` | `http://127.0.0.1:${LOCAL_API_PORT:-5080}` |
 
-The tenant-list proxy accepts GET only, forwards its bearer header but strips cookies and the
-tenant header, and rejects upstream redirects. Other API and IdP paths are not forwarded.
+The exact default organization lookup accepts GET only. The proxy also supports the existing
+tenant directory and the allowlisted tenant-scoped CRM operations.
 The health allowlist is validated at startup and a wildcard CORS origin is never configured.
 
 ### Health proxy credential stripping
@@ -108,13 +108,13 @@ affected, but this control applies to both health paths.
 For health requests, `Accept`, `Content-Type` and `X-Correlation-Id` are forwarded unchanged.
 The health proxy keeps the browser `Host` header because `changeOrigin` is false.
 
-The separate tenant-list proxy builds its upstream request headers independently: it sets
+For the default organization lookup the proxy builds fresh upstream headers. It sets
 `Accept: application/json` and forwards `Authorization` when present. It does not forward the
 incoming cookie, tenant, content-type, correlation or host headers; the HTTP client supplies the
 upstream host. Its response forwards content type and correlation ID when present, sets
 `Cache-Control: no-store`, and rejects redirects.
 
-## Browser sign-in and tenant selection
+## Browser sign-in and default organization
 
 Set these public Vite settings before starting the development server (the values are not secrets):
 
@@ -133,16 +133,24 @@ in [IdP configuration](../../docs/operations/05-IDP-CONFIGURATION.md). The API m
 same issuer and its configured `crm-api` audience. No client secret belongs in browser config.
 
 The browser uses code + S256 with state and nonce; a short-lived single-use transaction is held
-in session storage through the redirect. Issued tokens and selected tenant remain in memory, so a
-full reload requires signing in again. The list supports pagination and suspended tenants cannot be
-selected. Selection is not authorization: the API validates tenant membership and staff binding.
+in session storage through the redirect. After verified sign-in the callback opens the contact list. The browser obtains the organization
+from `GET /api/v1/organization/default`. The API validates active membership and verified staff
+binding before returning the configured organization. A denied lookup leaves contacts unavailable.
+Issued tokens and organization context stay in memory. A full reload requires sign-in again.
+
+Set `DefaultOrganization__TenantId` on every API replica to the confirmed active tenant UUID.
+Follow the inventory, provisioning, rollout verification and rollback steps in the
+[default organization runbook](../../docs/operations/12-DEFAULT-ORGANIZATION.md).
+
 Logout clears local memory before submitting a provider logout request. Provider availability and
 session termination are separate from local cleanup; logout is not a promise that issued tokens are
 immediately revoked.
 
-Production ingress must serve the SPA and tenant-list API on the same HTTPS origin, route the exact
-callback to the SPA, preserve the intended authorization header only on API routes, and strip
-untrusted forwarding headers. The development proxy does not provide production routing. The built
+Serve the SPA and CRM API on the same HTTPS origin. Route `/auth/callback` to the SPA and
+`GET /api/v1/organization/default` to the API. Forward bearer authorization on the lookup,
+strip cookies and tenant headers there, reject upstream redirects and preserve `Cache-Control: no-store`.
+Forward the tenant context header on allowlisted tenant-scoped CRM requests. Strip untrusted
+forwarding headers. The development proxy does not provide production routing. The built
 callback prelude must execute before resources load: configure a CSP hash or nonce for the actual
 emitted inline script and accommodate Trusted Types if enforced; do not enable unrestricted inline
 scripts. The focused ordering evidence currently covers Chromium, not all browsers.

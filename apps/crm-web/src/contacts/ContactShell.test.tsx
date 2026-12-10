@@ -5,11 +5,30 @@ import { renderContactRoute as renderShell } from './testRouter';
 const a = 'ABCDEF01-0000-4000-8000-000000000001', b = '10000000-0000-4000-8000-000000000002';
 let tenant: string | null = null;
 let identity: string | null = 'principal';
-const auth = { getAccessToken: () => 'synthetic', invalidate: vi.fn(), getSnapshot: () => ({ status: 'authenticated', issuer: 'issuer', subject: identity }) };
+const auth = { getAccessToken: () => 'synthetic', invalidate: vi.fn(), getSnapshot: () => authState };
 vi.mock('../tenant/TenantProvider', () => ({ useTenant: () => ({ selectedTenantId: tenant, identity: identity && JSON.stringify(['issuer', identity]) }) }));
 let authState = { status: 'authenticated', issuer: 'issuer', subject: 'principal' };
 vi.mock('../auth/AuthProvider', () => ({ useAuthClient: () => auth, useAuth: () => ({ state: authState }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); tenant = null; identity = 'principal'; authState = { status: 'authenticated', issuer: 'issuer', subject: 'principal' }; });
+it('renders an admitted leap-second event beside a note without changing its timestamp', async () => {
+  tenant = a; history.replaceState(null, '', '/app/contacts/' + a);
+  const time = '1990-12-31T23:59:60.123456789Z';
+  vi.stubGlobal('fetch', async (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path.endsWith('/timeline')) return Response.json({ items: [
+      { id: b, contactId: a, inboxId: b, occurredAt: time, source: 'partner', type: 'event', summary: 'External event' },
+      { id: a, contactId: a, inboxId: null, occurredAt: '1990-12-31T23:59:59Z', source: 'crm', type: 'note', summary: 'A note' }
+    ], nextCursor: null });
+    if (path.endsWith(a)) return Response.json({ id: a, displayName: 'Profile', version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' }, { headers: { ETag: '"v1"' } });
+    return Response.json({ items: [], nextCursor: null });
+  });
+  renderShell();
+  expect(await screen.findByText('External event')).toBeTruthy();
+  expect(screen.getByText('A note')).toBeTruthy();
+  const timeElement = screen.getByText(time);
+  expect(timeElement.getAttribute('datetime')).toBe(time);
+  expect(screen.queryByText('Invalid Date')).toBeNull();
+});
 it('does not display a cached list after editing a record when the new list read fails', async () => {
   const contact = { id: a, displayName: 'Old name', version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01' };
   let lists = 0, finishList: ((response: Response) => void) | undefined;
@@ -73,7 +92,7 @@ it('removes visible records synchronously on tenant and principal changes', asyn
   tenant = b; view.rerender();
   expect(screen.queryByText(record.displayName)).toBeNull();
   await waitFor(() => expect(pending).toHaveLength(2));
-  identity = 'next-principal'; view.rerender();
+  identity = 'next-principal'; authState = { ...authState, subject: identity }; view.rerender();
   await waitFor(() => expect(pending).toHaveLength(3));
   await act(async () => pending[2]!(page('Current')));
   await act(async () => pending[1]!(page('Previous principal')));
@@ -97,7 +116,7 @@ it.each(['tenant','principal','contact'])('discards pending activity and visible
   const input=await screen.findByLabelText('Tên thẻ mới');
   fireEvent.change(input,{target:{value:'Old draft'}});
   if(dimension==='tenant') tenant=b;
-  else if(dimension==='principal') identity='new';
+  else if(dimension==='principal') { identity='new'; authState = { ...authState, subject: identity }; }
   else await act(async () => { await view.router.navigate({ to: '/app/contacts/$contactId', params: { contactId: b } }); });
   view.rerender();
   expect(screen.queryByDisplayValue('Old draft')).toBeNull();

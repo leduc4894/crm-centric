@@ -1,12 +1,14 @@
 import { createApiClient, type components, type operations } from '@crm-centric/crm-client';
 import { readField, writeField, type FieldValue } from './losslessJson';
+import { validEventTimestamp } from './eventTimestamp';
 
 type Schema = components['schemas'];
 type PageQuery = NonNullable<operations['listTimeline']['parameters']['query']>;
 export type ContactQuery = NonNullable<operations['listContacts']['parameters']['query']>;
 export const contactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const strongTag = /^"v[1-9]\d*"$/;
-const knownReasons = new Set(['REQUEST_INVALID', 'NOT_FOUND', 'VERSION_CONFLICT', 'PRECONDITION_REQUIRED',
+const knownReasons = new Set(['EVENT_ALREADY_ATTACHED', 'EVENT_REVIEW_UNAVAILABLE', 'REQUEST_INVALID', 'NOT_FOUND', 'VERSION_CONFLICT', 'PRECONDITION_REQUIRED',
+  'DIRECT_ACTION_UNAVAILABLE', 'DIRECT_ACTION_OUTCOME_UNKNOWN', 'DIRECT_ACTION_TERMINAL_FAILURE', 'ACTION_PAYLOAD_EXPIRED', 'ACTION_RECONCILIATION_FENCING_REQUIRED', 'ACTION_RETRY_BUDGET_EXHAUSTED', 'ACTION_RECONCILIATION_CONFLICT', 'CONNECTION_INACTIVE',
   'PRECONDITION_INVALID', 'FIELD_VALUE_UNREPRESENTABLE', 'CRM_STORE_UNAVAILABLE', 'TENANT_FORBIDDEN',
   'TENANT_ACCESS_DENIED', 'TENANT_CONTEXT_INVALID', 'CONTACT_EMAIL_CONFLICT', 'AUTHENTICATION_REQUIRED',
   'CRM_CURSOR_UNAVAILABLE', 'CURSOR_INVALID', 'FIELD_KEY_CONFLICT', 'TAG_NAME_CONFLICT', 'INSUFFICIENT_SCOPE', 'INTERNAL_ERROR']);
@@ -29,8 +31,12 @@ const field: Guard<Schema['FieldDefinition']> = (v): v is Schema['FieldDefinitio
   typeof v.key === 'string' && typeof v.displayName === 'string' && typeof v.required === 'boolean' &&
   ['string', 'boolean', 'number', 'date'].some(type => type === v.dataType) && version(v.version);
 const entry: Guard<Schema['TimelineEntry']> = (v): v is Schema['TimelineEntry'] => object(v) && id(v.id) &&
-  id(v.contactId) && (v.inboxId === null || id(v.inboxId)) && date(v.occurredAt) &&
+  id(v.contactId) && (v.inboxId === null || id(v.inboxId)) && (v.inboxId === null ? date(v.occurredAt) : validEventTimestamp(v.occurredAt)) &&
   typeof v.summary === 'string' && typeof v.source === 'string' && typeof v.type === 'string';
+const delivery: Guard<Schema['DirectActionDeliveryStatus']> = (v): v is Schema['DirectActionDeliveryStatus'] => object(v) && id(v.actionId) &&
+  ['pending','leased','sending','succeeded','retry_wait','terminal_failed','outcome_unknown'].some(state => state === v.state) &&
+  typeof v.attemptCount === 'number' && Number.isSafeInteger(v.attemptCount) && v.attemptCount >= 0 &&
+  typeof v.reasonToken === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(v.reasonToken) && id(v.correlationId);
 function page<T>(item: Guard<T>) {
   return (v: unknown): v is { items: T[]; nextCursor: string | null } => object(v) && Array.isArray(v.items) &&
     v.items.every(item) && (v.nextCursor === null || (typeof v.nextCursor === 'string' && v.nextCursor.length > 0));
@@ -42,7 +48,7 @@ function json<T>(guard: Guard<T>) {
     return value;
   };
 }
-interface Scope { origin: string; tenantId: string; token: string; signal: AbortSignal; invalidate(): void; current?(): boolean }
+interface Scope { origin: string; tenantId: string; token: string; signal: AbortSignal; invalidate(correlationId: string): void; denyMembership?(correlationId: string): void; current?(): boolean }
 type Options = { signal: AbortSignal; credentials: 'omit'; redirect: 'error'; cache: 'no-store'; parseAs: 'text'; headers: Record<string, string> };
 interface WireResponse { response: Response; data?: unknown; error?: unknown }
 export function createCrmClient(scope: Scope) {
@@ -66,11 +72,13 @@ export function createCrmClient(scope: Scope) {
       checkScope();
       combined.throwIfAborted();
       if (!response.ok) {
-        if (response.status === 401) scope.invalidate();
         const problem = object(error) ? error : {};
         const reason = typeof problem.reasonToken === 'string' && knownReasons.has(problem.reasonToken) ? problem.reasonToken : 'WEB_CRM_API_ERROR';
         const correlation = problem.correlationId ?? response.headers.get('x-correlation-id');
-        throw new CrmError(reason, response.status, typeof correlation === 'string' && (id(correlation) || /^[0-9a-f]{32}$/i.test(correlation)) ? correlation : undefined);
+        const failure = new CrmError(reason, response.status, typeof correlation === 'string' && (id(correlation) || /^[0-9a-f]{32}$/i.test(correlation)) ? correlation : undefined);
+        if (response.status === 401) scope.invalidate(failure.correlationId);
+        if (response.status === 403 && reason === 'TENANT_ACCESS_DENIED') scope.denyMembership?.(failure.correlationId);
+        throw failure;
       }
       if (!successStatuses.includes(response.status)) throw invalid();
       const etag = response.headers.get('etag');
@@ -92,6 +100,38 @@ export function createCrmClient(scope: Scope) {
     return ids;
   }
   const api = {
+    listActionDeliveries(cursor?: string) {
+      return run([200], o => sdk.GET('/api/v1/integrations/actions', {
+        ...o, params: { header, query: cursor ? { cursor } : {} }
+      }), json(page(delivery)));
+    },
+    getActionDelivery(actionId: string) {
+      return run([200], o => sdk.GET('/api/v1/integrations/actions/{actionId}', {
+        ...o, headers: { ...o.headers, ...header }, params: { path: path({ actionId }) }
+      }), json(delivery));
+    },
+    reconcileActionDelivery(actionId: string, etag: string, key: string, outcome: 'confirmed_success' | 'confirmed_not_applied', reason: string) {
+      if (!id(key)) throw invalid();
+      return run([200], o => sdk.POST('/api/v1/integrations/actions/{actionId}/reconciliation', {
+        ...o, params: { header: { ...match(etag), 'Idempotency-Key': key }, path: path({ actionId }) }, body: { outcome, reason }
+      }), json(delivery));
+    },
+    listEventReviews(cursor?: string) {
+      const review: Guard<Schema['DirectEventReview']> = (v): v is Schema['DirectEventReview'] =>
+        object(v) && id(v.inboxId) && id(v.connectionId) && v.state === 'review' &&
+        typeof v.source === 'string' && typeof v.type === 'string' && typeof v.occurredAt === 'string' &&
+        (v.candidate === undefined || (object(v.candidate) && id(v.candidate.contactId) && version(v.candidate.version)));
+      return run([200], o => sdk.GET('/api/v1/integrations/event-reviews', {
+        ...o, params: { header, query: cursor ? { cursor } : {} }
+      }), json(page(review)));
+    },
+    attachEvent(inboxId: string, contactId: string, etag: string) {
+      const receipt: Guard<Schema['DirectEventAttachment']> = (v): v is Schema['DirectEventAttachment'] =>
+        object(v) && v.inboxId === inboxId && v.contactId === contactId && id(v.timelineEntryId);
+      return run([200], o => sdk.POST('/api/v1/integrations/event-reviews/{inboxId}/attach', {
+        ...o, params: { header: match(etag), path: path({ inboxId }) }, body: { contactId }
+      }), json(receipt));
+    },
     listContacts(query: ContactQuery = {}, signal?: AbortSignal) {
       return run([200], o => sdk.GET('/api/v1/contacts', { ...o, params: { header, query } }), json(page(contact)), signal);
     },
@@ -149,4 +189,4 @@ export function createCrmClient(scope: Scope) {
   };
   return api;
 }
-export type CrmClient = ReturnType<typeof createCrmClient>;
+export type CrmClient = Omit<ReturnType<typeof createCrmClient>, 'attachEvent' | 'listEventReviews'>;

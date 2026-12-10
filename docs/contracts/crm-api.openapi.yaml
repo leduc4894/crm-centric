@@ -9,6 +9,61 @@ servers:
 security:
 - bearerAuth: []
 paths:
+  /api/v1/organization/default:
+    get:
+      operationId: getDefaultOrganization
+      tags:
+      - Organization
+      summary: Get the configured organization for an authorized staff member
+      responses:
+        '200':
+          description: Active organization for the verified staff member.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefaultOrganization'
+        '401':
+          description: Authentication required.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: TENANT_ACCESS_DENIED for every inaccessible organization or ineligible caller.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: DEFAULT_ORGANIZATION_CONFIGURATION_INVALID or IDENTITY_STORE_UNAVAILABLE.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/tenants:
     get:
       operationId: listMyTenants
@@ -1404,11 +1459,18 @@ paths:
       summary: installModule
       responses:
         '202':
-          description: Durably accepted or idempotently scheduled
+          description: Immutable receipt returned after confirmed commit, including exact-key/URL replay.
+          headers:
+            Location:
+              required: true
+              description: Relative tenant-scoped detail path for the receipt ID.
+              schema:
+                type: string
+                pattern: ^/api/v1/integrations/installations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Installation'
+                $ref: '#/components/schemas/InstallationReceipt'
         '400':
           $ref: '#/components/responses/Problem'
         '401':
@@ -1430,11 +1492,21 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
       description: Persist installation/work item before 202; fetch manifest asynchronously under SSRF policy. No
-        credentials active until approval and signed challenge.
+        credentials active until approval and signed challenge. Invalid or missing key returns 400 INSTALL_REQUEST_KEY_INVALID.
+        Reusing the key with a different exact URL returns 409 INSTALL_REQUEST_CONFLICT. On unknown commit return
+        503 INSTALL_REQUEST_UNAVAILABLE and retry with the same key and URL.
       x-required-scopes:
       - integrations.install
       parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: One canonical lowercase UUID scoped to the authenticated tenant.
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
       requestBody:
         required: true
         content:
@@ -1451,9 +1523,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Installation'
+                $ref: '#/components/schemas/InstallationDetail'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -1500,6 +1573,7 @@ paths:
                 $ref: '#/components/schemas/Installation'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -1602,6 +1676,7 @@ paths:
                 $ref: '#/components/schemas/Installation'
           headers:
             ETag:
+              required: true
               description: Strong optimistic concurrency token.
               schema:
                 type: string
@@ -2445,8 +2520,981 @@ paths:
       - $ref: '#/components/parameters/TenantContext'
       - $ref: '#/components/parameters/Limit'
       - $ref: '#/components/parameters/Cursor'
+  /api/v1/integrations/connections:
+    get:
+      operationId: listDirectConnections
+      tags: [DirectConnectionListing]
+      summary: List direct connections for the selected tenant
+      description: >-
+        Ordered by ID; use nextCursor to continue. This is not a snapshot: concurrent
+        inserts with lower IDs may be omitted from the current traversal. The cursor
+        is only a seek position, not an authorization token; tenant access is checked
+        independently on every request.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+      - name: cursor
+        in: query
+        description: ID of the last item from the previous page.
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Connection metadata without credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnectionPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createDirectConnection
+      tags: [DirectConnections]
+      summary: Create a draft direct connection
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectConnectionCreate'
+      responses:
+        '201':
+          description: Draft connection metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnection'
+          headers:
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+            Location:
+              required: true
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        'default':
+          $ref: '#/components/responses/Problem'
+  /api/v1/integrations/connections/{id}:
+    get:
+      operationId: getDirectConnection
+      tags: [DirectConnections]
+      summary: Read a draft direct connection
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Draft connection metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectConnection'
+          headers:
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        'default':
+          $ref: '#/components/responses/Problem'
+  /api/v1/integrations/connections/{id}/credentials:
+    get:
+      operationId: listDirectCredentials
+      tags: [DirectConnectionCredentials]
+      summary: Read credential slot metadata
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Read credential slot metadata
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+            ETag:
+              required: true
+              schema: {type: string, pattern: '^"v[1-9][0-9]*"$'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialList'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credentials/{slot}:
+    put:
+      operationId: putDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Accept credential write
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        The slot in the body must match the route slot. Never log request bodies or
+        secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectCredentialWrite'
+      responses:
+        '202':
+          description: Accept credential write
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+    delete:
+      operationId: deleteDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Accept credential revocation
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      responses:
+        '202':
+          description: Accept credential revocation
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credentials/{slot}/test:
+    post:
+      operationId: testDirectCredential
+      tags: [DirectConnectionCredentials]
+      summary: Test configured credential readiness
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: slot
+        in: path
+        required: true
+        schema: {type: string, enum: [outbound-api-key, inbound-hmac]}
+      - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Test configured credential readiness
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialTestResult'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/credential-operations/{operationId}:
+    get:
+      operationId: getDirectCredentialOperation
+      tags: [DirectConnectionCredentials]
+      summary: Read credential operation status
+      description: >-
+        Tenant owner/admin with verified staff membership and the signed scope only.
+        Never log request bodies or secret values. Return Cache-Control no-store on all responses.
+      x-required-scopes: [integrations.install]
+      parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: operationId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Read credential operation status
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectCredentialOperation'
+        '400':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '401':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '403':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '404':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '409':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '412':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '413':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '415':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '428':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '429':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        '503':
+          $ref: '#/components/responses/DirectCredentialProblem'
+        default:
+          $ref: '#/components/responses/DirectCredentialProblem'
+  /api/v1/integrations/connections/{id}/event-catalog/{version}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: version
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999}
+    get:
+      operationId: readDirectEventCatalogEntry
+      tags: [DirectEventCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Read a direct connection event catalog entry
+      responses:
+        '200':
+          description: Tenant-owned immutable catalog entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectEventCatalogEntry
+      tags: [DirectEventCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Register an immutable event schema version
+      description: >-
+        Owner or admin only. Schema version must match the path and cannot be
+        replaced; a different schema requires a new version. Schema validation
+        permits only bounded, local references; remote resolution is forbidden.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+      responses:
+        '201':
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          description: Catalog version created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventCatalogEntry'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/activate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: activateDirectConnection
+      tags: [DirectConnectionLifecycle]
+      x-required-scopes: [integrations.install]
+      summary: Activate a configured direct connection
+      description: Owner or admin only. Requires a matching connection ETag and valid configured capabilities. Activation does not create contacts or start workflow execution.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Active connection and new version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnection'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/disable:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: disableDirectConnection
+      tags: [DirectConnectionLifecycle]
+      x-required-scopes: [integrations.install]
+      summary: Disable a direct connection
+      description: Owner or admin only. Requires a matching connection ETag; prevents new use and retains pending work.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Disabled connection and new version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnection'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/retire:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      operationId: retireDirectConnection
+      tags: [DirectConnectionRetirement]
+      x-required-scopes: [integrations.install]
+      summary: Permanently retire a direct connection
+      description: >-
+        Owner or admin only. Requires the current strong connection ETag and no pending
+        or leased destination work or unresolved credential operations. Retirement is
+        irreversible; accepted data and reviewable events without subscriptions remain
+        retained. Repeating with the current ETag returns the original receipt without
+        changing the version or audit. A stale ETag returns 412, including after a lost
+        response; read retirement status to reconcile. Legacy connection reads continue
+        to report disabled for a retired connection.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        description: Current strong connection ETag; weak or wildcard preconditions are rejected.
+        schema: {type: string}
+      responses:
+        '200':
+          description: Retirement receipt after durable commit, or original receipt on an idempotent repeat with the current ETag.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnectionRetirementReceipt'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          $ref: '#/components/responses/Problem'
+          description: DIRECT_CONNECTION_WORK_PENDING or DIRECT_CONNECTION_OPERATIONS_PENDING; accepted data remains unchanged.
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/retirement:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      operationId: getDirectConnectionRetirement
+      tags: [DirectConnectionRetirement]
+      x-required-scopes: [integrations.install]
+      summary: Read the permanent retirement status of a direct connection
+      description: An authorized active member reads status for the selected tenant; retiredAt is null before retirement. Never selects a tenant from the request.
+      responses:
+        '200':
+          description: Retirement status and current connection version.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectConnectionRetirement'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: version
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999}
+    get:
+      operationId: readDirectActionCatalogEntry
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Read an outbound action definition
+      responses:
+        '200':
+          description: Tenant-owned immutable action entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntry
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      summary: Register a fixed outbound action definition
+      description: >-
+        Owner or admin only. Version must match the path and is immutable.
+        No request is sent by this operation. Only fixed relative paths with ASCII
+        unreserved characters and slash are supported; percent encoding, dot segments,
+        repeated slashes, query strings and fragments are rejected.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+      responses:
+        '201':
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          description: Action catalog entry created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntry'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v2/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 999999999}}
+    get:
+      operationId: readDirectActionCatalogEntryV2
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin in the authenticated tenant reads an immutable action definition.
+      responses:
+        '200':
+          description: Versioned action definition.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntryV2
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin registers an immutable version; no network request is sent. Existing v1 entries remain unverified.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+      responses:
+        '201':
+          description: Created.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV2'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v3/integrations/connections/{id}/action-catalog/{version}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 999999999}}
+    get:
+      operationId: readDirectActionCatalogEntryV3
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin in the authenticated tenant reads an immutable action definition.
+      responses:
+        '200':
+          description: Versioned action definition.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putDirectActionCatalogEntryV3
+      tags: [DirectActionCatalog]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin registers an immutable permanent receiver deduplication capability after independent verification; no network request is sent. No older action is upgraded.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+      responses:
+        '201':
+          description: Created.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionCatalogEntryV3'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions:
+    get:
+      operationId: listDirectActionDeliveries
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: An owner or admin lists safe delivery metadata within the authenticated tenant, in action ID order with an opaque tenant-scoped cursor.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Safe delivery metadata.
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions/{actionId}:
+    parameters:
+    - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readDirectActionDelivery
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: Owner or admin reads safe status within the authenticated tenant.
+      responses:
+        '200':
+          description: Safe delivery metadata.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/actions/{actionId}/reconciliation:
+    parameters:
+    - {name: actionId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: reconcileDirectActionDelivery
+      tags: [DirectActionDelivery]
+      x-required-scopes: [integrations.install]
+      description: An owner or admin records an externally verified outcome; confirmed_not_applied may schedule the same action subject to its pinned authority and retention. This is not a blind retry.
+      parameters:
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DirectActionReconciliation'}
+      responses:
+        '200':
+          description: Recorded result.
+          headers:
+            ETag: {required: true, schema: {type: string}}
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/integrations/event-reviews:
+    get:
+      operationId: listDirectEventReviews
+      tags: [DirectEventReview]
+      security: [{bearerAuth: []}]
+      x-required-scopes: [integrations.install]
+      description: List prepared reviews for an active tenant owner or admin with contact read permission. Opaque tenant-scoped cursor. Stable descending order by (occurredAt,inboxId). Includes events without subscriptions. Authorized reviewers receive the original source and type from the admitted catalog version, including any email-like text configured in those fields. Event data, extracted contact email and ciphertext are excluded.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success
+          headers:
+            Cache-Control: {required: true, schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventReviewPage'}
+        '400': {$ref: '#/components/responses/Problem', description: "REQUEST_INVALID, CURSOR_INVALID or TENANT_CONTEXT_INVALID"}
+        '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
+        '403': {$ref: '#/components/responses/Problem', description: Forbidden}
+        '503': {$ref: '#/components/responses/Problem', description: EVENT_REVIEW_UNAVAILABLE}
+  /api/v1/integrations/event-reviews/{inboxId}/attach:
+    post:
+      operationId: attachDirectEvent
+      tags: [DirectEventReview]
+      security: [{bearerAuth: []}]
+      x-required-scopes: [integrations.install]
+      description: Confirm an existing contact using its current strong ETag. A repeat for the same contact returns the original receipt.
+      parameters:
+      - {$ref: '#/components/parameters/TenantContext'}
+      - {$ref: '#/components/parameters/IfMatch'}
+      - {name: inboxId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AttachDirectEvent'}
+      responses:
+        '200':
+          description: Success
+          headers:
+            Cache-Control: {required: true, schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirectEventAttachment'}
+        '400': {$ref: '#/components/responses/Problem', description: REQUEST_INVALID or PRECONDITION_INVALID or TENANT_CONTEXT_INVALID}
+        '401': {$ref: '#/components/responses/Problem', description: Unauthenticated}
+        '403': {$ref: '#/components/responses/Problem', description: Forbidden}
+        '404': {$ref: '#/components/responses/Problem', description: NOT_FOUND}
+        '409': {$ref: '#/components/responses/Problem', description: EVENT_ALREADY_ATTACHED}
+        '412': {$ref: '#/components/responses/Problem', description: VERSION_CONFLICT}
+        '428': {$ref: '#/components/responses/Problem', description: PRECONDITION_REQUIRED}
+        '503': {$ref: '#/components/responses/Problem', description: EVENT_REVIEW_UNAVAILABLE}
+  /api/v1/integrations/direct-events:
+    post:
+      operationId: submitDirectEvent
+      tags:
+      - DirectEventIngress
+      security:
+      - directWebhookSignature: []
+      summary: Submit a signed event for a direct connection
+      description: 'Authenticate the exact request target, security headers and raw
+        body bytes using the direct-connection HMAC protocol. Tenant is derived from
+        the credential binding. A 202 receipt is returned only after durable commit;
+        it does not assert that a contact exists or that a workflow has completed. An
+        identical retry returns its original receipt; conflicting bytes or schema version
+        return 409. Generated typed SDK operations are intentionally omitted because
+        signing requires raw bytes: .NET consumers use DirectEventSender; TypeScript
+        consumers send raw signed HTTP. See DIRECT-EVENT-PROTOCOL.md.'
+      parameters:
+      - name: X-Connection-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])
+      - name: X-Webhook-Key-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+(?![\s\S])
+      - name: X-Event-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+(?![\s\S])
+      - name: X-Event-Timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)(?![\s\S])
+      - name: X-Event-Schema-Version
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]{0,8}(?![\s\S])
+      - name: X-Event-Signature
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^v1=[0-9a-f]{64}(?![\s\S])
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema:
+              $ref: direct-event.schema.json
+      responses:
+        '202':
+          description: Durably admitted or identical duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectEventReceipt'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
+    directWebhookSignature:
+      type: apiKey
+      in: header
+      name: X-Event-Signature
+      description: HMAC-SHA256 over the exact direct-event framing, security headers and raw body.
     bearerAuth:
       type: http
       scheme: bearer
@@ -2524,6 +3572,16 @@ components:
         type: string
         pattern: ^[1-9][0-9]{9,11}$
   responses:
+    DirectCredentialProblem:
+      description: Closed credential error; no secret, token or raw payload.
+      headers:
+        Cache-Control:
+          required: true
+          schema: {type: string, const: no-store}
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Problem:
       description: Closed error; safe reasonToken and correlationId. No secrets or raw payload.
       content:
@@ -2531,6 +3589,188 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    DirectEventReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - inboxId
+      - status
+      properties:
+        inboxId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - accepted
+          - duplicate
+    DirectActionCatalogEntry:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Fixed relative path only, with no query, fragment, percent encoding or dot segments.
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: RFC 6901 pointer relative to the input payload.
+        inputSchema:
+          type: object
+          description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+        outputSchema:
+          type: object
+          description: Bounded offline JSON Schema draft 2020-12; regex and remote references are not supported.
+    DirectActionDeliveryCapability:
+      type: object
+      additionalProperties: false
+      description: Omission means unverified. Receiver idempotency requires operator attestation and a retention period covering the entire retry horizon.
+      properties:
+        deliveryGuarantee: {type: string, enum: [unverified, receiver_idempotent], default: unverified}
+        completionGuarantee: {type: string, enum: [unverified, synchronous_effect], default: unverified, description: An operator attests that a valid 200 or 201 response proves this receiver durably committed the requested effect before responding.}
+        dedupRetentionSeconds: {type: integer, minimum: 86400, maximum: 31536000}
+      allOf:
+      - if:
+          required: [deliveryGuarantee]
+          properties:
+            deliveryGuarantee: {const: receiver_idempotent}
+        then:
+          required: [dedupRetentionSeconds]
+        else:
+          not: {required: [dedupRetentionSeconds]}
+    DirectActionCatalogEntryV2:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          pattern: '^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])'
+          description: Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer: {type: string, minLength: 1, maxLength: 1024, description: RFC 6901 pointer relative to input.}
+        inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        deliveryCapability: {$ref: '#/components/schemas/DirectActionDeliveryCapability'}
+    DirectActionPermanentDedupCapability:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      description: Operator attests atomic receiver deduplication with permanent tombstones bound to the receiver identity and exact request. Never inferred from v1 or v2.
+      properties:
+        mode: {type: string, const: receiver_permanent_dedup_v1}
+        completionGuarantee: {type: string, enum: [unverified, synchronous_effect], default: unverified}
+    DirectActionCatalogEntryV3:
+      type: object
+      additionalProperties: false
+      required: [method, path, schemaVersion, emailPointer, inputSchema, outputSchema, deliveryCapability]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE]}
+        path:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          pattern: '^(?!.*//)(?!.*(?:/\.{1,2})(?:/|$))/[A-Za-z0-9._~/-]*(?![\s\S])'
+          description: Fixed relative path using ASCII unreserved characters and slash only; no repeated slash or dot segments.
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer: {type: string, minLength: 1, maxLength: 1024, description: RFC 6901 pointer relative to input.}
+        inputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        outputSchema: {type: object, description: Bounded offline JSON Schema draft 2020-12.}
+        deliveryCapability: {$ref: '#/components/schemas/DirectActionPermanentDedupCapability'}
+    DirectActionDeliveryPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/DirectActionDeliveryStatus'}}
+        nextCursor: {type: [string, 'null']}
+    DirectActionDeliveryStatus:
+      type: object
+      additionalProperties: false
+      required: [actionId, state, attemptCount, reasonToken, correlationId]
+      properties:
+        actionId: {type: string, format: uuid}
+        state: {type: string, enum: [pending, leased, sending, succeeded, retry_wait, terminal_failed, outcome_unknown]}
+        attemptCount: {type: integer, minimum: 0}
+        reasonToken: {type: string}
+        correlationId: {type: string}
+    DirectActionReconciliation:
+      type: object
+      additionalProperties: false
+      required: [outcome, reason]
+      properties:
+        outcome: {type: string, enum: [confirmed_success, confirmed_not_applied]}
+        reason: {type: string, minLength: 1, maxLength: 512, description: Safe operator reason; do not include payloads or secrets.}
+    DirectEventReviewPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/DirectEventReview'}}
+        nextCursor: {type: [string, 'null']}
+    DirectEventReview:
+      type: object
+      additionalProperties: false
+      required: [inboxId, connectionId, source, type, occurredAt, state]
+      properties:
+        inboxId: {type: string, format: uuid}
+        connectionId: {type: string, format: uuid}
+        source: {type: string}
+        type: {type: string}
+        occurredAt: {type: string, format: date-time}
+        state: {type: string, enum: [review]}
+        candidate: {$ref: '#/components/schemas/DirectEventReviewCandidate'}
+    DirectEventReviewCandidate:
+      type: object
+      additionalProperties: false
+      required: [contactId, version]
+      properties:
+        contactId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+    AttachDirectEvent:
+      type: object
+      additionalProperties: false
+      required: [contactId]
+      properties:
+        contactId: {type: string, format: uuid}
+    DirectEventAttachment:
+      type: object
+      additionalProperties: false
+      required: [inboxId, contactId, timelineEntryId]
+      properties:
+        inboxId: {type: string, format: uuid}
+        contactId: {type: string, format: uuid}
+        timelineEntryId: {type: string, format: uuid}
+    DirectEventCatalogEntry:
+      type: object
+      additionalProperties: false
+      required: [source, type, schemaVersion, emailPointer, dataSchema]
+      properties:
+        source: {type: string, minLength: 1, maxLength: 2048}
+        type: {type: string, minLength: 1, maxLength: 512}
+        schemaVersion: {type: integer, minimum: 1, maximum: 999999999}
+        emailPointer:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: RFC 6901 pointer relative to data; resolves to a string on admission.
+        dataSchema:
+          type: object
+          description: >-
+            JSON Schema draft 2020-12. Only local references are allowed; schema
+            maximum serialized size is 65536 bytes, nesting depth is at most 8,
+            and the maximum traversal budget is 8192 schema nodes. Cyclic
+            references and remote schema resolution are rejected. Regex keywords pattern
+            and patternProperties are not supported.
     Problem:
       type: object
       additionalProperties: false
@@ -2580,6 +3820,25 @@ components:
       - id
       - status
       - correlationId
+    DefaultOrganization:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          type: string
+          enum:
+          - active
+      required:
+      - id
+      - name
+      - status
     Tenant:
       type: object
       additionalProperties: false
@@ -2980,6 +4239,52 @@ components:
           maxLength: 2048
       required:
       - manifestUrl
+    InstallationReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [discovered]
+    InstallationDiscoveryFailure:
+      type: object
+      additionalProperties: false
+      required: [id, state, reasonToken, correlationId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [discovery_failed]
+        reasonToken:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    InstallationTombstone:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [uninstalled]
+    InstallationDetail:
+      oneOf:
+      - $ref: '#/components/schemas/InstallationReceipt'
+      - $ref: '#/components/schemas/InstallationDiscoveryFailure'
+      - $ref: '#/components/schemas/InstallationTombstone'
+      - $ref: '#/components/schemas/Installation'
     Installation:
       type: object
       additionalProperties: false
@@ -2997,7 +4302,6 @@ components:
         state:
           type: string
           enum:
-          - discovered
           - validated
           - pending_approval
           - active
@@ -3768,7 +5072,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Installation'
+            $ref: '#/components/schemas/InstallationDetail'
         nextCursor:
           type:
           - string
@@ -3918,3 +5222,88 @@ components:
       - expiresAt
       - status
       - token
+    DirectConnectionCreate:
+      $ref: './direct-connection-create.schema.json'
+    DirectConnection:
+      type: object
+      additionalProperties: false
+      required: [id, name, baseUrl, state, version]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        baseUrl: {type: string, format: uri}
+        state: {type: string, enum: [draft, active, disabled]}
+        version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionRetirementReceipt:
+      type: object
+      additionalProperties: false
+      required: [connectionId, retiredAt, version]
+      properties:
+        connectionId: {type: string, format: uuid}
+        retiredAt: {type: string, format: date-time}
+        version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionRetirement:
+      type: object
+      additionalProperties: false
+      required: [connectionId, retiredAt, version]
+      properties:
+        connectionId: {type: string, format: uuid}
+        retiredAt: {type: [string, 'null'], format: date-time}
+        version: {type: integer, format: int64, minimum: 1}
+
+    DirectConnectionPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/DirectConnection'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+
+    DirectCredentialWrite:
+      $ref: './direct-credential-write.schema.json'
+    DirectCredentialMetadata:
+      type: object
+      additionalProperties: false
+      required: [slot, version, status, keyId]
+      properties:
+        slot: {type: string, enum: [outbound-api-key, inbound-hmac]}
+        version: {type: integer, format: int64, minimum: 1}
+        status: {type: string, enum: [pending, active, revoked, retry_required]}
+        keyId: {type: [string, 'null'], pattern: '^[A-Za-z0-9_-]{1,64}$'}
+    DirectCredentialList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 2
+          items: {$ref: '#/components/schemas/DirectCredentialMetadata'}
+    DirectCredentialOperation:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [pending, active, revoked, retry_required, failed]}
+        reasonToken: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,127}$'}
+        correlationId: {type: string, format: uuid}
+      if:
+        properties:
+          status: {enum: [retry_required, failed]}
+        required: [status]
+      then:
+        required: [reasonToken, correlationId]
+    DirectCredentialTestResult:
+      type: object
+      additionalProperties: false
+      required: [status, reasonToken, correlationId]
+      properties:
+        status: {type: string, enum: [ready, unavailable, failed]}
+        reasonToken: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,127}$'}
+        correlationId: {type: string, format: uuid}

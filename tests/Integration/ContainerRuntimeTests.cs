@@ -15,6 +15,27 @@ namespace Integration;
 [CollectionDefinition("Container runtime", DisableParallelization = true)]
 public sealed class ContainerRuntimeCollection : ICollectionFixture<ContainerImages>;
 
+public sealed class ManifestImageContextTests
+{
+    [Fact]
+    public async Task Docker_build_context_exposes_only_the_embedded_contract_from_docs()
+    {
+        var scratch = Directory.CreateTempSubdirectory("crm-manifest-context-");
+        try
+        {
+            var file = Path.Combine(scratch.FullName, "context.Dockerfile");
+            await File.WriteAllTextAsync(file, "FROM scratch\nCOPY docs/ /docs/\n");
+            var exported = Path.Combine(scratch.FullName, "export");
+            await ContainerImages.Docker("build", "--file", file, "--output", "type=local,dest=" + exported, ".");
+            var actual = Assert.Single(Directory.EnumerateFiles(exported, "*", SearchOption.AllDirectories));
+            const string resource = "docs/contracts/module-manifest.schema.json";
+            Assert.Equal(resource, Path.GetRelativePath(exported, actual));
+            Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(ContainerImages.Root, resource)), await File.ReadAllBytesAsync(actual));
+        }
+        finally { scratch.Delete(recursive: true); }
+    }
+}
+
 [Collection("Container runtime")]
 public sealed class ContainerRuntimeTests(ContainerImages images)
 {

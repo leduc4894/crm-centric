@@ -4,9 +4,9 @@ namespace Platform.Infrastructure.Identity;
 
 public static class VerifiedTenantTransaction
 {
-    public static async Task<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection, string issuer, string subject, Guid tenantId, CancellationToken ct)
+    public static async Task<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection, string issuer, string subject, Guid tenantId, CancellationToken ct, System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
-        var transaction = await connection.BeginTransactionAsync(ct);
+        var transaction = await connection.BeginTransactionAsync(isolation, ct);
         try
         {
             await VerifyAsync(connection, transaction, issuer, subject, tenantId, ct);

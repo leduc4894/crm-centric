@@ -16,7 +16,10 @@ it('relays only exact GET tenant-list route with bearer, without cookie or tenan
   expect((await fetch(`${origin}/api/v1/tenants?cursor=abc`, { headers })).status).toBe(200);
   expect((await fetch(`${origin}/api/v1/tenants`, { method: 'POST', headers })).status).toBe(405);
   expect((await fetch(`${origin}/api/v1/tenants/extra`, { headers })).status).toBe(404);
-  expect(calls).toHaveLength(1); expect(calls[0]?.path).toBe('/api/v1/tenants?cursor=abc');
+  expect((await fetch(origin + '/api/v1/organization/default', { headers })).status).toBe(200);
+  expect(calls[1]?.headers.cookie).toBeUndefined(); expect(calls[1]?.headers['x-tenant-id']).toBeUndefined();
+  expect(calls[1]?.headers.authorization).toBe('Bearer synthetic');
+  expect(calls).toHaveLength(2); expect(calls[0]?.path).toBe('/api/v1/tenants?cursor=abc');
   expect(calls[0]?.headers.authorization).toBe('Bearer synthetic'); expect(calls[0]?.headers.cookie).toBeUndefined(); expect(calls[0]?.headers['x-tenant-id']).toBeUndefined();
 });
 it('does not relay redirects from the loopback upstream', async () => {

@@ -7,6 +7,7 @@ COPY src/Platform.Infrastructure/ src/Platform.Infrastructure/
 COPY src/Platform.Api/ src/Platform.Api/
 COPY src/Platform.Migrator/ src/Platform.Migrator/
 RUN dotnet restore src/Platform.Api/Platform.Api.csproj --locked-mode && dotnet restore src/Platform.Migrator/Platform.Migrator.csproj --locked-mode
+COPY docs/contracts/module-manifest.schema.json docs/contracts/module-manifest.schema.json
 RUN dotnet publish src/Platform.Api/Platform.Api.csproj -c Release --no-restore -o /publish/api && dotnet publish src/Platform.Migrator/Platform.Migrator.csproj -c Release --no-restore -o /publish/migrator
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime
 ARG LOCAL_UID=1000

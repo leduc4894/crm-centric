@@ -27,13 +27,15 @@ printf '{"name":"isolated-consumer","version":"1.0.0","private":true,"type":"mod
   if grep -Fq 'synthetic-secret-sentinel-not-a-credential' "$tmp/negative.log"; then exit 1; fi
 })
 mkdir -p "$tmp/dotnet" "$tmp/dotnet-sdk" "$tmp/feed" "$tmp/nuget"
-cp -R "$root/sdks/dotnet/." "$tmp/dotnet-sdk/"
-mkdir -p "$tmp/new"
-cp -R "$tmp/dotnet-sdk/Crm.Client/." "$tmp/new/"
+# Never package stale ignored obj/bin outputs from the developer's workspace.
+tar -C "$root/sdks/dotnet" --exclude=bin --exclude=obj -cf - . | tar -C "$tmp/dotnet-sdk" -xf -
+mkdir -p "$tmp/new" "$tmp/current"
+cp -R "$tmp/dotnet-sdk/Crm.Client/." "$tmp/current/"
 scratch_remove "$tmp/dotnet-sdk/Crm.Client"
-# Restore the exact pre-upsert SDK used by the historical consumer lock. This
-# frozen input does not advance or replace the compatibility baseline.
+# Freeze both historical SDK inputs: v1 before upsert, and v2 before later
+# installation/lifecycle contract changes. The current v3 is packed separately.
 git -C "$root" archive db04aeaecd7f4b6d083335a71418788d3c4561ca sdks/dotnet/Crm.Client | tar -x -C "$tmp/dotnet-sdk" --strip-components=2
+git -C "$root" archive 9fa902896e7e3b985d00e79925562b1fec04aa09 sdks/dotnet/Crm.Client | tar -x -C "$tmp/new" --strip-components=3
 cp "$root/tests/ClientConsumers/dotnet/"* "$tmp/dotnet/"
 mkdir -p "$tmp/dotnet-v2" "$tmp/upsert" "$tmp/old-upsert"
 cp "$root/tests/ClientConsumers/dotnet/Program.cs" "$tmp/dotnet-v2/Program.cs"
@@ -43,7 +45,7 @@ cp "$root/tests/ClientConsumers/contact-upsert/old/Program.cs" "$tmp/old-upsert/
 cp "$root/tests/ClientConsumers/dotnet/Consumer.csproj" "$root/tests/ClientConsumers/dotnet/packages.lock.json" "$tmp/old-upsert/"
 image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dotnetImage"])' "$root/tools/contracts/toolchain.json")
 docker run --rm -u "$(id -u):$(id -g)" -v "$tmp:/work" -w /work -e HOME=/work -e DOTNET_CLI_HOME=/work -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e NUGET_PACKAGES=/work/nuget "$image" sh -ec '
-  for project in /work/dotnet-sdk/*/*.csproj /work/new/*.csproj; do
+  for project in /work/dotnet-sdk/*/*.csproj /work/new/*.csproj /work/current/*.csproj; do
     dotnet restore "$project" --locked-mode
     dotnet pack "$project" -c Release --no-restore -o /work/feed
   done

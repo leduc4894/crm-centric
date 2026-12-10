@@ -133,16 +133,34 @@ public sealed class InviteSchemaTests : IAsyncLifetime
     [Fact]
     public async Task Rollback_guards_invites_and_audit_independently_and_preserves_prior_actions()
     {
+        await using var legacyDb = new PostgresFixture();
+        await legacyDb.InitializeAsync();
+        await using var owner = new NpgsqlConnection(legacyDb.MigrationConnectionString);
+        await owner.OpenAsync();
+        await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>()
+            .UseNpgsql(owner, p => p.MigrationsHistoryTable(PlatformDbContext.HistoryTable, PlatformDbContext.HistorySchema)).Options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(PreviousMigration);
+        foreach (var id in new[] { tenant, otherTenant })
+            await Scalar(owner, "SELECT platform.create_tenant_with_owner($1,'Example','issuer','subject','correlation')", id);
+        async Task AuditLegacy(string action) => await Scalar(owner, """
+            INSERT INTO audit.entries(id,tenant_id,actor_issuer,actor_subject,action,target_id,summary,correlation_id)
+            VALUES(gen_random_uuid(),$1,'issuer','subject',$2,gen_random_uuid(),'summary','correlation')
+            """, tenant, action);
+        await AuditLegacy("membership.updated");
+        await migrator.MigrateAsync("20261126000000_Invitations");
         Assert.Equal(2L, await Scalar(owner, "SELECT count(*) FROM audit.entries WHERE action='tenant.created'"));
         Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM audit.entries WHERE action='membership.updated'"));
-        await Insert(tenant, new byte[32]);
-        var migrator = context.GetService<IMigrator>();
+        await Scalar(owner, """
+            INSERT INTO platform.invites(tenant_id,id,token_hash,email,normalized_email,role,created_at,expires_at)
+            VALUES($1,gen_random_uuid(),$2,'a@Example.com','a@example.com','agent',now(),now()+interval '24 hours')
+            """, tenant, new byte[32]);
         var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(PreviousMigration));
         Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
         Assert.Equal(1L, await Scalar(owner, "SELECT count(*) FROM platform.invites"));
         await Scalar(owner, "DELETE FROM platform.invites");
         foreach (var action in new[] { "invite.created", "invite.accepted", "invite.revoked" })
-            await Audit(action);
+            await AuditLegacy(action);
         error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(PreviousMigration));
         Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
         Assert.Equal(6L, await Scalar(owner, "SELECT count(*) FROM audit.entries"));
@@ -150,6 +168,6 @@ public sealed class InviteSchemaTests : IAsyncLifetime
         await migrator.MigrateAsync(PreviousMigration);
         Assert.Equal(3L, await Scalar(owner, "SELECT count(*) FROM audit.entries"));
         Assert.Equal(PostgresErrorCodes.CheckViolation,
-            (await Assert.ThrowsAsync<PostgresException>(() => Audit("invite.created"))).SqlState);
+            (await Assert.ThrowsAsync<PostgresException>(() => AuditLegacy("invite.created"))).SqlState);
     }
 }

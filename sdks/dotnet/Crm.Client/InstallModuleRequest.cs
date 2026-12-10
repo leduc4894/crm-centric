@@ -27,12 +27,19 @@ public readonly struct InstallModuleRequest : IApiRequest<InstallModuleRequest>
     public Crm.Client.Models.JsonUuid XTenantId { get; init; }
 
     /// <summary>
+    /// Gets the Idempotency-Key parameter.
+    /// </summary>
+    public Crm.Client.Models.PostApiV1IntegrationsInstallationsIdempotencyKey IdempotencyKey { get; init; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="InstallModuleRequest"/> struct.
     /// </summary>
     /// <param name="xTenantId">The X-Tenant-Id parameter.</param>
-    public InstallModuleRequest(Crm.Client.Models.JsonUuid xTenantId)
+    /// <param name="idempotencyKey">The Idempotency-Key parameter.</param>
+    public InstallModuleRequest(Crm.Client.Models.JsonUuid xTenantId, Crm.Client.Models.PostApiV1IntegrationsInstallationsIdempotencyKey idempotencyKey)
     {
         this.XTenantId = xTenantId;
+        this.IdempotencyKey = idempotencyKey;
     }
 
     /// <inheritdoc/>
@@ -75,6 +82,10 @@ public readonly struct InstallModuleRequest : IApiRequest<InstallModuleRequest>
         using UnescapedUtf8JsonString utf8XTenantId = ((JsonElement)this.XTenantId).GetUtf8String();
         callback(nameUtf8XTenantId, utf8XTenantId.Span, state);
 
+        ReadOnlySpan<byte> nameUtf8IdempotencyKey = "Idempotency-Key"u8;
+        using UnescapedUtf8JsonString utf8IdempotencyKey = ((JsonElement)this.IdempotencyKey).GetUtf8String();
+        callback(nameUtf8IdempotencyKey, utf8IdempotencyKey.Span, state);
+
     }
 
     /// <inheritdoc/>
@@ -99,12 +110,23 @@ public readonly struct InstallModuleRequest : IApiRequest<InstallModuleRequest>
                 ThrowHelper.ThrowRequestParameterValidationFailed("X-Tenant-Id", SchemaValidationDetail.FormatResults(collectorXTenantId));
             }
 
+            using JsonSchemaResultsCollector collectorIdempotencyKey = JsonSchemaResultsCollector.Create(JsonSchemaResultsLevel.Detailed);
+            if (!this.IdempotencyKey.EvaluateSchema(collectorIdempotencyKey))
+            {
+                ThrowHelper.ThrowRequestParameterValidationFailed("Idempotency-Key", SchemaValidationDetail.FormatResults(collectorIdempotencyKey));
+            }
+
         }
         else
         {
             if (!this.XTenantId.EvaluateSchema())
             {
                 ThrowHelper.ThrowRequestParameterValidationFailed("X-Tenant-Id");
+            }
+
+            if (!this.IdempotencyKey.EvaluateSchema())
+            {
+                ThrowHelper.ThrowRequestParameterValidationFailed("Idempotency-Key");
             }
 
         }
