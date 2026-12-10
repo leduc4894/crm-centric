@@ -38,9 +38,11 @@ internal sealed class SimulatedLmsProcessFixture : IAsyncDisposable
         var ca=new CertificateRequest("CN=Permanent fixture root",caKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         ca.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         ca.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
+        ca.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(ca.PublicKey,false));
         using var signer=ca.CreateSelfSigned(now.AddMinutes(-2),now.AddHours(1));
         var request=new CertificateRequest("CN=demo.example.net",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         var san=new SubjectAlternativeNameBuilder();san.AddDnsName("demo.example.net");request.CertificateExtensions.Add(san.Build());
+        request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(signer,true,false));
         using var leaf=request.Create(signer,now.AddMinutes(-1),now.AddMinutes(30),RandomNumberGenerator.GetBytes(16));
         certificate=leaf.ExportCertificatePem();key=leafKey.ExportPkcs8PrivateKeyPem();
         return X509CertificateLoader.LoadCertificate(signer.RawData);
